@@ -1,0 +1,66 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv_mw/
+.pytest_cache/
+
+# Runtime data and secrets
+instance/
+instance_gate_test/
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+!.env.example
+logs/
+log/
+public_url*.txt
+fixed_domain/
+
+# Generated / build artifacts
+dist/
+out/
+out_smoke/
+build/
+*.spec
+*.log
+*.zip
+*.exe
+gmt.history
+_err.bin
+_ev.json
+_t.py
+_tmp/
+openapi_tmp.json
+vibe_repo/
+vibe_repo_clean/
+installer/stage/
+installer/test_install/
+installer/wheels/
+汇报材料_公安局_20261118/
+tools/cloudflared.exe
+
+# Large local data and media (mounted or synced separately)
+data/
+!data/.gitkeep
+docs/video/
+docs/ai-collaboration/raw/
+ppt/
+提交材料/
+学习图片.jpg
+学习视频.mp4
+附件1-AIC·首届人工智能6G青年创新创业大赛作品提交要求.pdf
+附件2-AIC·首届人工智能6G青年创新创业大赛作品方案大纲与评分标准.pdf
+
+# Local agent/tool state
+.zcode/
+.workbuddy/
+_zcode_submission/
+_zcode_内部说明.md
+
+# OS
+Thumbs.db
+.DS_Store

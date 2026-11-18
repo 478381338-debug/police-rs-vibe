@@ -1,0 +1,721 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>天枢 · 界面风格样板</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(900px 520px at 50% -10%, var(--halo), transparent 66%),
+      linear-gradient(180deg, transparent 60%, rgba(0, 0, 0, 0.28));
+    z-index: 0;
+  }
+  body.style-a {
+    --bg: #04070b;
+    --halo: rgba(64, 190, 230, 0.14);
+    --panel: rgba(7, 16, 24, 0.84);
+    --panel2: rgba(10, 24, 34, 0.68);
+    --line: rgba(94, 231, 255, 0.22);
+    --line2: rgba(255, 180, 84, 0.34);
+    --accent: #5ee7ff;
+    --accent2: #ffb454;
+    --text: #d9f4ff;
+    --muted: #6f8fa4;
+    --radius: 2px;
+    --glow: 0 0 24px rgba(94, 231, 255, 0.14);
+  }
+  body.style-b {
+    --bg: #040816;
+    --halo: rgba(120, 90, 255, 0.22);
+    --panel: rgba(16, 22, 52, 0.6);
+    --panel2: rgba(24, 30, 70, 0.42);
+    --line: rgba(126, 155, 255, 0.24);
+    --line2: rgba(255, 79, 216, 0.3);
+    --accent: #35e6ff;
+    --accent2: #ff4fd8;
+    --text: #e9edff;
+    --muted: #8491bb;
+    --radius: 14px;
+    --glow: 0 0 34px rgba(82, 110, 255, 0.2);
+  }
+  body.style-c {
+    --bg: #06090d;
+    --halo: rgba(40, 120, 220, 0.16);
+    --panel: rgba(10, 17, 23, 0.9);
+    --panel2: rgba(14, 24, 32, 0.8);
+    --line: rgba(77, 163, 255, 0.2);
+    --line2: rgba(182, 255, 92, 0.3);
+    --accent: #4da3ff;
+    --accent2: #b6ff5c;
+    --text: #dce9f6;
+    --muted: #6f8397;
+    --radius: 3px;
+    --glow: 0 0 24px rgba(77, 163, 255, 0.12);
+  }
+  body.style-d {
+    --bg: #020605;
+    --halo: rgba(40, 200, 120, 0.13);
+    --panel: rgba(5, 17, 12, 0.8);
+    --panel2: rgba(8, 24, 16, 0.64);
+    --line: rgba(87, 255, 168, 0.22);
+    --line2: rgba(94, 231, 255, 0.26);
+    --accent: #57ffa8;
+    --accent2: #5ee7ff;
+    --text: #dcffe9;
+    --muted: #6e9a83;
+    --radius: 0;
+    --glow: 0 0 26px rgba(87, 255, 168, 0.13);
+  }
+
+  .app { position: relative; z-index: 1; height: 100%; padding: 11px 12px 10px; display: flex; flex-direction: column; gap: 9px; }
+
+  .topbar {
+    height: 54px; flex: 0 0 54px; display: flex; align-items: center; gap: 14px;
+    padding: 0 13px; border: 1px solid var(--line); background: var(--panel);
+    border-radius: var(--radius); box-shadow: var(--glow);
+    position: relative; overflow: hidden;
+  }
+  .topbar::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: .55;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 260px; }
+  .mark {
+    width: 34px; height: 38px; flex: 0 0 auto; display: grid; place-items: center;
+    color: #021018; font-weight: 800; font-size: 13px; letter-spacing: -.5px;
+    background: linear-gradient(155deg, var(--accent), var(--accent2));
+    clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+    box-shadow: 0 0 20px var(--accent);
+  }
+  .brand h1 { margin: 0; font-size: 17px; letter-spacing: 2px; line-height: 1.05; }
+  .brand h1 span { color: var(--accent); }
+  .brand p { margin: 2px 0 0; color: var(--muted); font-size: 8px; letter-spacing: 2.1px; }
+  .status { display: flex; gap: 6px; margin-left: 2px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px;
+    border: 1px solid var(--line); border-radius: 999px; color: var(--muted);
+    font-size: 9px; letter-spacing: .5px; background: rgba(0,0,0,.14); white-space: nowrap;
+  }
+  .pill i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  .pill.warm i { background: var(--accent2); box-shadow: 0 0 8px var(--accent2); }
+  .nav { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 9px; color: var(--muted); }
+  .nav b { color: var(--text); font-weight: 500; }
+  .nav .cut { width: 1px; height: 16px; background: var(--line); }
+
+  .layout { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 244px minmax(0, 1fr) 292px; gap: 9px; }
+  .col { min-height: 0; display: flex; flex-direction: column; gap: 9px; }
+  .col.center { min-width: 0; }
+
+  .panel {
+    position: relative; border: 1px solid var(--line); background: var(--panel);
+    border-radius: var(--radius); box-shadow: inset 0 0 26px rgba(80, 180, 220, 0.03), var(--glow);
+    padding: 9px 10px; overflow: hidden; min-height: 0;
+  }
+  body.style-a .panel, body.style-a .topbar { clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px)); }
+  body.style-d .panel::before, body.style-d .topbar::before {
+    content: ""; position: absolute; inset: 3px; pointer-events: none;
+    background:
+      linear-gradient(var(--accent), var(--accent)) left top / 8px 1px no-repeat,
+      linear-gradient(var(--accent), var(--accent)) left top / 1px 8px no-repeat,
+      linear-gradient(var(--accent), var(--accent)) right bottom / 8px 1px no-repeat,
+      linear-gradient(var(--accent), var(--accent)) right bottom / 1px 8px no-repeat;
+    opacity: .65;
+  }
+  .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+  .eyebrow { margin: 0 0 2px; color: var(--muted); font-size: 7px; letter-spacing: 2.2px; text-transform: uppercase; }
+  .panel h2 { margin: 0; font-size: 11px; letter-spacing: .8px; font-weight: 600; }
+  .tag { color: var(--accent); border: 1px solid var(--line); padding: 2px 6px; font-size: 7px; letter-spacing: .6px; border-radius: 2px; white-space: nowrap; }
+  .tag.warm { color: var(--accent2); border-color: var(--line2); }
+
+  .scenarios { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .scenario {
+    text-align: left; border: 1px solid var(--line); background: var(--panel2); color: var(--text);
+    padding: 6px 7px; border-radius: calc(var(--radius) * .6); cursor: default; font-family: inherit;
+  }
+  .scenario b { display: block; font-size: 9px; font-weight: 600; }
+  .scenario small { display: block; margin-top: 2px; color: var(--muted); font-size: 7px; letter-spacing: .8px; }
+  .scenario.on { border-color: var(--accent); box-shadow: inset 0 0 18px rgba(94,231,255,.08), 0 0 14px rgba(94,231,255,.1); }
+  .scenario.on b { color: var(--accent); }
+  .scenario .dot { display: inline-block; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); margin-right: 4px; box-shadow: 0 0 6px var(--accent); vertical-align: 1px; }
+
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 7px; }
+  .kpi { border: 1px solid var(--line); background: var(--panel2); padding: 5px 6px; border-radius: calc(var(--radius) * .5); }
+  .kpi label { display: block; color: var(--muted); font-size: 7px; }
+  .kpi b { display: block; margin-top: 1px; font-size: 14px; font-weight: 600; letter-spacing: -.3px; }
+  .kpi b em { font-style: normal; font-size: 7px; color: var(--muted); margin-left: 1px; }
+  .kpi.good b { color: var(--accent); }
+  .kpi.warn b { color: var(--accent2); }
+
+  .bars { margin-top: 8px; display: grid; gap: 5px; }
+  .bar-row { display: grid; grid-template-columns: 38px 1fr 26px; align-items: center; gap: 6px; font-size: 7px; color: var(--muted); }
+  .bar { height: 4px; background: rgba(255,255,255,.07); overflow: hidden; border-radius: 2px; }
+  .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); box-shadow: 0 0 8px var(--accent); }
+  .note { margin: 7px 0 0; color: var(--muted); font-size: 7px; line-height: 1.5; }
+
+  .hero { flex: 1.08 1 0; min-height: 0; padding: 0; display: flex; flex-direction: column; }
+  .hero-head { position: absolute; inset: 9px 11px auto 11px; z-index: 5; display: flex; justify-content: space-between; align-items: flex-start; pointer-events: none; }
+  .hero-head h2 { font-size: 12px; letter-spacing: 1px; }
+  .hero-badge { color: var(--accent2); border: 1px solid var(--line2); background: rgba(0,0,0,.32); padding: 3px 7px; font-size: 7px; letter-spacing: .7px; }
+  .stage { position: absolute; inset: 0; overflow: hidden; }
+  .scene { position: absolute; inset: 0; display: none; }
+  body.style-a .scene-a, body.style-b .scene-b, body.style-c .scene-c, body.style-d .scene-d { display: block; }
+
+  .stage::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 3;
+    background: repeating-linear-gradient(0deg, rgba(255,255,255,.016) 0 1px, transparent 1px 3px);
+    mix-blend-mode: screen; opacity: .55;
+  }
+  body.style-d .stage::after { background: repeating-linear-gradient(0deg, rgba(87,255,168,.028) 0 1px, transparent 1px 4px); opacity: .8; }
+
+  .hud { position: absolute; z-index: 4; pointer-events: none; }
+  .hud.tl { left: 12px; top: 42px; }
+  .hud.bl { left: 12px; bottom: 9px; }
+  .hud.br { right: 12px; bottom: 9px; text-align: right; }
+  .hud .k { color: var(--muted); font-size: 7px; letter-spacing: 1.2px; }
+  .hud .v { color: var(--accent); font-size: 15px; letter-spacing: .4px; }
+  .hud .s { color: var(--muted); font-size: 7px; line-height: 1.5; }
+  .crosshair { position: absolute; z-index: 4; width: 26px; height: 26px; border: 1px solid var(--line); border-radius: 50%; }
+  .crosshair::before, .crosshair::after { content: ""; position: absolute; background: var(--accent); opacity: .6; }
+  .crosshair::before { left: 50%; top: -6px; width: 1px; height: 38px; }
+  .crosshair::after { top: 50%; left: -6px; height: 1px; width: 38px; }
+  .crosshair.c1 { left: 34%; top: 40%; }
+  .crosshair.c2 { right: 19%; top: 55%; transform: scale(.7); opacity: .7; }
+
+  .compare { flex: 0 0 188px; padding: 0; display: flex; flex-direction: column; }
+  .compare-head { position: absolute; z-index: 3; inset: 7px 9px auto 9px; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
+  .compare-head h2 { font-size: 10px; }
+  .compare-body { position: absolute; inset: 25px 0 31px; overflow: hidden; }
+  .compare-body img { width: 100%; height: 100%; object-fit: cover; filter: saturate(.82) contrast(1.08) brightness(.76); }
+  body.style-b .compare-body img { filter: saturate(.7) hue-rotate(8deg) contrast(1.1) brightness(.62); }
+  body.style-c .compare-body img { filter: saturate(.4) contrast(1.25) brightness(.62); }
+  body.style-d .compare-body img { filter: saturate(.55) contrast(1.2) brightness(.6); }
+  .compare-body::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.28), transparent 35%, rgba(0,0,0,.4)); }
+  .split { position: absolute; top: 0; bottom: 0; left: 62%; width: 1px; background: var(--accent); box-shadow: 0 0 12px var(--accent); z-index: 2; }
+  .split::after { content: ""; position: absolute; top: 50%; left: -4px; width: 9px; height: 9px; border: 1px solid var(--accent); border-radius: 50%; transform: translateY(-50%); background: var(--bg); }
+  .box { position: absolute; border: 1px solid var(--accent2); box-shadow: 0 0 14px rgba(255,180,84,.18); z-index: 2; }
+  .box.p1 { left: 34%; top: 46%; width: 13%; height: 21%; }
+  .box.p2 { left: 62%; top: 24%; width: 11%; height: 18%; }
+  .box span { position: absolute; left: -1px; top: -13px; background: var(--accent2); color: #1a1002; font-size: 7px; padding: 1px 4px; font-weight: 700; }
+  .compare-metrics { position: absolute; left: 0; right: 0; bottom: 0; height: 31px; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); background: var(--panel); z-index: 3; }
+  .compare-metrics div { padding: 5px 8px; border-right: 1px solid var(--line); }
+  .compare-metrics div:last-child { border-right: 0; }
+  .compare-metrics label { display: block; color: var(--muted); font-size: 7px; }
+  .compare-metrics b { font-size: 10px; }
+  .compare-metrics b em { font-style: normal; color: var(--muted); font-size: 7px; margin-left: 2px; }
+
+  .patches { flex: 0 0 96px; }
+  .patch-row { display: grid; grid-template-columns: 34px 1fr 52px 66px; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,.04); font-size: 8px; }
+  .patch-row:last-child { border-bottom: 0; }
+  .patch-row .id { color: var(--accent); font-weight: 700; }
+  .patch-row .conf { color: var(--accent2); text-align: right; }
+  .patch-row .area { color: var(--muted); text-align: right; }
+
+  .timeline { flex: 1 1 auto; overflow: hidden; }
+  .tl-item { position: relative; padding: 0 0 8px 14px; border-left: 1px solid var(--line); margin-left: 3px; }
+  .tl-item:last-child { padding-bottom: 0; }
+  .tl-item::before { content: ""; position: absolute; left: -3.5px; top: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  .tl-item.warm::before { background: var(--accent2); box-shadow: 0 0 8px var(--accent2); }
+  .tl-item .t { color: var(--muted); font-size: 7px; letter-spacing: .5px; }
+  .tl-item .h { display: block; margin: 1px 0; font-size: 9px; font-weight: 600; }
+  .tl-item .d { color: var(--muted); font-size: 7px; line-height: 1.45; }
+
+  .case { flex: 0 0 190px; }
+  .case-no { margin: 0; color: var(--accent); font-size: 8px; letter-spacing: 1px; }
+  .case h3 { margin: 2px 0 5px; font-size: 10px; line-height: 1.35; }
+  .case-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; margin-bottom: 5px; }
+  .case-meta span { color: var(--muted); font-size: 7px; }
+  .case-meta b { display: block; color: var(--text); font-size: 9px; font-weight: 500; }
+  .case-law { margin: 0; padding: 0; list-style: none; }
+  .case-law li { color: var(--muted); font-size: 7px; line-height: 1.45; }
+  .case-law b { color: var(--text); font-weight: 500; }
+  .case-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 6px; }
+  .case-actions span { text-align: center; border: 1px solid var(--line); padding: 5px 0; font-size: 8px; color: var(--accent); background: var(--panel2); }
+  .case-actions span:last-child { color: var(--accent2); border-color: var(--line2); }
+
+  .value-strip { flex: 0 0 48px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
+  .value { display: flex; align-items: center; gap: 9px; padding: 6px 10px; border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius); }
+  .value b { font-size: 19px; color: var(--accent); letter-spacing: -.6px; line-height: 1; }
+  .value b em { font-style: normal; font-size: 8px; color: var(--muted); margin-left: 1px; }
+  .value span { display: block; font-size: 9px; }
+  .value small { display: block; color: var(--muted); font-size: 7px; margin-top: 1px; }
+
+  /* ---------- A: orbital command ---------- */
+  .scene-a svg { width: 100%; height: 100%; display: block; }
+  .a-orbit { transform-origin: 380px 158px; animation: a-spin 46s linear infinite; }
+  .a-orbit2 { transform-origin: 380px 158px; animation: a-spin 30s linear infinite reverse; }
+  @keyframes a-spin { to { transform: rotate(360deg); } }
+  .a-dash { stroke-dasharray: 5 7; animation: a-dash 5s linear infinite; }
+  .a-dash2 { stroke-dasharray: 2 9; animation: a-dash 3.4s linear infinite reverse; }
+  @keyframes a-dash { to { stroke-dashoffset: -120; } }
+  .a-beam { animation: a-beam 2.8s ease-in-out infinite; }
+  @keyframes a-beam { 0%, 100% { opacity: .22; } 50% { opacity: .72; } }
+
+  /* ---------- B: globe dome ---------- */
+  .scene-b svg { width: 100%; height: 100%; display: block; }
+  .b-globe { transform-origin: 380px 156px; animation: b-breathe 7s ease-in-out infinite; }
+  @keyframes b-breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.018); } }
+  .b-arc { stroke-dasharray: 6 8; animation: b-flow 3.6s linear infinite; }
+  .b-arc2 { stroke-dasharray: 2 8; animation: b-flow 2.4s linear infinite reverse; }
+  @keyframes b-flow { to { stroke-dashoffset: -140; } }
+  .b-ring { animation: b-pulse 3.2s ease-out infinite; transform-origin: 380px 156px; }
+  @keyframes b-pulse { 0% { opacity: .55; transform: scale(.86); } 70% { opacity: 0; transform: scale(1.12); } 100% { opacity: 0; } }
+
+  /* ---------- C: data matrix ---------- */
+  .scene-c svg { width: 100%; height: 100%; display: block; }
+  .c-scan { animation: c-scan 6s linear infinite; }
+  @keyframes c-scan { from { transform: translateY(-20px); } to { transform: translateY(330px); } }
+  .c-blink { animation: c-blink 1.8s steps(2, end) infinite; }
+  @keyframes c-blink { 50% { opacity: .25; } }
+
+  /* ---------- D: particle HUD ---------- */
+  .scene-d canvas { width: 100%; height: 100%; display: block; }
+  .d-radar { position: absolute; left: 50%; top: 52%; width: 210px; height: 210px; margin: -105px 0 0 -105px; border: 1px solid rgba(87,255,168,.22); border-radius: 50%; box-shadow: inset 0 0 34px rgba(87,255,168,.06); }
+  .d-radar::before, .d-radar::after { content: ""; position: absolute; border-radius: 50%; border: 1px solid rgba(87,255,168,.16); inset: 22px; }
+  .d-radar::after { inset: 58px; }
+  .d-sweep { position: absolute; inset: 50% 50% auto auto; width: 105px; height: 105px; transform-origin: 0 0; border-left: 1px solid rgba(87,255,168,.65); background: conic-gradient(from 270deg, rgba(87,255,168,.22), transparent 42deg); animation: d-sweep 5s linear infinite; }
+  @keyframes d-sweep { to { transform: rotate(360deg); } }
+
+  .switcher { position: fixed; right: 14px; bottom: 8px; z-index: 20; display: flex; gap: 5px; align-items: center; padding: 4px 7px; background: rgba(2, 6, 8, .72); border: 1px solid rgba(255,255,255,.12); border-radius: 999px; font-size: 8px; color: #8aa; backdrop-filter: blur(8px); }
+  .switcher a { color: #8aa; text-decoration: none; padding: 2px 6px; border-radius: 999px; }
+  .switcher a.on { color: #041014; background: var(--accent); font-weight: 700; }
+  .switcher span { opacity: .55; margin-right: 2px; }
+
+  @media (max-width: 1200px) {
+    .layout { grid-template-columns: 216px minmax(0,1fr) 260px; }
+    .brand { min-width: 220px; }
+  }
+</style>
+</head>
+<body class="style-a">
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="mark">6G</div>
+      <div>
+        <h1>天枢 <span>TIANSHU</span></h1>
+        <p>6G 空天地一体公共安全智能体</p>
+      </div>
+    </div>
+    <div class="status">
+      <span class="pill"><i></i>数字孪生 · 仿真</span>
+      <span class="pill"><i></i>边缘 AI 在线</span>
+      <span class="pill warm"><i></i>NTN 接管</span>
+    </div>
+    <nav class="nav">
+      <b>一张图</b><span class="cut"></span><b>案件工作台</b><span class="cut"></span><b>多场景研判</b><span class="cut"></span>退出访问
+    </nav>
+  </header>
+
+  <main class="layout">
+    <aside class="col left">
+      <section class="panel">
+        <div class="panel-head">
+          <div><p class="eyebrow">SCENARIO</p><h2>推演场景</h2></div>
+          <span class="tag">4 种</span>
+        </div>
+        <div class="scenarios">
+          <button class="scenario"><b>常态巡检</b><small>NORMAL</small></button>
+          <button class="scenario on"><b><span class="dot"></span>基站中断</b><small>OUTAGE</small></button>
+          <button class="scenario"><b>卫星切换</b><small>HANDOVER</small></button>
+          <button class="scenario"><b>切片拥塞</b><small>CONGEST</small></button>
+        </div>
+        <p class="note">地面基站退服，业务在 10 秒内切换至低轨卫星 NTN，影像回传降速但不断链。</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div><p class="eyebrow">NETWORK TWIN</p><h2>6G 网络孪生</h2></div>
+          <span class="tag warm">基站中断 · 仿真</span>
+        </div>
+        <div class="kpis">
+          <div class="kpi"><label>平均时延</label><b>46.4<em>ms</em></b></div>
+          <div class="kpi"><label>峰值时延</label><b>89.8<em>ms</em></b></div>
+          <div class="kpi good"><label>下行带宽</label><b>121.7<em>Mbps</em></b></div>
+          <div class="kpi good"><label>链路可用率</label><b>99.07<em>%</em></b></div>
+          <div class="kpi warn"><label>地面网在线</label><b>7.7<em>%</em></b></div>
+          <div class="kpi"><label>边缘负载</label><b>60.0<em>%</em></b></div>
+        </div>
+        <div class="bars">
+          <div class="bar-row"><span>eMBB</span><div class="bar"><i style="width:35%"></i></div><span>35%</span></div>
+          <div class="bar-row"><span>URLLC</span><div class="bar"><i style="width:45%"></i></div><span>45%</span></div>
+          <div class="bar-row"><span>mMTC</span><div class="bar"><i style="width:20%"></i></div><span>20%</span></div>
+        </div>
+        <p class="note">6G 指标为数字孪生仿真值，用于演示空天地一体流程，不代表真实网络实测。</p>
+      </section>
+    </aside>
+
+    <section class="col center">
+      <section class="panel hero">
+        <div class="hero-head">
+          <div><p class="eyebrow">AIR-GROUND INTEGRATION</p><h2>空天地一体态势</h2></div>
+          <span class="hero-badge" id="sampleTag">样板 A · CesiumJS 15.9k★</span>
+        </div>
+
+        <div class="stage">
+          <div class="scene scene-a">
+            <svg viewBox="0 0 760 300" preserveAspectRatio="xMidYMid slice" aria-label="轨道指挥舱样板">
+              <defs>
+                <radialGradient id="aGlobe" cx="38%" cy="30%" r="75%">
+                  <stop offset="0%" stop-color="#1a5b78"/>
+                  <stop offset="55%" stop-color="#082433"/>
+                  <stop offset="100%" stop-color="#02090f"/>
+                </radialGradient>
+                <linearGradient id="aBeam" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#5ee7ff" stop-opacity=".55"/>
+                  <stop offset="100%" stop-color="#5ee7ff" stop-opacity="0"/>
+                </linearGradient>
+                <filter id="aGlow"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+                <filter id="aSoft"><feGaussianBlur stdDeviation="10"/></filter>
+              </defs>
+              <rect width="760" height="300" fill="#04070b"/>
+              <g opacity=".28" stroke="#2b6d86">
+                <path d="M0 60H760M0 120H760M0 180H760M0 240H760"/>
+                <path d="M120 0V300M300 0V300M480 0V300M660 0V300"/>
+              </g>
+              <ellipse cx="380" cy="158" rx="292" ry="78" fill="none" stroke="#2a7e9b" stroke-width=".7" opacity=".55"/>
+              <ellipse cx="380" cy="158" rx="238" ry="122" fill="none" stroke="#2a7e9b" stroke-width=".55" opacity=".38" transform="rotate(-16 380 158)"/>
+              <circle cx="380" cy="158" r="112" fill="url(#aGlobe)" stroke="#5ee7ff" stroke-width=".9" opacity=".92"/>
+              <g clip-path="url(#aClip)">
+                <clipPath id="aClip"><circle cx="380" cy="158" r="111"/></clipPath>
+                <g fill="none" stroke="#4fc7e6" stroke-width=".55" opacity=".42">
+                  <ellipse cx="380" cy="158" rx="111" ry="35"/>
+                  <ellipse cx="380" cy="158" rx="111" ry="72"/>
+                  <ellipse cx="380" cy="158" rx="35" ry="111"/>
+                  <ellipse cx="380" cy="158" rx="72" ry="111"/>
+                  <path d="M270 158H490M380 47V269"/>
+                </g>
+                <path d="M286 206c34-30 45-58 94-78 42-17 78-14 112 14" fill="none" stroke="#ffb454" stroke-width="1.1" opacity=".65"/>
+                <path d="M296 108c46 30 84 22 114 56 18 20 30 40 30 62" fill="none" stroke="#5ee7ff" stroke-width=".9" opacity=".55"/>
+              </g>
+              <g class="a-orbit">
+                <path d="M88 212C210 66 540 40 674 150" fill="none" stroke="#5ee7ff" stroke-width="1" opacity=".75" class="a-dash"/>
+                <g filter="url(#aGlow)">
+                  <rect x="596" y="92" width="13" height="8" rx="1" fill="#0b2634" stroke="#5ee7ff" stroke-width=".9"/>
+                  <rect x="586" y="93" width="8" height="6" fill="#1d6f8c"/>
+                  <rect x="611" y="93" width="8" height="6" fill="#1d6f8c"/>
+                  <circle cx="602" cy="88" r="2" fill="#ffb454"/>
+                </g>
+              </g>
+              <g class="a-orbit2">
+                <path d="M110 120C250 250 540 250 690 110" fill="none" stroke="#ffb454" stroke-width=".8" opacity=".5" class="a-dash2"/>
+              </g>
+              <g class="a-beam">
+                <path d="M602 100L521 188L554 202Z" fill="url(#aBeam)"/>
+                <path d="M602 100L338 208L374 224Z" fill="url(#aBeam)" opacity=".7"/>
+              </g>
+              <g filter="url(#aGlow)">
+                <circle cx="536" cy="195" r="3.5" fill="#5ee7ff"/>
+                <circle cx="360" cy="216" r="3.5" fill="#ffb454"/>
+                <circle cx="258" cy="180" r="2.6" fill="#5ee7ff" opacity=".8"/>
+              </g>
+              <g fill="#7fb6c8" font-size="8" font-family="Bahnschrift, Segoe UI, sans-serif">
+                <text x="610" y="84" fill="#ffb454">NTN-02</text>
+                <text x="520" y="216" fill="#5ee7ff">EDGE-AI</text>
+                <text x="320" y="240" fill="#ffb454">GROUND-6G</text>
+              </g>
+              <g opacity=".5" fill="#5ee7ff" font-size="7" font-family="Consolas, monospace">
+                <text x="18" y="24">LAT 41.96 / LON 109.10</text>
+                <text x="18" y="36">ORBIT R061 · 2025-09-27</text>
+                <text x="650" y="24">LINK 99.07%</text>
+                <text x="638" y="36">HANDOVER 10.0s</text>
+              </g>
+            </svg>
+          </div>
+
+          <div class="scene scene-b">
+            <svg viewBox="0 0 760 300" preserveAspectRatio="xMidYMid slice" aria-label="全球数据穹顶样板">
+              <defs>
+                <radialGradient id="bGlobe" cx="40%" cy="32%" r="70%">
+                  <stop offset="0%" stop-color="#253a92" stop-opacity=".55"/>
+                  <stop offset="70%" stop-color="#0a1238" stop-opacity=".15"/>
+                  <stop offset="100%" stop-color="#040816" stop-opacity="0"/>
+                </radialGradient>
+                <linearGradient id="bArc" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#35e6ff"/>
+                  <stop offset="55%" stop-color="#8f8bff"/>
+                  <stop offset="100%" stop-color="#ff4fd8"/>
+                </linearGradient>
+                <filter id="bGlow"><feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+                <filter id="bSoft"><feGaussianBlur stdDeviation="12"/></filter>
+              </defs>
+              <rect width="760" height="300" fill="#040816"/>
+              <circle cx="380" cy="156" r="128" fill="url(#bGlobe)"/>
+              <circle cx="380" cy="156" r="124" fill="none" stroke="#6d7dff" stroke-opacity=".35"/>
+              <g class="b-globe" fill="none" stroke="#6fd8ff" stroke-opacity=".4" stroke-width=".6">
+                <circle cx="380" cy="156" r="124"/>
+                <ellipse cx="380" cy="156" rx="124" ry="42"/>
+                <ellipse cx="380" cy="156" rx="124" ry="82"/>
+                <ellipse cx="380" cy="156" rx="42" ry="124"/>
+                <ellipse cx="380" cy="156" rx="82" ry="124"/>
+                <path d="M256 156H504M380 32V280"/>
+                <path d="M292 84c56 28 120 28 176 0M292 228c56-28 120-28 176 0" stroke-opacity=".25"/>
+              </g>
+              <g class="b-ring" fill="none" stroke="#35e6ff" stroke-width=".8">
+                <circle cx="380" cy="156" r="142"/>
+              </g>
+              <path class="b-arc" d="M188 214C250 88 512 52 618 154" fill="none" stroke="url(#bArc)" stroke-width="1.4" filter="url(#bGlow)"/>
+              <path class="b-arc2" d="M134 132C250 226 520 248 656 116" fill="none" stroke="#ff4fd8" stroke-width="1" opacity=".8"/>
+              <path d="M380 156L618 154" stroke="#35e6ff" stroke-width=".7" opacity=".35"/>
+              <g filter="url(#bGlow)">
+                <circle cx="618" cy="154" r="3.6" fill="#35e6ff"/>
+                <circle cx="188" cy="214" r="3.2" fill="#ff4fd8"/>
+                <circle cx="450" cy="84" r="2.6" fill="#fff"/>
+              </g>
+              <g fill="#c8d6ff" font-size="8" font-family="Bahnschrift, Segoe UI, sans-serif">
+                <text x="628" y="157" fill="#35e6ff">NTN NODE</text>
+                <text x="150" y="228" fill="#ff4fd8">GROUND 6G</text>
+                <text x="330" y="272" fill="#8491bb">GLOBAL 6G FABRIC · 1,284 EDGE SITES</text>
+              </g>
+              <g opacity=".55" fill="#35e6ff" font-size="7" font-family="Consolas, monospace">
+                <text x="18" y="24">GLOBE.GL / THREE-GLOBE</text>
+                <text x="650" y="24">ARCS 24</text>
+              </g>
+            </svg>
+          </div>
+
+          <div class="scene scene-c">
+            <svg viewBox="0 0 760 300" preserveAspectRatio="xMidYMid slice" aria-label="警务数据矩阵样板">
+              <defs>
+                <pattern id="cHex" width="26" height="22" patternUnits="userSpaceOnUse">
+                  <path d="M13 0L26 6.5V15.5L13 22L0 15.5V6.5Z" fill="none" stroke="#4da3ff" stroke-opacity=".16" stroke-width=".7"/>
+                </pattern>
+                <radialGradient id="cHeat" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#b6ff5c" stop-opacity=".55"/>
+                  <stop offset="45%" stop-color="#4da3ff" stop-opacity=".25"/>
+                  <stop offset="100%" stop-color="#4da3ff" stop-opacity="0"/>
+                </radialGradient>
+                <filter id="cGlow"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+              </defs>
+              <rect width="760" height="300" fill="#06090d"/>
+              <rect width="760" height="300" fill="url(#cHex)"/>
+              <ellipse cx="360" cy="150" rx="150" ry="90" fill="url(#cHeat)"/>
+              <ellipse cx="560" cy="100" rx="90" ry="62" fill="url(#cHeat)" opacity=".7"/>
+              <ellipse cx="250" cy="220" rx="72" ry="50" fill="url(#cHeat)" opacity=".55"/>
+              <g fill="none" stroke="#4da3ff" stroke-width=".7" opacity=".6">
+                <path d="M130 232C250 160 380 206 508 116S626 80 700 96" stroke-dasharray="3 5"/>
+                <path d="M160 86C280 130 356 92 452 154S590 226 672 204" stroke="#b6ff5c" stroke-opacity=".55" stroke-dasharray="2 7"/>
+              </g>
+              <g class="c-scan">
+                <rect x="0" y="0" width="760" height="1" fill="#4da3ff" opacity=".55"/>
+              </g>
+              <g filter="url(#cGlow)">
+                <rect x="332" y="118" width="13" height="13" fill="none" stroke="#b6ff5c"/>
+                <rect x="548" y="86" width="9" height="9" fill="none" stroke="#4da3ff"/>
+                <rect x="232" y="206" width="9" height="9" fill="none" stroke="#4da3ff"/>
+              </g>
+              <g fill="#dce9f6" font-size="8" font-family="Consolas, monospace">
+                <text x="352" y="116" fill="#b6ff5c">P-01 0.85 / 885.4ha</text>
+                <text x="562" y="84" fill="#4da3ff">P-02 0.77</text>
+                <text x="246" y="204" fill="#4da3ff">EDGE 300ms</text>
+              </g>
+              <g opacity=".55" fill="#6f8397" font-size="7" font-family="Consolas, monospace">
+                <text x="18" y="24">DECK.GL — HEXAGON / HEATMAP / ARC</text>
+                <text x="650" y="24">GPU LAYERS 6</text>
+              </g>
+              <g stroke="#4da3ff" opacity=".5">
+                <path d="M18 42h22M18 42v22M742 42h-22M742 42v22M18 258h22M18 258v-22M742 258h-22M742 258v-22"/>
+              </g>
+            </svg>
+          </div>
+
+          <div class="scene scene-d">
+            <canvas id="particles"></canvas>
+            <div class="d-radar"></div>
+            <div class="d-sweep"></div>
+          </div>
+
+          <div class="crosshair c1"></div>
+          <div class="crosshair c2"></div>
+          <div class="hud tl">
+            <div class="k" id="hudMode">地面 6G 中断 · NTN 接管</div>
+            <div class="v">99.07<span style="font-size:9px">%</span> <span style="font-size:8px;color:var(--muted)">链路可用率</span></div>
+            <div class="s">业务流向：影像 → NTN → 边缘 AI</div>
+          </div>
+          <div class="hud bl">
+            <div class="k">EDGE INFERENCE</div>
+            <div class="v" style="color:var(--accent2)">300<span style="font-size:9px">ms</span></div>
+            <div class="s">2 个候选图斑 · 1 个高置信</div>
+          </div>
+          <div class="hud br">
+            <div class="k">COVERAGE</div>
+            <div class="v">2,294<span style="font-size:9px">ha</span></div>
+            <div class="s">P-01 885.4ha · P-02 1,409.0ha</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel compare">
+        <div class="compare-head">
+          <div><p class="eyebrow">EDGE VISION</p><h2>双时相变化检测</h2></div>
+          <span class="tag">AI 图斑</span>
+        </div>
+        <div class="compare-body">
+          <img src="../../data/sixg_demo/after.png" alt="Sentinel-2 2025 影像">
+          <div class="split"></div>
+          <div class="box p1"><span>P-01</span></div>
+          <div class="box p2"><span>P-02</span></div>
+        </div>
+        <div class="compare-metrics">
+          <div><label>AI 图斑</label><b>2 <em>个</em></b></div>
+          <div><label>高置信</label><b>1 <em>个</em></b></div>
+          <div><label>抑制误报</label><b>7 <em>个</em></b></div>
+          <div><label>推理耗时</label><b>300 <em>ms</em></b></div>
+        </div>
+      </section>
+
+      <section class="panel patches">
+        <div class="panel-head">
+          <div><p class="eyebrow">CANDIDATES</p><h2>AI 候选图斑</h2></div>
+          <span class="tag">2 个</span>
+        </div>
+        <div class="patch-row"><span class="id">P-01</span><span>疑似采矿 / 取土</span><span class="conf">0.85</span><span class="area">885.4 ha</span></div>
+        <div class="patch-row"><span class="id">P-02</span><span>裸土 / 建设扰动</span><span class="conf">0.77</span><span class="area">1,409.0 ha</span></div>
+      </section>
+    </section>
+
+    <aside class="col right">
+      <section class="panel timeline">
+        <div class="panel-head">
+          <div><p class="eyebrow">ORCHESTRATION</p><h2>全链路时间线</h2></div>
+          <span class="tag warm">基站中断</span>
+        </div>
+        <div class="tl-item"><div class="t">T+0s · 6G</div><b class="h">6G 网络切片建立</b><div class="d">eMBB 影像回传 + URLLC 指挥控制 + mMTC 感知接入</div></div>
+        <div class="tl-item"><div class="t">T+6s · 感知</div><b class="h">双时相影像回传</b><div class="d">2023-10-08 / 2025-09-27 Sentinel-2 影像经 6G 切片到达边缘节点</div></div>
+        <div class="tl-item warm"><div class="t">T+12s · AI</div><b class="h">边缘变化检测完成</b><div class="d">2 个新增扰动图斑，1 个高置信</div></div>
+        <div class="tl-item"><div class="t">T+12s · 6G</div><b class="h">网络事件</b><div class="d">地面基站退服，链路中断告警</div></div>
+        <div class="tl-item warm"><div class="t">T+17s · 6G</div><b class="h">网络事件</b><div class="d">低轨卫星 NTN 接管，业务恢复</div></div>
+        <div class="tl-item"><div class="t">T+18s · 案件</div><b class="h">自动生成核查线索</b><div class="d">SIXG-20261111-OUT · 疑似采矿/取土 · 885.4 公顷</div></div>
+      </section>
+
+      <section class="panel case">
+        <div class="panel-head">
+          <div><p class="eyebrow">CASE DRAFT</p><h2>核查线索</h2></div>
+          <span class="tag warm">待核查</span>
+        </div>
+        <p class="case-no">SIXG-20261111-OUT</p>
+        <h3>6G 遥感智能体发现疑似采矿/取土线索</h3>
+        <div class="case-meta">
+          <span>线索类型<b>疑似采矿 / 取土</b></span>
+          <span>估算面积<b>885.4 公顷</b></span>
+          <span>置信度<b>0.85</b></span>
+          <span>中心坐标<b>109.0992, 41.9617</b></span>
+        </div>
+        <ul class="case-law">
+          <li><b>刑法第三百四十三条</b> 非法采矿罪、破坏性采矿罪</li>
+          <li><b>最高人民法院、最高人民检察院司法解释（2016）25 号</b></li>
+        </ul>
+        <div class="case-actions"><span>下载报告</span><span>查看报告</span></div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="value-strip">
+    <div class="value"><b>10<em>s</em></b><div><span>断网不断业务</span><small>基站中断自动切换低轨 NTN</small></div></div>
+    <div class="value"><b>300<em>ms</em></b><div><span>边缘 AI 出线索</span><small>2 个图斑，1 个高置信</small></div></div>
+    <div class="value"><b>3<em>部</em></b><div><span>法条自动匹配</span><small>刑法 343 条领衔，可直接取证</small></div></div>
+    <div class="value"><b>1<em>份</em></b><div><span>核查报告</span><small>影像、指标、法条全程可追溯</small></div></div>
+  </footer>
+</div>
+
+<div class="switcher" aria-label="样板切换">
+  <span>样板</span>
+  <a href="?style=a" data-s="a">A</a>
+  <a href="?style=b" data-s="b">B</a>
+  <a href="?style=c" data-s="c">C</a>
+  <a href="?style=d" data-s="d">D</a>
+</div>
+
+<script>
+(function () {
+  var names = {
+    a: "样板 A · 轨道指挥舱 / CesiumJS 15.9k★",
+    b: "样板 B · 全球数据穹顶 / globe.gl 3.2k★",
+    c: "样板 C · 警务数据矩阵 / deck.gl 14.8k★",
+    d: "样板 D · 深空粒子 HUD / particles.js 30.2k★"
+  };
+  var params = new URLSearchParams(location.search);
+  var style = (params.get("style") || "a").toLowerCase();
+  if (!names[style]) style = "a";
+  document.body.className = "style-" + style;
+  var tag = document.getElementById("sampleTag");
+  if (tag) tag.textContent = names[style];
+  document.querySelectorAll(".switcher a").forEach(function (a) {
+    a.classList.toggle("on", a.dataset.s === style);
+  });
+
+  if (style !== "d") return;
+  var canvas = document.getElementById("particles");
+  if (!canvas) return;
+  var ctx = canvas.getContext("2d");
+  var points = [];
+  var w = 0, h = 0, dpr = 1;
+
+  function resize() {
+    var rect = canvas.parentElement.getBoundingClientRect();
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    w = rect.width; h = rect.height;
+    canvas.width = Math.max(1, Math.round(w * dpr));
+    canvas.height = Math.max(1, Math.round(h * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    points = [];
+    var count = Math.round(Math.min(86, Math.max(42, w / 8)));
+    for (var i = 0; i < count; i++) {
+      points.push({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        vx: (Math.random() - 0.5) * 0.22,
+        vy: (Math.random() - 0.5) * 0.22,
+        r: Math.random() * 1.4 + 0.5
+      });
+    }
+  }
+
+  function frame() {
+    ctx.clearRect(0, 0, w, h);
+    for (var i = 0; i < points.length; i++) {
+      var p = points[i];
+      p.x += p.vx; p.y += p.vy;
+      if (p.x < 0 || p.x > w) p.vx *= -1;
+      if (p.y < 0 || p.y > h) p.vy *= -1;
+      for (var j = i + 1; j < points.length; j++) {
+        var q = points[j];
+        var dx = p.x - q.x, dy = p.y - q.y;
+        var d = Math.sqrt(dx * dx + dy * dy);
+        if (d < 92) {
+          ctx.strokeStyle = "rgba(87,255,168," + (0.16 * (1 - d / 92)).toFixed(3) + ")";
+          ctx.lineWidth = 0.6;
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(q.x, q.y);
+          ctx.stroke();
+        }
+      }
+      ctx.fillStyle = "rgba(87,255,168,.82)";
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  window.addEventListener("resize", resize);
+  frame();
+})();
+</script>
+</body>
+</html>

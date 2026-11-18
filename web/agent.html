@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>线索处置智能体 · 警务遥感</title>
+  <link rel="icon" type="image/png" href="/assets/police-badge-160.png">
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/static/workspace.css?v=20261110p5">
+  <link rel="stylesheet" href="/static/light-theme.css?v=20261111light1">
+  <link rel="stylesheet" href="/static/agent.css?v=20261117a">
+</head>
+<body>
+  <div id="agent-login-view" class="login-view">
+    <div class="login-bg" aria-hidden="true"></div>
+    <section class="login-card agent-login-card">
+      <div class="login-brand">
+        <img src="/assets/police-badge-learning.png" alt="中国人民警察警徽">
+        <div>
+          <p class="eyebrow">POLICE REMOTE SENSING · TRACEABLE AGENT</p>
+          <h1>线索处置智能体</h1>
+          <p class="login-sub">工具给事实，模型只做规划与解释；每条结论带出处、带不确定性。</p>
+        </div>
+      </div>
+      <form id="agent-login-form" class="login-form" autocomplete="on">
+        <label>账号<input id="agent-username" type="text" autocomplete="username" required placeholder="请输入账号"></label>
+        <label>密码<input id="agent-password" type="password" autocomplete="current-password" required placeholder="请输入密码"></label>
+        <p id="agent-login-error" class="form-error" role="alert"></p>
+        <button type="submit" class="btn btn-primary btn-block">进入智能体</button>
+      </form>
+      <div class="demo-box">
+        <div class="demo-head"><b>演示账号</b><span>只读工具，不会自动建案或派单</span></div>
+        <div class="demo-grid">
+          <button type="button" class="demo-chip" data-user="commander" data-pass="Commander@12345"><b>指挥员</b><span>commander</span></button>
+          <button type="button" class="demo-chip" data-user="reviewer" data-pass="Reviewer@12345"><b>复核员</b><span>reviewer</span></button>
+        </div>
+      </div>
+      <p class="demo-note">没有模型 token 也能用：默认是工作流模式。需要模型改写时在服务端设置 <code>POLICE_AGENT_LLM_ENABLED=1</code>。</p>
+    </section>
+  </div>
+
+  <div id="app-view" class="app-view agent-app" hidden>
+    <header class="app-header">
+      <div class="app-brand">
+        <img src="/assets/police-badge-learning.png" alt="警徽">
+        <div>
+          <h1>警务遥感</h1>
+          <p>线索处置智能体 · 工具可审计</p>
+        </div>
+      </div>
+      <div class="app-header-right">
+        <nav class="app-nav" aria-label="主导航">
+          <a href="/">遥感地图</a>
+          <a href="/aircase">空中办案</a>
+          <a href="/operations">多场景研判</a>
+          <a href="/yantai">烟台试点</a>
+          <a href="/workspace">案件办理</a>
+          <a class="active" href="/agent" aria-current="page">智能体</a>
+        </nav>
+        <span id="agent-user" class="user-chip">--</span>
+        <button id="agent-logout" class="btn btn-ghost" type="button">退出</button>
+        <a class="btn btn-ghost" href="/__gate/logout" data-gate-exit style="display:none" title="退出演示访问口令">退出访问</a>
+      </div>
+    </header>
+
+    <main class="agent-body">
+      <aside class="agent-left">
+        <div class="agent-left-head">
+          <p class="eyebrow">TRACEABLE AGENT</p>
+          <h2>线索处置</h2>
+        </div>
+        <button id="agent-new" class="btn btn-primary btn-sm" type="button">+ 新会话</button>
+        <div class="agent-suggestions" id="agent-suggestions">
+          <button type="button" class="agent-suggest" data-prompt="P07 有哪些线索？哪些是负样本？">P07 负样本</button>
+          <button type="button" class="agent-suggest" data-prompt="这条涉及哪些法条、缺什么证据？">法条与取证</button>
+          <button type="button" class="agent-suggest" data-prompt="这个点 30 分钟能到哪？">到达圈</button>
+          <button type="button" class="agent-suggest" data-prompt="案件证据链完整吗？">证据链</button>
+        </div>
+        <div class="agent-context">
+          <label>事件号<input id="agent-event-id" type="text" placeholder="YT-E-2026-002" autocomplete="off"></label>
+          <label>案件号<input id="agent-case-id" type="text" placeholder="CASE-..." autocomplete="off"></label>
+        </div>
+        <div class="agent-mode" id="agent-mode">工作流模式</div>
+        <p class="agent-note">只读工具；不自动建案、派单、复核。写操作只在案件工作台由人类确认。</p>
+      </aside>
+
+      <section class="agent-center">
+        <div class="agent-messages" id="agent-messages">
+          <article class="agent-msg agent-bot">
+            <div class="agent-msg-head">智能体 · 工作流</div>
+            <div class="agent-answer">先问一个具体问题，例如“P07 有哪些线索？哪些是负样本？”。我会展示调用了哪些工具、返回了什么、哪些结论不能下。</div>
+          </article>
+        </div>
+        <div class="agent-composer">
+          <textarea id="agent-input" rows="3" placeholder="问：这条线索涉及哪些法条、缺什么证据？"></textarea>
+          <div class="agent-composer-foot">
+            <span id="agent-status">就绪</span>
+            <span class="agent-hint">Enter 发送 · Shift+Enter 换行</span>
+            <button id="agent-send" class="btn btn-primary" type="button">发送</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="agent-right">
+        <div class="agent-tabs" role="tablist">
+          <button class="agent-tab active" type="button" data-tab="map">地图</button>
+          <button class="agent-tab" type="button" data-tab="case">案件</button>
+          <button class="agent-tab" type="button" data-tab="legal">法条</button>
+          <button class="agent-tab" type="button" data-tab="evidence">证据</button>
+        </div>
+        <div class="agent-panel active" id="agent-panel-map">
+          <div id="agent-map"></div>
+          <div id="agent-map-note" class="agent-panel-note">地图会显示事件中心；观测缺口没有几何，不能定位。</div>
+        </div>
+        <div class="agent-panel" id="agent-panel-case"><div id="agent-case" class="agent-panel-empty">还没有案件上下文。</div></div>
+        <div class="agent-panel" id="agent-panel-legal"><div id="agent-legal" class="agent-panel-empty">还没有法条引用。</div></div>
+        <div class="agent-panel" id="agent-panel-evidence"><div id="agent-evidence" class="agent-panel-empty">还没有证据链结果。</div></div>
+      </aside>
+    </main>
+    <div id="agent-toast" class="agent-toast" hidden></div>
+  </div>
+
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/static/agent.js?v=20261117a"></script>
+</body>
+</html>

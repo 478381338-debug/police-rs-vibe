@@ -1,0 +1,152 @@
+/* /agent 三栏布局：只作用于本页，不改主页与工作台。 */
+.agent-app{
+  height:100vh;display:flex;flex-direction:column;overflow:hidden;
+  background:var(--bg);color:var(--text);
+}
+.agent-app .app-header{flex:0 0 64px}
+.agent-body{
+  flex:1;min-height:0;display:grid;
+  grid-template-columns:300px minmax(0,1fr) 360px;
+  background:var(--bg);
+}
+.agent-left,.agent-right{
+  min-height:0;overflow:auto;background:var(--panel);
+  border-color:var(--border);
+}
+.agent-left{border-right:1px solid var(--border);padding:18px 16px}
+.agent-right{border-left:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden}
+.agent-center{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--bg2)}
+
+.agent-left-head{margin-bottom:14px}
+.agent-left-head h2{font-size:16px;margin-top:2px}
+.agent-left .btn{width:100%;margin-bottom:14px}
+.agent-suggestions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:18px}
+.agent-suggest{
+  border:1px solid var(--border2);background:var(--panel2);color:var(--text);
+  border-radius:8px;padding:9px 8px;font-size:12px;text-align:left;cursor:pointer;
+}
+.agent-suggest:hover{border-color:var(--accent);color:var(--accent)}
+.agent-context{display:grid;gap:10px;padding:12px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.agent-context label{display:grid;gap:5px;font-size:11px;color:var(--muted)}
+.agent-context input{
+  width:100%;border:1px solid var(--border2);border-radius:7px;background:var(--panel2);
+  color:var(--text);padding:8px 9px;font-size:12px;outline:none;
+}
+.agent-context input:focus{border-color:var(--accent)}
+.agent-mode{
+  margin-top:14px;padding:8px 10px;border-radius:8px;font-size:11px;
+  background:rgba(32,107,196,.08);color:var(--accent);border:1px solid rgba(32,107,196,.18);
+}
+.agent-note{font-size:11px;line-height:1.7;color:var(--muted);margin-top:10px}
+
+.agent-messages{
+  flex:1;min-height:0;overflow:auto;padding:22px clamp(18px,4vw,56px);
+  scroll-behavior:smooth;
+}
+.agent-msg{max-width:920px;margin:0 auto 18px;border-radius:12px;padding:14px 16px;border:1px solid var(--border);background:var(--panel)}
+.agent-msg.agent-user{margin-left:auto;background:rgba(32,107,196,.08);border-color:rgba(32,107,196,.2);max-width:760px}
+.agent-msg.agent-bot{background:var(--panel)}
+.agent-msg.pending{opacity:.78}
+.agent-msg-head{font-size:11px;color:var(--muted);letter-spacing:.04em;margin-bottom:8px;text-transform:uppercase}
+.agent-answer{font-size:13px;line-height:1.85;white-space:pre-wrap;word-break:break-word}
+.agent-user .agent-answer{white-space:pre-wrap}
+
+.agent-tools{margin-top:12px;border-top:1px dashed var(--border);padding-top:10px}
+.agent-tools summary{cursor:pointer;color:var(--accent);font-size:12px;font-weight:600}
+.agent-tool{
+  margin-top:8px;border:1px solid var(--border);border-radius:8px;padding:9px 10px;
+  background:var(--panel2);font-size:12px;
+}
+.agent-tool-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.agent-tool-name{font-weight:700;color:var(--text)}
+.agent-tool-meta{color:var(--muted);font-size:11px}
+.agent-tool.ok .agent-tool-name{color:var(--green)}
+.agent-tool.bad .agent-tool-name{color:var(--red)}
+.agent-tool-summary{margin-top:4px;color:var(--muted);font-size:11px;line-height:1.5}
+.agent-tool pre{
+  margin:7px 0 0;padding:8px;border-radius:6px;background:rgba(0,0,0,.18);
+  color:var(--text);font-size:10px;line-height:1.5;max-height:220px;overflow:auto;white-space:pre-wrap;
+}
+.agent-citations{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.agent-citation{
+  display:inline-flex;align-items:center;gap:4px;padding:4px 7px;border-radius:999px;
+  border:1px solid var(--border2);background:var(--panel2);color:var(--muted);font-size:10px;
+}
+.agent-citation.legal{border-color:rgba(245,159,0,.35);color:var(--orange)}
+.agent-warning{
+  margin-top:10px;padding:9px 10px;border-radius:8px;border:1px solid rgba(245,159,0,.35);
+  background:rgba(245,159,0,.08);color:var(--text);font-size:12px;line-height:1.7;
+}
+.agent-warning b{color:var(--orange)}
+.agent-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.agent-action{
+  border:1px solid var(--border2);background:var(--panel2);color:var(--text);
+  border-radius:8px;padding:7px 10px;font-size:11px;cursor:pointer;
+}
+.agent-action:hover{border-color:var(--accent);color:var(--accent)}
+.agent-action small{display:block;color:var(--muted);font-size:9px;margin-top:2px}
+
+.agent-composer{
+  flex:0 0 auto;border-top:1px solid var(--border);background:var(--panel);
+  padding:12px clamp(18px,4vw,56px) 14px;
+}
+.agent-composer textarea{
+  width:100%;resize:none;border:1px solid var(--border2);border-radius:9px;
+  background:var(--panel2);color:var(--text);padding:10px 12px;font-size:13px;
+  line-height:1.6;outline:none;
+}
+.agent-composer textarea:focus{border-color:var(--accent)}
+.agent-composer-foot{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:11px;color:var(--muted)}
+.agent-composer-foot .btn{margin-left:auto}
+.agent-hint{color:var(--muted2)}
+
+.agent-tabs{display:flex;gap:2px;padding:8px 8px 0;border-bottom:1px solid var(--border);flex:0 0 auto}
+.agent-tab{
+  flex:1;border:0;background:transparent;color:var(--muted);font-size:12px;
+  padding:8px 4px;border-bottom:2px solid transparent;cursor:pointer;
+}
+.agent-tab.active{color:var(--accent);border-bottom-color:var(--accent);font-weight:700}
+.agent-panel{display:none;flex:1;min-height:0;overflow:auto;padding:12px}
+.agent-panel.active{display:flex;flex-direction:column}
+#agent-panel-map{padding:0}
+#agent-map{flex:1;min-height:260px;background:#dfe7ef}
+#agent-map-note{flex:0 0 auto;padding:9px 11px;border-top:1px solid var(--border);font-size:11px;color:var(--muted);line-height:1.6;background:var(--panel)}
+.agent-panel-empty{padding:18px 10px;color:var(--muted);font-size:12px;line-height:1.7}
+.agent-card{border:1px solid var(--border);border-radius:9px;padding:11px;margin-bottom:9px;background:var(--panel2)}
+.agent-card h3{font-size:12px;margin-bottom:5px;color:var(--text)}
+.agent-card p{font-size:11px;line-height:1.65;color:var(--muted)}
+.agent-kv{display:grid;grid-template-columns:88px 1fr;gap:5px 10px;font-size:11px;line-height:1.6}
+.agent-kv dt{color:var(--muted)}
+.agent-kv dd{color:var(--text);word-break:break-word}
+.agent-tag{display:inline-block;padding:2px 6px;border-radius:999px;font-size:9px;border:1px solid var(--border2);color:var(--muted);margin:0 4px 4px 0}
+.agent-tag.warn{border-color:rgba(245,159,0,.4);color:var(--orange)}
+.agent-tag.ok{border-color:rgba(47,179,68,.4);color:var(--green)}
+.agent-tag.bad{border-color:rgba(214,57,57,.4);color:var(--red)}
+
+.agent-toast{
+  position:fixed;left:50%;bottom:28px;transform:translateX(-50%);
+  background:#182433;color:#fff;padding:10px 14px;border-radius:8px;font-size:12px;
+  box-shadow:0 10px 30px rgba(0,0,0,.25);z-index:9999;
+}
+.agent-toast.err{background:#b42318}
+
+.agent-login-card{max-width:540px}
+.agent-login-card .login-sub{max-width:460px}
+.agent-login-card code{font-size:10px;background:rgba(255,255,255,.08);padding:1px 4px;border-radius:4px}
+
+@media (max-width:1200px){
+  .agent-body{grid-template-columns:260px minmax(0,1fr) 320px}
+}
+@media (max-width:980px){
+  .agent-body{grid-template-columns:1fr}
+  .agent-left,.agent-right{display:none}
+  .agent-messages{padding:16px}
+  .agent-composer{padding:10px 16px 12px}
+  .agent-app .app-nav a:not(.active){display:none}
+}
+@media (max-height:720px){
+  .agent-left{padding-top:12px}
+  .agent-suggestions{margin-bottom:10px}
+  .agent-context{padding:8px 0}
+  .agent-note{margin-top:6px}
+}

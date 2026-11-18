@@ -1,0 +1,661 @@
+/* /agent 前端：登录、对话、工具轨迹、右栏地图/案件/法条/证据。
+ * 不依赖 web/app.js；不注册 service worker；不引外部 CDN。 */
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    user: null,
+    sessionId: null,
+    busy: false,
+    map: null,
+    markerLayer: null,
+    arrivalLayer: null,
+    activeTab: "map",
+  };
+
+  const SUGGESTIONS = [
+    { label: "P07 有哪些线索？哪些是负样本？", prompt: "P07 有哪些线索？哪些是负样本？" },
+    { label: "这条涉及哪些法条、缺什么证据？", prompt: "YT-E-2026-002 涉及哪些法条、缺什么证据？" },
+    { label: "这个点 30 分钟能到哪？", prompt: "YT-E-2026-002 这个点 30 分钟能到哪？" },
+    { label: "案件证据链完整吗？", prompt: "案件证据链完整吗？" },
+    { label: "烟台现在有什么事件？", prompt: "烟台现在有什么事件？" },
+    { label: "平台整体情况", prompt: "平台整体情况怎么样？" },
+  ];
+
+  function setStatus(text) {
+    const el = $("agent-status");
+    if (el) el.textContent = text;
+  }
+
+  function toast(message, isError = false) {
+    const el = $("agent-toast");
+    if (!el) return;
+    el.textContent = message;
+    el.classList.toggle("err", Boolean(isError));
+    el.hidden = false;
+    window.clearTimeout(toast._timer);
+    toast._timer = window.setTimeout(() => { el.hidden = true; }, 4200);
+  }
+
+  async function api(path, options = {}, quiet = false) {
+    const opts = { credentials: "same-origin", ...options };
+    if (opts.body && !(opts.body instanceof FormData) && !opts.headers) {
+      opts.headers = { "Content-Type": "application/json" };
+    }
+    let response;
+    try {
+      response = await fetch(path, opts);
+    } catch (err) {
+      if (!quiet) toast("网络请求失败，请检查服务是否在线", true);
+      throw err;
+    }
+    const contentType = response.headers.get("content-type") || "";
+    const data = contentType.includes("application/json") ? await response.json().catch(() => null) : null;
+    if (response.status === 401) {
+      showLogin();
+      const error = new Error("请先登录");
+      error.status = 401;
+      if (!quiet) toast("登录已过期，请重新登录", true);
+      throw error;
+    }
+    if (!response.ok) {
+      const detail = (data && (data.detail || data.message)) || `HTTP ${response.status}`;
+      const error = new Error(detail);
+      error.status = response.status;
+      if (!quiet) toast(detail, true);
+      throw error;
+    }
+    return data;
+  }
+
+  function showLogin() {
+    $("agent-login-view").hidden = false;
+    $("app-view").hidden = true;
+    setStatus("未登录");
+  }
+
+  function showApp() {
+    $("agent-login-view").hidden = true;
+    $("app-view").hidden = false;
+  }
+
+  async function checkSession() {
+    try {
+      const data = await api("/api/auth/me", {}, true);
+      if (data && data.authenticated) {
+        state.user = data.user;
+        showApp();
+        await loadAgentMe();
+        return;
+      }
+    } catch (err) {
+      if (err.status !== 401) console.warn(err);
+    }
+    showLogin();
+  }
+
+  async function login(event) {
+    event.preventDefault();
+    const button = event.target.querySelector("button[type=submit]");
+    const errorEl = $("agent-login-error");
+    errorEl.textContent = "";
+    button.disabled = true;
+    button.textContent = "登录中…";
+    try {
+      const data = await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          username: $("agent-username").value.trim(),
+          password: $("agent-password").value,
+        }),
+      });
+      state.user = data.user;
+      $("agent-password").value = "";
+      showApp();
+      await loadAgentMe();
+    } catch (err) {
+      errorEl.textContent = err.message || "登录失败";
+    } finally {
+      button.disabled = false;
+      button.textContent = "进入智能体";
+    }
+  }
+
+  async function logout() {
+    try {
+      await api("/api/auth/logout", { method: "POST", body: JSON.stringify({}) }, true);
+    } catch (err) {
+      if (err.status !== 401) console.warn(err);
+    }
+    state.user = null;
+    state.sessionId = null;
+    $("agent-messages").textContent = "";
+    showLogin();
+  }
+
+  function demoLogin(user, pass) {
+    $("agent-username").value = user;
+    $("agent-password").value = pass;
+    $("agent-login-form").requestSubmit();
+  }
+
+  async function loadAgentMe() {
+    try {
+      const data = await api("/api/agent/me", {}, true);
+      if (data && data.user) {
+        state.user = data.user;
+      }
+      const user = state.user || {};
+      const role = roleName(user.role);
+      const name = user.display_name || user.username || "已登录";
+      $("agent-user").textContent = name === role ? name : `${name} · ${role}`;
+      $("agent-mode").textContent = data && data.llm_enabled ? "工作流 + 模型改写（可选）" : "工作流模式（不需要 token）";
+      setStatus(data && data.llm_enabled ? "就绪 · 可选模型" : "就绪 · 工作流");
+      renderSuggestions();
+    } catch (err) {
+      if (err.status !== 401) {
+        $("agent-mode").textContent = "工作流模式（模型接口不可用）";
+      }
+    }
+  }
+
+  function roleName(role) {
+    return { admin: "管理员", commander: "指挥员", officer: "核查员", reviewer: "复核员" }[role] || role || "用户";
+  }
+
+  function renderSuggestions() {
+    const box = $("agent-suggestions");
+    box.textContent = "";
+    for (const item of SUGGESTIONS) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "agent-suggest";
+      button.textContent = item.label;
+      button.addEventListener("click", () => send(item.prompt));
+      box.appendChild(button);
+    }
+  }
+
+  function addMessage(role, text) {
+    const messages = $("agent-messages");
+    const article = document.createElement("article");
+    article.className = `agent-msg agent-${role}`;
+    const head = document.createElement("div");
+    head.className = "agent-msg-head";
+    head.textContent = role === "user" ? "你" : "智能体";
+    const body = document.createElement("div");
+    body.className = "agent-answer";
+    body.textContent = text;
+    article.append(head, body);
+    messages.appendChild(article);
+    messages.scrollTop = messages.scrollHeight;
+    return article;
+  }
+
+  function addPending() {
+    const article = addMessage("bot", "正在调用平台工具，请稍候…");
+    article.classList.add("pending");
+    return article;
+  }
+
+  function appendSection(article, title, build) {
+    const section = document.createElement("div");
+    section.className = "agent-tools";
+    const heading = document.createElement("div");
+    heading.className = "agent-msg-head";
+    heading.textContent = title;
+    heading.style.margin = "0 0 6px";
+    section.appendChild(heading);
+    build(section);
+    article.appendChild(section);
+  }
+
+  function renderTrace(article, trace) {
+    if (!Array.isArray(trace) || !trace.length) return;
+    const details = document.createElement("details");
+    details.className = "agent-tools";
+    details.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = `工具轨迹（${trace.length}）`;
+    details.appendChild(summary);
+    for (const item of trace) {
+      const box = document.createElement("div");
+      box.className = `agent-tool ${item.ok ? "ok" : "bad"}`;
+      const head = document.createElement("div");
+      head.className = "agent-tool-head";
+      const name = document.createElement("span");
+      name.className = "agent-tool-name";
+      name.textContent = item.tool || "tool";
+      const meta = document.createElement("span");
+      meta.className = "agent-tool-meta";
+      meta.textContent = `${item.ok ? "成功" : "失败"} · ${item.elapsed_ms || 0} ms`;
+      head.append(name, meta);
+      box.appendChild(head);
+      const summaryLine = document.createElement("div");
+      summaryLine.className = "agent-tool-summary";
+      summaryLine.textContent = item.summary || (item.error && (item.error.message || item.error.code)) || "";
+      box.appendChild(summaryLine);
+      const raw = document.createElement("details");
+      const rawSummary = document.createElement("summary");
+      rawSummary.textContent = "原始返回";
+      raw.appendChild(rawSummary);
+      const pre = document.createElement("pre");
+      pre.textContent = JSON.stringify(item.data ?? item.error ?? item.args ?? {}, null, 2);
+      raw.appendChild(pre);
+      box.appendChild(raw);
+      details.appendChild(box);
+    }
+    article.appendChild(details);
+  }
+
+  function renderCitations(article, citations) {
+    if (!Array.isArray(citations) || !citations.length) return;
+    const box = document.createElement("div");
+    box.className = "agent-citations";
+    for (const cite of citations) {
+      const chip = document.createElement("span");
+      chip.className = `agent-citation ${cite.type === "legal" ? "legal" : ""}`;
+      const type = cite.type === "legal" ? "法条" : cite.type === "event" ? "事件" : cite.type === "case" ? "案件" : cite.type === "evidence-chain" ? "证据链" : "引用";
+      chip.textContent = `${type} · ${cite.label || cite.id || ""}`;
+      chip.title = cite.path || "";
+      box.appendChild(chip);
+    }
+    article.appendChild(box);
+  }
+
+  function renderWarnings(article, warnings) {
+    if (!Array.isArray(warnings) || !warnings.length) return;
+    const box = document.createElement("div");
+    box.className = "agent-warning";
+    const title = document.createElement("b");
+    title.textContent = "不能忽略的边界：";
+    box.appendChild(title);
+    const list = document.createElement("div");
+    for (const warning of warnings) {
+      const line = document.createElement("div");
+      line.textContent = `· ${warning}`;
+      list.appendChild(line);
+    }
+    box.appendChild(list);
+    article.appendChild(box);
+  }
+
+  function renderActions(article, actions) {
+    if (!Array.isArray(actions) || !actions.length) return;
+    const box = document.createElement("div");
+    box.className = "agent-actions";
+    for (const action of actions) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "agent-action";
+      button.textContent = action.label;
+      const note = document.createElement("small");
+      note.textContent = action.requires_confirmation ? "只给建议，需人工确认" : "只给建议";
+      button.appendChild(note);
+      button.addEventListener("click", () => {
+        const payload = action.payload || {};
+        let prompt = action.label;
+        if (action.kind === "ask" && payload.prompt) prompt = payload.prompt;
+        else if (payload.event_id) prompt = `请针对 ${payload.event_id} 给出下一步建议动作，不要执行写操作。`;
+        else if (payload.case_id) prompt = `请针对案件 ${payload.case_id} 给出下一步建议动作，不要执行写操作。`;
+        send(prompt);
+      });
+      box.appendChild(button);
+    }
+    article.appendChild(box);
+  }
+
+  function renderResponse(data, elapsed) {
+    const article = document.createElement("article");
+    article.className = "agent-msg agent-bot";
+    const head = document.createElement("div");
+    head.className = "agent-msg-head";
+    const mode = data.mode === "workflow+llm" ? "工作流 + 模型改写" : "工作流";
+    head.textContent = `智能体 · ${intentName(data.intent)} · ${mode} · ${elapsed.toFixed(1)}s`;
+    article.appendChild(head);
+    const body = document.createElement("div");
+    body.className = "agent-answer";
+    body.textContent = data.answer || "（没有回答）";
+    article.appendChild(body);
+    renderTrace(article, data.tool_trace);
+    renderCitations(article, data.citations);
+    renderWarnings(article, data.uncertainty);
+    renderActions(article, data.suggested_actions);
+    $("agent-messages").appendChild(article);
+    $("agent-messages").scrollTop = $("agent-messages").scrollHeight;
+    renderPanel(data.panel || {}, data);
+    return article;
+  }
+
+  function intentName(intent) {
+    return {
+      discovery: "线索发现",
+      compliance: "合规研判",
+      dispatch: "核查调度",
+      evidence: "证据审核",
+      overview: "平台总览",
+    }[intent] || intent || "工作流";
+  }
+
+  async function send(rawText) {
+    if (state.busy) return;
+    const input = $("agent-input");
+    const text = String(rawText || input.value || "").trim();
+    if (!text) return;
+    state.busy = true;
+    input.value = "";
+    addMessage("user", text);
+    const pending = addPending();
+    setStatus("调用工具中…");
+    $("agent-send").disabled = true;
+    const started = performance.now();
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 50000);
+      let data;
+      try {
+        data = await api("/api/agent/chat", {
+          method: "POST",
+          signal: controller.signal,
+          body: JSON.stringify({
+            message: text,
+            session_id: state.sessionId,
+            case_id: ($("agent-case-id").value || "").trim() || null,
+            event_id: ($("agent-event-id").value || "").trim() || null,
+          }),
+        });
+      } finally {
+        window.clearTimeout(timer);
+      }
+      pending.remove();
+      if (!data) throw new Error("空响应");
+      state.sessionId = data.session_id || state.sessionId;
+      const elapsed = (performance.now() - started) / 1000;
+      renderResponse(data, elapsed);
+      setStatus(`完成 · ${elapsed.toFixed(1)}s`);
+    } catch (err) {
+      pending.remove();
+      const article = addMessage("bot", err.name === "AbortError" ? "请求超时：智能体没有在 50 秒内返回。请缩小问题范围或稍后重试。" : `本次没有完成：${err.message}`);
+      article.classList.add("pending");
+      setStatus("失败");
+      toast(err.message || "请求失败", true);
+    } finally {
+      state.busy = false;
+      $("agent-send").disabled = false;
+      input.focus();
+    }
+  }
+
+  function switchTab(name) {
+    state.activeTab = name;
+    for (const tab of document.querySelectorAll(".agent-tab")) {
+      tab.classList.toggle("active", tab.dataset.tab === name);
+    }
+    for (const panel of document.querySelectorAll(".agent-panel")) {
+      panel.classList.toggle("active", panel.id === `agent-panel-${name}`);
+    }
+    if (name === "map" && state.map) {
+      window.setTimeout(() => state.map.invalidateSize(), 60);
+    }
+  }
+
+  function renderPanel(panel, response) {
+    if (panel.map) updateMap(panel.map);
+    if (panel.legal) renderLegal(panel.legal);
+    if (panel.case) renderCase(panel.case);
+    if (panel.evidence) renderEvidence(panel.evidence);
+    if (panel.events) renderMapNote(panel.events, panel.map);
+    if (Array.isArray(panel.legal) && panel.legal.length) switchTab("legal");
+    else if (panel.evidence) switchTab("evidence");
+    else if (panel.case) switchTab("case");
+    else switchTab("map");
+    if (response && response.intent === "evidence" && !panel.case) switchTab("evidence");
+  }
+
+  function initMap() {
+    if (state.map) return true;
+    if (!window.L) {
+      $("agent-map-note").textContent = "地图组件没有加载；事件列表仍在文字回答和工具轨迹里。";
+      return false;
+    }
+    state.map = window.L.map("agent-map", {
+      zoomControl: true,
+      attributionControl: false,
+    }).setView([37.132, 120.222], 11);
+    window.L.tileLayer("/api/tile/osm/{z}/{x}/{y}", {
+      minZoom: 3,
+      maxZoom: 18,
+    }).addTo(state.map);
+    state.markerLayer = window.L.layerGroup().addTo(state.map);
+    state.arrivalLayer = window.L.layerGroup().addTo(state.map);
+    return true;
+  }
+
+  function updateMap(panel) {
+    if (!initMap()) return;
+    state.markerLayer.clearLayers();
+    state.arrivalLayer.clearLayers();
+    const markers = Array.isArray(panel.markers) ? panel.markers : [];
+    const bounds = [];
+    for (const marker of markers) {
+      if (!Number.isFinite(marker.lon) || !Number.isFinite(marker.lat)) continue;
+      const status = String(marker.status || "");
+      const color = status.includes("待排除") ? "#f59f00" : status.includes("待补资料") ? "#8a96a8" : "#206bc4";
+      const circle = window.L.circleMarker([marker.lat, marker.lon], {
+        radius: 8,
+        color,
+        weight: 2,
+        fillColor: color,
+        fillOpacity: 0.72,
+      });
+      const popup = document.createElement("div");
+      const title = document.createElement("b");
+      title.textContent = marker.title || marker.id || "事件";
+      const line = document.createElement("div");
+      line.textContent = `${marker.id || ""} · ${status || "状态未知"}`;
+      popup.append(title, line);
+      circle.bindPopup(popup);
+      circle.addTo(state.markerLayer);
+      bounds.push([marker.lat, marker.lon]);
+    }
+    const arrival = panel.arrival;
+    if (arrival && arrival.polygon) {
+      const layer = window.L.geoJSON(arrival.polygon, {
+        style: { color: "#206bc4", weight: 2, fillColor: "#206bc4", fillOpacity: 0.08 },
+      });
+      layer.addTo(state.arrivalLayer);
+    }
+    if (bounds.length) {
+      state.map.fitBounds(bounds, { padding: [30, 30], maxZoom: 14 });
+    } else if (arrival && arrival.center && arrival.center.length >= 2) {
+      state.map.setView([arrival.center[1], arrival.center[0]], 12);
+    } else {
+      state.map.setView([37.132, 120.222], 11);
+    }
+    let note = markers.length ? `已定位 ${markers.length} 个事件中心。` : "这次回答没有可定位的事件中心。";
+    if (arrival) {
+      note += `到达圈：${arrival.mode || "未知模式"}${arrival.degraded ? "，已降级" : ""}。`;
+      if (arrival.radius_km) {
+        note += ` 半径 ${arrival.radius_km.min ?? "—"}–${arrival.radius_km.max ?? "—"} km。`;
+      }
+    }
+    note += " 观测缺口没有几何，不能定位。";
+    $("agent-map-note").textContent = note;
+    window.setTimeout(() => state.map.invalidateSize(), 80);
+  }
+
+  function renderMapNote(events, mapPanel) {
+    if (!Array.isArray(events) || !events.length) return;
+    const lines = events.map((event) => `${event.id}｜${event.title}｜${event.disposition_status || "状态未知"}`);
+    if (!mapPanel || !(mapPanel.markers || []).length) {
+      $("agent-map-note").textContent = lines.join("；");
+    }
+  }
+
+  function emptyPanel(el, text) {
+    el.textContent = "";
+    const div = document.createElement("div");
+    div.className = "agent-panel-empty";
+    div.textContent = text;
+    el.appendChild(div);
+  }
+
+  function renderCase(caseData) {
+    const box = $("agent-case");
+    if (!caseData || !caseData.id) {
+      emptyPanel(box, "这次回答没有案件上下文。");
+      return;
+    }
+    box.textContent = "";
+    const card = document.createElement("div");
+    card.className = "agent-card";
+    const title = document.createElement("h3");
+    title.textContent = caseData.title || caseData.case_no || caseData.id;
+    card.appendChild(title);
+    const dl = document.createElement("dl");
+    dl.className = "agent-kv";
+    const rows = [
+      ["案件号", caseData.case_no || caseData.id],
+      ["状态", caseData.status || "—"],
+      ["优先级", caseData.priority || "—"],
+      ["承办人", caseData.assignee_name || "未指派"],
+      ["地点", caseData.location || "—"],
+      ["创建时间", caseData.created_at || "—"],
+      ["任务", `${(caseData.tasks || []).length} 个`],
+      ["证据", `${(caseData.evidence || []).length} 份`],
+      ["复核", caseData.verification ? caseData.verification.verdict : "未复核"],
+    ];
+    for (const [key, value] of rows) {
+      const dt = document.createElement("dt");
+      dt.textContent = key;
+      const dd = document.createElement("dd");
+      dd.textContent = String(value ?? "—");
+      dl.append(dt, dd);
+    }
+    card.appendChild(dl);
+    box.appendChild(card);
+    if (caseData.verification) {
+      const note = document.createElement("div");
+      note.className = "agent-card";
+      const h = document.createElement("h3");
+      h.textContent = "复核结论";
+      const p = document.createElement("p");
+      p.textContent = `${caseData.verification.verdict} · ${caseData.verification.note || "无备注"} · ${caseData.verification.verified_by_name || "—"}`;
+      note.append(h, p);
+      box.appendChild(note);
+    }
+  }
+
+  function renderLegal(items) {
+    const box = $("agent-legal");
+    if (!Array.isArray(items) || !items.length) {
+      emptyPanel(box, "这次回答没有法条引用。");
+      return;
+    }
+    box.textContent = "";
+    const warning = document.createElement("div");
+    warning.className = "agent-card";
+    warning.style.borderColor = "rgba(245,159,0,.35)";
+    const h = document.createElement("h3");
+    h.textContent = "draft_requires_legal_review";
+    const p = document.createElement("p");
+    p.textContent = "以下是平台知识库的草稿摘要，不是正式法律意见；引用前必须核对官方文本并由法制部门复核。";
+    warning.append(h, p);
+    box.appendChild(warning);
+    for (const item of items.slice(0, 8)) {
+      const card = document.createElement("div");
+      card.className = "agent-card";
+      const title = document.createElement("h3");
+      title.textContent = `${item.law || ""} ${item.article || ""}`;
+      const heading = document.createElement("p");
+      heading.textContent = item.heading || item.summary || "";
+      const meta = document.createElement("div");
+      meta.className = "agent-tag warn";
+      meta.textContent = "草稿 · 需法制复核";
+      card.append(title, heading, meta);
+      if (item.match_reason) {
+        const reason = document.createElement("p");
+        reason.textContent = `匹配：${item.match_reason}`;
+        card.appendChild(reason);
+      }
+      box.appendChild(card);
+    }
+  }
+
+  function renderEvidence(chain) {
+    const box = $("agent-evidence");
+    if (!chain || typeof chain !== "object") {
+      emptyPanel(box, "这次回答没有证据链结果。");
+      return;
+    }
+    box.textContent = "";
+    const card = document.createElement("div");
+    card.className = "agent-card";
+    const h = document.createElement("h3");
+    h.textContent = "证据链校验";
+    const p = document.createElement("p");
+    const head = chain.chain && chain.chain.head ? String(chain.chain.head).slice(0, 16) + "…" : "—";
+    p.textContent = `valid=${chain.valid} · deep=${chain.deep} · 条数=${(chain.chain && chain.chain.count) || 0} · 链头=${head}`;
+    card.append(h, p);
+    box.appendChild(card);
+    const items = Array.isArray(chain.items) ? chain.items : [];
+    if (!items.length) {
+      emptyPanel(box, "案件还没有证据文件。");
+      return;
+    }
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className = "agent-card";
+      const title = document.createElement("h3");
+      title.textContent = item.filename || item.evidence_id || "证据";
+      const status = document.createElement("span");
+      status.className = `agent-tag ${item.file_ok === false ? "bad" : "ok"}`;
+      status.textContent = item.file_ok === false ? "文件校验异常" : "文件校验通过";
+      const p = document.createElement("p");
+      p.textContent = item.file_error || `SHA-256 ${String(item.sha256 || "").slice(0, 16)}…`;
+      row.append(title, status, p);
+      box.appendChild(row);
+    }
+    const note = document.createElement("div");
+    note.className = "agent-panel-note";
+    note.textContent = "哈希链只证明登记后文件未改动，不证明拍摄时间/地点/内容真实，也不是法定电子签章。";
+    box.appendChild(note);
+  }
+
+  function bind() {
+    $("agent-login-form").addEventListener("submit", login);
+    $("agent-logout").addEventListener("click", logout);
+    $("agent-new").addEventListener("click", () => {
+      state.sessionId = null;
+      $("agent-messages").textContent = "";
+      addMessage("bot", "新会话。先问一个具体问题，例如“P07 有哪些线索？哪些是负样本？”。");
+      setStatus("就绪");
+    });
+    $("agent-send").addEventListener("click", () => send());
+    $("agent-input").addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        send();
+      }
+    });
+    for (const chip of document.querySelectorAll(".demo-chip")) {
+      chip.addEventListener("click", () => demoLogin(chip.dataset.user, chip.dataset.pass));
+    }
+    for (const tab of document.querySelectorAll(".agent-tab")) {
+      tab.addEventListener("click", () => switchTab(tab.dataset.tab));
+    }
+    $("agent-case-id").addEventListener("change", () => setStatus("案件上下文已更新"));
+    $("agent-event-id").addEventListener("change", () => setStatus("事件上下文已更新"));
+    if (document.querySelectorAll(".demo-chip").length === 0) {
+      $("agent-username").value = "commander";
+    }
+    checkSession();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bind);
+  } else {
+    bind();
+  }
+})();
