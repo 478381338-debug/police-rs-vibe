@@ -1,0 +1,525 @@
+/* P07 动态三维沙盘：数据来自 /api/yantai/p07/sandbox，识别任务来自 /api/yantai/p07/detect */
+(function () {
+  "use strict";
+
+  var API = "/api/yantai/p07";
+  var state = {
+    data: null,
+    runId: null,
+    selection: null,
+    showChanges: true,
+    jobId: null,
+    jobTimer: null
+  };
+
+  var el = {};
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function num(v, digits) {
+    if (v == null || isNaN(Number(v))) return "—";
+    return Number(v).toFixed(digits == null ? 2 : digits).replace(/\.0+$/, "");
+  }
+
+  function pct(v) {
+    if (v == null || isNaN(Number(v))) return "—";
+    return Math.round(Number(v) * 100) + "%";
+  }
+
+  function fmtDate(v) {
+    if (!v) return "—";
+    return String(v).slice(0, 10);
+  }
+
+  function getJSON(url, options) {
+    return fetch(url, options).then(function (res) {
+      return res.text().then(function (text) {
+        var body = null;
+        try {
+          body = text ? JSON.parse(text) : null;
+        } catch (e) {
+          body = null;
+        }
+        if (!res.ok) {
+          var detail = body && (body.detail || body.error);
+          throw new Error(detail || ("HTTP " + res.status));
+        }
+        return body;
+      });
+    });
+  }
+
+  function findItem(kind, id) {
+    if (!state.data) return null;
+    var list = kind === "mining" ? state.data.mining_candidates : state.data.changes;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) return list[i];
+    }
+    return null;
+  }
+
+  function selected() {
+    if (!state.selection) return null;
+    return findItem(state.selection.kind, state.selection.id);
+  }
+
+  function sourceLabel(src) {
+    if (!src) return "—";
+    if (src.kind === "baseline") return "基线运行";
+    return "识别运行 " + src.id;
+  }
+
+  function renderSummary() {
+    var d = state.data;
+    var s = d.stats || {};
+    var dates = (d.source && d.source.dates) || {};
+    el.sub.textContent = [
+      "AOI " + num(d.aoi.window_km2, 1) + " km²",
+      "变化图斑 " + (s.change_count || 0),
+      "采动候选 " + (s.mining_count || 0),
+      "优先 " + (s.priority_count || 0),
+      dates.base && dates.now ? "影像 " + fmtDate(dates.base) + " → " + fmtDate(dates.now) : ""
+    ].filter(Boolean).join(" · ");
+
+    el.runPill.textContent = sourceLabel(d.source) +
+      (dates.now ? " · " + fmtDate(dates.base) + "→" + fmtDate(dates.now) : "");
+
+    el.stats.innerHTML = [
+      statHtml("is-change", s.change_count || 0, "变化图斑 · " + num(s.change_area_ha, 2) + " ha"),
+      statHtml("is-mining", s.mining_count || 0, "采动候选 · " + num(s.mining_area_ha, 2) + " ha"),
+      statHtml("", s.priority_count || 0, "优先复核候选"),
+      statHtml("", d.source && d.source.resolution_m ? d.source.resolution_m + " m" : "—", "识别分辨率")
+    ].join("");
+
+    el.miningCount.textContent = (s.mining_count || 0) + " 处";
+    el.changeCount.textContent = (s.change_count || 0) + " 处";
+    el.imageryDates.textContent = dates.now ? fmtDate(dates.base) + " → " + fmtDate(dates.now) : "";
+    el.algorithm.textContent = (d.source && d.source.algorithm) || "";
+  }
+
+  function statHtml(cls, value, label) {
+    return '<div class="p07-stat ' + cls + '"><b>' + esc(value) + "</b><span>" + esc(label) + "</span></div>";
+  }
+
+  function renderLists() {
+    var d = state.data;
+    var sel = state.selection;
+
+    var mining = (d.mining_candidates || []).slice().sort(function (a, b) {
+      if (!!a.priority !== !!b.priority) return a.priority ? -1 : 1;
+      return (b.area_ha || 0) - (a.area_ha || 0);
+    });
+
+    el.miningList.innerHTML = mining.map(function (m) {
+      var on = sel && sel.kind === "mining" && sel.id === m.id;
+      return '<button type="button" class="p07-item' + (on ? " is-on" : "") + '" data-kind="mining" data-id="' + esc(m.id) + '">' +
+        '<span class="p07-item-h"><b>' + esc(m.id) + '</b><em>' + num(m.area_ha, 2) + " ha</em></span>" +
+        '<span class="p07-item-m">' +
+        (m.priority ? '<span class="p07-badge">优先</span>' : '<span class="p07-badge is-amber">候选</span>') +
+        "<span>CUSUM " + num(m.mean_max_cusum, 1) + "</span>" +
+        (m.nearest_known ? "<span>" + esc(m.nearest_known) + " " + num(m.distance_known_m, 0) + " m</span>" : "") +
+        "</span>" +
+        "</button>";
+    }).join("") || '<p class="p07-note">当前运行没有落在 P07 范围内的采动候选。</p>';
+
+    var changes = (d.changes || []).slice().sort(function (a, b) {
+      return (b.area_ha || 0) - (a.area_ha || 0);
+    });
+
+    el.changeList.innerHTML = changes.map(function (c) {
+      var on = sel && sel.kind === "change" && sel.id === c.id;
+      return '<button type="button" class="p07-item is-chg' + (on ? " is-on" : "") + '" data-kind="change" data-id="' + esc(c.id) + '">' +
+        '<span class="p07-item-h"><b>' + esc(c.id) + '</b><em>' + num(c.area_ha, 2) + " ha</em></span>" +
+        '<span class="p07-item-m"><span>dBSI ' + num(c.d_bsi, 2) + "</span><span>dNDVI " + num(c.d_ndvi, 2) + "</span></span>" +
+        "</button>";
+    }).join("") || '<p class="p07-note">当前运行没有变化图斑。</p>';
+
+    el.showChanges.checked = state.showChanges;
+  }
+
+  function renderDetail() {
+    var item = selected();
+    var d = state.data;
+    if (!item) {
+      el.detail.innerHTML =
+        '<h3>P07 采石群样区</h3>' +
+        '<p class="p07-sub">动态沙盘 · 数据驱动</p>' +
+        "<dl>" +
+        "<dt>范围</dt><dd>" + d.aoi.bbox_wgs84.map(function (v) { return num(v, 3); }).join("–") + "</dd>" +
+        "<dt>面积</dt><dd>" + num(d.aoi.window_km2, 1) + " km²</dd>" +
+        "<dt>地形</dt><dd>DEM z15 · 512×512 网格</dd>" +
+        "<dt>图斑</dt><dd>变化 " + (d.stats.change_count || 0) + " · 采动 " + (d.stats.mining_count || 0) + "</dd>" +
+        "<dt>说明</dt><dd>左侧点选候选或图斑，三维场景会聚焦到对象并重新生成图斑叠加层。</dd>" +
+        "</dl>" +
+        '<span class="p07-flag">点选对象查看识别指标</span>';
+      return;
+    }
+
+    if (item.kind === "mining") {
+      el.detail.innerHTML =
+        "<h3>" + esc(item.id) + " · 采动候选</h3>" +
+        '<p class="p07-sub">2025 全年 CUSUM 时序 · ' + (item.priority ? "优先复核" : "一般候选") + "</p>" +
+        "<dl>" +
+        "<dt>面积</dt><dd>" + num(item.area_ha, 2) + " ha</dd>" +
+        "<dt>中心</dt><dd>" + item.center_lonlat.map(function (v) { return num(v, 5); }).join(", ") + "</dd>" +
+        "<dt>ΔBSI</dt><dd>" + num(item.delta_bsi, 4) + "</dd>" +
+        "<dt>CUSUM</dt><dd>" + num(item.mean_max_cusum, 2) + "</dd>" +
+        "<dt>有效像元</dt><dd>" + pct(item.valid_frac) + "</dd>" +
+        "<dt>首次告警</dt><dd>" + fmtDate(item.first_alarm) + "</dd>" +
+        "<dt>末次告警</dt><dd>" + fmtDate(item.last_alarm) + "</dd>" +
+        "<dt>最近已知</dt><dd>" + esc(item.nearest_known || "—") + (item.distance_known_m != null ? " · " + num(item.distance_known_m, 0) + " m" : "") + "</dd>" +
+        "</dl>" +
+        '<span class="p07-flag">候选不等于违法认定，需人工复核</span>';
+      return;
+    }
+
+    el.detail.innerHTML =
+      "<h3>" + esc(item.id) + " · 变化图斑</h3>" +
+      '<p class="p07-sub">跨时相裸土/清表变化 · 农田与待排除为主</p>' +
+      "<dl>" +
+      "<dt>面积</dt><dd>" + num(item.area_ha, 2) + " ha</dd>" +
+      "<dt>中心</dt><dd>" + item.center_lonlat.map(function (v) { return num(v, 5); }).join(", ") + "</dd>" +
+      "<dt>ΔBSI</dt><dd>" + num(item.d_bsi, 3) + "</dd>" +
+      "<dt>ΔNDVI</dt><dd>" + num(item.d_ndvi, 3) + "</dd>" +
+      "<dt>规则分</dt><dd>" + num(item.rule_score, 2) + "</dd>" +
+      "<dt>判定</dt><dd>" + esc(item.label || "待复核") + "</dd>" +
+      "</dl>" +
+      '<span class="p07-flag">此类图斑不按采动结论展示</span>';
+  }
+
+  function renderRuns() {
+    var d = state.data;
+    var current = d.source && d.source.id;
+    var runs = d.runs || [];
+    el.runs.innerHTML = runs.map(function (r) {
+      var on = r.id === current;
+      var status = r.status === "running" ? "识别中" : r.status === "error" ? "失败" : (r.patch_count != null ? r.patch_count + " 图斑" : "");
+      return '<button type="button" class="p07-run' + (on ? " is-on" : "") + '" data-run="' + esc(r.id) + '">' +
+        "<span><b>" + (r.id === "baseline" ? "基线" : esc(r.id)) + "</b> " +
+        "<small>" + ((r.dates && r.dates.now) ? fmtDate(r.dates.base) + "→" + fmtDate(r.dates.now) : "") + "</small></span>" +
+        "<small>" + esc(status) + "</small>" +
+        "</button>";
+    }).join("");
+  }
+
+  function renderImagery() {
+    var im = state.data.images || {};
+    var items = [
+      [im.before, "识别前"],
+      [im.after, "识别后"],
+      [im.overlay, "图斑叠加"],
+      [im.diff, "BSI 差值"]
+    ];
+    el.imagery.innerHTML = items.filter(function (x) { return !!x[0]; }).map(function (x) {
+      return '<a class="p07-img" href="' + esc(x[0]) + '" target="_blank" rel="noopener">' +
+        '<img src="' + esc(x[0]) + '" alt="' + esc(x[1]) + '" loading="lazy">' +
+        "<span>" + esc(x[1]) + "</span></a>";
+    }).join("");
+  }
+
+  function renderLegend() {
+    el.legend.innerHTML =
+      '<span><i style="background:#ff4b2e"></i>采动候选 · 优先</span>' +
+      '<span><i style="background:#ff8a45"></i>采动候选</span>' +
+      '<span><i style="background:#ffb020"></i>变化图斑（农田/待复核）</span>' +
+      '<span><i style="background:#eafcff"></i>采石场作业面</span>';
+  }
+
+  function render() {
+    renderSummary();
+    renderLists();
+    renderDetail();
+    renderRuns();
+    renderImagery();
+    renderLegend();
+  }
+
+  function sceneEvent() {
+    var d = state.data;
+    var sel = selected();
+    var dates = (d.source && d.source.dates) || {};
+    var patches = [];
+    var changes = d.changes || [];
+
+    if (!state.showChanges) {
+      if (sel && sel.kind === "change") changes = [sel];
+      else changes = [];
+    }
+    patches = changes.concat(d.mining_candidates || []);
+
+    var event = {
+      id: sel ? sel.id : "P07",
+      sandbox: true,
+      region_id: "p07_2023b",
+      domain: "mine",
+      label: sel ? sel.id : "P07 采石群",
+      title: sel
+        ? (sel.kind === "mining" ? "采动候选 " + sel.id : "变化图斑 " + sel.id)
+        : "P07 采石群 · 动态沙盘",
+      activity_status: sel
+        ? (sel.kind === "mining" ? "采动候选" : "农田清表/裸化")
+        : "动态沙盘",
+      kind: sel ? sel.kind : "overview",
+      priority: !!(sel && sel.priority),
+      area_ha: sel ? sel.area_ha : null,
+      center_lonlat: sel ? sel.center_lonlat : d.aoi.center,
+      focus_point: sel ? sel.center_lonlat : null,
+      focus_zoom: sel ? 0.56 : 1,
+      bbox: d.aoi.bbox_wgs84,
+      imagery: {
+        before: d.images.before,
+        after: d.images.after,
+        bbox: d.aoi.bbox_wgs84,
+        dates: dates
+      },
+      patches: patches,
+      showAllPatches: true,
+      hideSites: true,
+      focus_patches: sel ? [sel.id] : [],
+      exag: 2.6,
+      imagery_source: "识别运行影像 · " + (dates.base ? fmtDate(dates.base) + "→" + fmtDate(dates.now) : "Sentinel-2")
+    };
+    return event;
+  }
+
+  function mountScene() {
+    var stage = el.stage;
+    if (!stage) return;
+    if (!window.YTGeo3D || typeof window.YTGeo3D.mount !== "function") {
+      stage.innerHTML = '<div class="yw-geo-fallback">三维渲染器未加载，请刷新页面或检查 /vendor/three.min.js。</div>';
+      return;
+    }
+    try {
+      window.YTGeo3D.mount(stage, sceneEvent());
+    } catch (e) {
+      stage.innerHTML = '<div class="yw-geo-fallback">三维场景生成失败：' + esc(e.message || e) + "</div>";
+    }
+  }
+
+  function setBusy(busy, text) {
+    var mask = el.stage.querySelector(".p07-loading-mask");
+    if (busy) {
+      if (!mask) {
+        mask = document.createElement("div");
+        mask.className = "p07-loading-mask";
+        mask.innerHTML = '<span class="p07-loader"></span><span>' + esc(text || "正在生成三维场景…") + "</span>";
+        el.stage.appendChild(mask);
+      }
+    } else if (mask) {
+      mask.remove();
+    }
+  }
+
+  function load(runId) {
+    var url = API + "/sandbox" + (runId ? "?run=" + encodeURIComponent(runId) : "");
+    setBusy(true, "正在读取识别结果…");
+    return getJSON(url).then(function (data) {
+      state.data = data;
+      state.runId = data.source && data.source.id ? data.source.id : null;
+      var active = data.detect && data.detect.job;
+      if (active && active.status === "running" && !state.jobId) {
+        state.jobId = active.id;
+        el.detectBtn.disabled = true;
+        el.detectBtn.textContent = "识别中…";
+        el.job.hidden = false;
+        showJob(active);
+        pollJob(active.id);
+      }
+      if (state.selection && !findItem(state.selection.kind, state.selection.id)) {
+        state.selection = null;
+      }
+      render();
+      setBusy(true, "正在生成三维场景…");
+      requestAnimationFrame(function () {
+        mountScene();
+        setTimeout(function () { setBusy(false); }, 350);
+      });
+    }).catch(function (err) {
+      setBusy(false);
+      el.sub.textContent = "读取失败：" + err.message;
+      el.stage.innerHTML = '<div class="yw-geo-fallback">读取沙盘数据失败：' + esc(err.message) + "</div>";
+    });
+  }
+
+  function select(kind, id) {
+    if (state.selection && state.selection.kind === kind && state.selection.id === id) return;
+    if (kind === "change" && !state.showChanges) {
+      state.showChanges = true;
+      el.showChanges.checked = true;
+    }
+    state.selection = { kind: kind, id: id };
+    renderLists();
+    renderDetail();
+    setBusy(true, "正在聚焦 " + id + "…");
+    requestAnimationFrame(function () {
+      mountScene();
+      setTimeout(function () { setBusy(false); }, 350);
+    });
+  }
+
+  function clearSelection() {
+    if (!state.selection) return;
+    state.selection = null;
+    render();
+    setBusy(true, "正在恢复全景…");
+    requestAnimationFrame(function () {
+      mountScene();
+      setTimeout(function () { setBusy(false); }, 350);
+    });
+  }
+
+  /* ------------------------------------------------------------ 识别任务 */
+  function jobStatusText(job) {
+    if (!job) return "等待任务…";
+    if (job.status === "running") return "正在下载最新 Sentinel-2 影像并计算变化…";
+    if (job.status === "done") return "识别完成 · " + (job.patch_count != null ? job.patch_count + " 个图斑" : "已生成结果");
+    if (job.status === "error") return "识别失败：" + (job.error || "未知错误");
+    return job.status || "未知状态";
+  }
+
+  function showJob(job) {
+    el.job.hidden = false;
+    el.jobState.textContent = jobStatusText(job);
+    el.jobState.classList.toggle("is-error", !!job && job.status === "error");
+    var log = job && job.log;
+    if (Array.isArray(log)) log = log.join("\n");
+    el.jobLog.textContent = log || "（日志准备中）";
+    el.jobLog.scrollTop = el.jobLog.scrollHeight;
+  }
+
+  function stopPolling() {
+    if (state.jobTimer) {
+      clearTimeout(state.jobTimer);
+      state.jobTimer = null;
+    }
+  }
+
+  function pollJob(jobId) {
+    getJSON(API + "/detect/" + encodeURIComponent(jobId)).then(function (res) {
+      var job = res && (res.job || res);
+      showJob(job);
+      if (job && job.status === "running") {
+        state.jobTimer = setTimeout(function () { pollJob(jobId); }, 2500);
+        return;
+      }
+      state.jobId = null;
+      el.detectBtn.disabled = false;
+      el.detectBtn.textContent = "用最新影像重新识别";
+      if (job && job.status === "done") {
+        el.jobState.textContent = jobStatusText(job) + " · 正在载入新图层…";
+        load(job.id).then(function () {
+          el.jobState.textContent = jobStatusText(job) + " · 图层已更新";
+          setTimeout(function () { el.job.hidden = true; }, 2600);
+        });
+      }
+    }).catch(function (err) {
+      state.jobTimer = setTimeout(function () { pollJob(jobId); }, 4000);
+      el.jobState.textContent = "轮询失败，稍后重试：" + err.message;
+      el.jobState.classList.add("is-error");
+    });
+  }
+
+  function startDetect() {
+    if (state.jobId) return;
+    el.detectBtn.disabled = true;
+    el.detectBtn.textContent = "识别中…";
+    el.job.hidden = false;
+    showJob({ status: "running", log: "正在提交任务…\n" });
+    getJSON(API + "/detect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ now_item: "latest" })
+    }).then(function (res) {
+      var job = res.job;
+      state.jobId = job.id;
+      showJob(job);
+      pollJob(job.id);
+    }).catch(function (err) {
+      el.detectBtn.disabled = false;
+      el.detectBtn.textContent = "用最新影像重新识别";
+      showJob({ status: "error", error: err.message, log: String(err.message) });
+    });
+  }
+
+  function bind() {
+    el.stage = $("p07-stage");
+    el.sub = $("p07-sub");
+    el.runPill = $("p07-run-pill");
+    el.stats = $("p07-stats");
+    el.miningList = $("p07-mining-list");
+    el.changeList = $("p07-change-list");
+    el.miningCount = $("p07-mining-count");
+    el.changeCount = $("p07-change-count");
+    el.showChanges = $("p07-show-changes");
+    el.detail = $("p07-detail");
+    el.params = $("p07-params");
+    el.algorithm = $("p07-algorithm");
+    el.runs = $("p07-runs");
+    el.imagery = $("p07-imagery");
+    el.imageryDates = $("p07-imagery-dates");
+    el.legend = $("p07-legend");
+    el.job = $("p07-job");
+    el.jobState = $("p07-job-state");
+    el.jobLog = $("p07-job-log");
+    el.detectBtn = $("p07-detect");
+
+    el.params.innerHTML =
+      "<dt>dBSI</dt><dd><code>&gt; 0.12</code></dd>" +
+      "<dt>dNDVI</dt><dd><code>&lt; -0.10</code></dd>" +
+      "<dt>亮度增量</dt><dd><code>&gt; 0.02</code></dd>" +
+      "<dt>掩膜</dt><dd>SCL 云/水剔除 · 3×3 去噪</dd>" +
+      "<dt>分辨率</dt><dd>10 m · EPSG:32651</dd>" +
+      "<dt>最小图斑</dt><dd>1000 m²</dd>" +
+      "<dt>基线</dt><dd>2023-11-02 × 最新可用景</dd>";
+
+    $("p07-refresh").addEventListener("click", function () {
+      load(state.runId);
+    });
+    $("p07-clear").addEventListener("click", clearSelection);
+    el.showChanges.addEventListener("change", function () {
+      state.showChanges = el.showChanges.checked;
+      if (!state.showChanges && state.selection && state.selection.kind === "change") {
+        state.selection = null;
+      }
+      renderLists();
+      renderDetail();
+      setBusy(true, "正在更新图斑图层…");
+      requestAnimationFrame(function () {
+        mountScene();
+        setTimeout(function () { setBusy(false); }, 300);
+      });
+    });
+    el.miningList.addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-kind]");
+      if (btn) select(btn.getAttribute("data-kind"), btn.getAttribute("data-id"));
+    });
+    el.changeList.addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-kind]");
+      if (btn) select(btn.getAttribute("data-kind"), btn.getAttribute("data-id"));
+    });
+    el.runs.addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-run]");
+      if (!btn) return;
+      var id = btn.getAttribute("data-run");
+      load(id);
+    });
+    el.detectBtn.addEventListener("click", startDetect);
+    $("p07-job-hide").addEventListener("click", function () {
+      el.job.hidden = true;
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") clearSelection();
+    });
+  }
+
+  bind();
+  load(null);
+})();

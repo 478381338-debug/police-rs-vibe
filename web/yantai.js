@@ -233,7 +233,7 @@
         <div class="yt-fact"><span>面积</span><b>${e.area_ha == null ? "未取得" : `${fmt(e.area_ha, 2)} 公顷`}</b></div>
         <div class="yt-fact"><span>影像时相</span><b>${esc(e.window)}</b></div>
         <div class="yt-fact"><span>中心坐标</span><b>${coords(e.center_lonlat)}</b></div>
-        <div class="yt-fact"><span>置信度</span><b>${e.confidence == null ? "未取得" : fmt(e.confidence, 2)}</b></div>
+        <div class="yt-fact"><span>规则一致性分</span><b>${e.confidence == null ? "未取得" : fmt(e.confidence, 2)}</b></div>
       </div>`;
   }
 

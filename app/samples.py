@@ -58,6 +58,8 @@ def _rebuild_summary(samples: list[dict], controls: list, top4: list[dict], veri
     hit_ids = {h["id"] for h in top4}
     hist = [s for s in samples if s["properties"]["label"] == 1]
     hits = [s for s in hist if s["properties"].get("nearest_hotspot_id") in hit_ids]
+    verified = int(verification.get("verified", 0))
+    ratio = round(len(hits) / len(hist), 3) if hist else None
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "source": "青山卫士任务二历史检测结果 + AOI 背景格网",
@@ -75,8 +77,15 @@ def _rebuild_summary(samples: list[dict], controls: list, top4: list[dict], veri
             "top4_ids": [h["id"] for h in top4],
             "incidents_near_top4": len(hits),
             "incidents_total": len(hist),
-            "recall_at_top4": round(len(hits) / len(hist), 3) if hist else None,
-            "note": "这是对历史异常的回溯覆盖率，不是对未来灾害的命中率。",
+            "top4_coverage_ratio": ratio,
+            "top4_coverage_label": "历史样本 Top4 回溯覆盖比例",
+            "note": "这是历史异常在 Top4 核查点附近的回溯覆盖比例，不是召回率，也不是对未来灾害的命中率。",
+        },
+        "generalization": {
+            "field_verified_samples": verified,
+            "can_evaluate": verified > 0,
+            "note": (f"已有 {verified} 个现场核查样本，可做初步时间外验证。")
+            if verified else "0 个现场核查样本，不能评估泛化性能；Top4 覆盖比例仅为历史回溯覆盖。",
         },
         "disclaimer": "未标记 field_verified 的样本仍是弱标签；不能据此宣称预报准确率。只有经过现场核查并写入 verification_records.csv 后，才可用于时间外验证和概率校准。",
     }
@@ -202,17 +211,33 @@ def load() -> dict:
         features = data.get("features") or []
         verification = _apply_verification(features)
         summary = json.loads(SUMMARY.read_text(encoding="utf-8"))
+        # Rebuild only the verification fields; keep the historical coverage
+        # based on the original sample/hotspot relationship.
+        hist = [s for s in features if s.get("properties", {}).get("label") == 1]
+        hs = summary.setdefault("historical_screening", {})
+        hit_ids = set(hs.get("top4_ids") or [])
+        hits = [s for s in hist if s.get("properties", {}).get("nearest_hotspot_id") in hit_ids]
         if verification.get("records"):
-            # Rebuild only the verification fields; keep the historical coverage
-            # based on the original sample/hotspot relationship.
-            hist = [s for s in features if s.get("properties", {}).get("label") == 1]
-            hit_ids = set((summary.get("historical_screening") or {}).get("top4_ids") or [])
-            hits = [s for s in hist if s.get("properties", {}).get("nearest_hotspot_id") in hit_ids]
             summary["verified_count"] = verification["verified"]
             summary["verification_records"] = verification["records"]
             summary["verification_source"] = verification["source"]
             summary["label_quality"] = "mixed: weak_retrospective / field_verified" if verification["verified"] else "weak_retrospective"
-            summary["historical_screening"]["incidents_near_top4"] = len(hits)
+            hs["incidents_near_top4"] = len(hits)
+        # 旧数据文件里可能还是 recall_at_top4；读入时迁移为覆盖比例，避免继续用“召回率”口径。
+        if "top4_coverage_ratio" not in hs:
+            total = hs.get("incidents_total") or len(hist)
+            near = hs.get("incidents_near_top4")
+            hs["top4_coverage_ratio"] = round(near / total, 3) if total and near is not None else None
+        hs.pop("recall_at_top4", None)
+        hs.setdefault("top4_coverage_label", "历史样本 Top4 回溯覆盖比例")
+        verified = int(summary.get("verified_count") or 0)
+        gen = summary.setdefault("generalization", {})
+        gen["field_verified_samples"] = verified
+        gen["can_evaluate"] = verified > 0
+        gen.setdefault("note", (
+            f"已有 {verified} 个现场核查样本，可做初步时间外验证。"
+            if verified else "0 个现场核查样本，不能评估泛化性能；Top4 覆盖比例仅为历史回溯覆盖。"
+        ))
         return {"summary": summary, "features": features}
     except Exception:
         return build()

@@ -14,18 +14,16 @@ import json
 import os
 import re
 import secrets
-import shutil
-import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from app import config
+from app import config, db, storage
 
 INSTANCE = Path(os.getenv("POLICE_INSTANCE_DIR", str(config.ROOT / "instance")))
-DB_PATH = Path(os.getenv("POLICE_DB_PATH", str(INSTANCE / "police.db")))
+DB_PATH = db.DB_PATH
 EVIDENCE_DIR = Path(os.getenv("POLICE_EVIDENCE_DIR", str(INSTANCE / "evidence")))
 EVIDENCE_KEY_PATH = INSTANCE / ".evidence_key"
 COOKIE_NAME = "police_session"
@@ -83,16 +81,13 @@ def _evidence_key() -> bytes:
     return key.encode("utf-8")
 
 
-def connect() -> sqlite3.Connection:
+def connect() -> db.Connection:
     _ensure_dirs()
-    conn = sqlite3.connect(str(DB_PATH), timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+    return db.connect()
 
 
 @contextmanager
-def read_conn() -> Iterator[sqlite3.Connection]:
+def read_conn() -> Iterator[db.Connection]:
     conn = connect()
     try:
         yield conn
@@ -101,17 +96,10 @@ def read_conn() -> Iterator[sqlite3.Connection]:
 
 
 @contextmanager
-def write_conn() -> Iterator[sqlite3.Connection]:
-    conn = connect()
-    try:
-        conn.execute("BEGIN IMMEDIATE")
+def write_conn() -> Iterator[db.Connection]:
+    _ensure_dirs()
+    with db.write_conn() as conn:
         yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 SCHEMA = """
@@ -216,7 +204,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE TABLE IF NOT EXISTS arrival_tokens (
-    token_hash TEXT PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT NOT NULL UNIQUE,
     token_hint TEXT,
     case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
     created_by INTEGER NOT NULL REFERENCES users(id),
@@ -297,6 +286,43 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_evidence_hash ON evidence(case_id, sha256)
 """
 
 
+def _migrate_arrival_tokens_id(conn: db.Connection) -> None:
+    """把旧的 arrival_tokens(rowid) 迁成显式 id；新库与 PostgreSQL 不需要。"""
+    if db.is_postgres():
+        return
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(arrival_tokens)").fetchall()}
+    if "id" in cols:
+        return
+    conn.execute("DROP TABLE IF EXISTS arrival_tokens_old")
+    conn.execute("ALTER TABLE arrival_tokens RENAME TO arrival_tokens_old")
+    conn.execute(
+        """
+        CREATE TABLE arrival_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token_hash TEXT NOT NULL UNIQUE,
+            token_hint TEXT,
+            case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+            created_by INTEGER NOT NULL REFERENCES users(id),
+            created_by_name TEXT,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            max_uses INTEGER NOT NULL DEFAULT 0,
+            uses INTEGER NOT NULL DEFAULT 0,
+            revoked INTEGER NOT NULL DEFAULT 0,
+            note TEXT
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO arrival_tokens(token_hash, token_hint, case_id, created_by, created_by_name, "
+        "created_at, expires_at, max_uses, uses, revoked, note) "
+        "SELECT token_hash, token_hint, case_id, created_by, created_by_name, "
+        "created_at, expires_at, max_uses, uses, revoked, note FROM arrival_tokens_old"
+    )
+    conn.execute("DROP TABLE arrival_tokens_old")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_arrival_case ON arrival_tokens(case_id)")
+
+
 def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
     salt = salt or secrets.token_hex(16)
     digest = hashlib.pbkdf2_hmac(
@@ -310,13 +336,29 @@ def verify_password(password: str, password_hash: str, salt: str) -> bool:
     return hmac.compare_digest(digest, password_hash)
 
 
+def _init_warning_store() -> None:
+    """预警事件、Agent 轨迹与反馈表；放在案件主库之后建，旧库缺列时先补列。"""
+    try:
+        from app import warning_store
+
+        warning_store.init_db()
+        warning_store.migrate_legacy_reviews()
+    except Exception as exc:  # 不阻断案件主库启动，但要显式打印
+        print(f"[warning] 预警数据表初始化失败：{exc}", flush=True)
+
+
 def init_db() -> None:
     _ensure_dirs()
     with write_conn() as conn:
-        conn.executescript(SCHEMA)
+        if db.is_postgres():
+            conn.executescript(db.postgres_schema(SCHEMA))
+        else:
+            conn.executescript(SCHEMA)
+            _migrate_arrival_tokens_id(conn)
         _backfill_chains(conn)
         count = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
         if count:
+            _init_warning_store()
             return
         demo_mode = os.getenv("POLICE_DEMO_MODE", "1") != "0"
         if demo_mode:
@@ -347,9 +389,10 @@ def init_db() -> None:
                 "INSERT INTO users(username, display_name, role, password_hash, salt, created_at) VALUES(?,?,?,?,?,?)",
                 ("admin", "系统管理员", "admin", pw_hash, salt, now_iso()),
             )
+    _init_warning_store()
 
 
-def public_user(row: sqlite3.Row | dict) -> dict:
+def public_user(row: db.Row | dict) -> dict:
     d = dict(row)
     return {
         "id": d["id"],
@@ -428,13 +471,14 @@ def create_user(username: str, display_name: str, role: str, password: str) -> d
     pw_hash, salt = hash_password(password)
     with write_conn() as conn:
         try:
-            cur = conn.execute(
+            user_id = db.insert_id(
+                conn,
                 "INSERT INTO users(username, display_name, role, password_hash, salt, created_at) VALUES(?,?,?,?,?,?)",
                 (username, display_name or username, role, pw_hash, salt, now_iso()),
             )
-        except sqlite3.IntegrityError as exc:
+        except db.IntegrityError as exc:
             raise ValueError("用户名已存在") from exc
-        row = conn.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
+        row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
     return public_user(row)
 
 
@@ -457,7 +501,7 @@ def user_by_id(user_id: int) -> dict | None:
 
 
 def audit(
-    conn: sqlite3.Connection,
+    conn: db.Connection,
     actor: dict | None,
     action: str,
     object_type: str,
@@ -594,7 +638,7 @@ def _source_record(source_type: str, source_id: str) -> dict:
     raise LookupError(f"未找到数据源 {source_type}:{source_id}")
 
 
-def _next_case_no(conn: sqlite3.Connection) -> str:
+def _next_case_no(conn: db.Connection) -> str:
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
     prefix = f"CASE-{day}-"
     row = conn.execute(
@@ -698,15 +742,10 @@ def _add_bytes_evidence(
     actor: dict, case_id: str, filename: str, data: bytes, mime: str,
     note: str, lon: float | None, lat: float | None,
 ) -> dict:
-    case_dir = EVIDENCE_DIR / case_id
-    case_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(data).hexdigest()
-    final = case_dir / f"{digest[:16]}_{_safe_evidence_name(filename)}"
-    if not final.exists():
-        final.write_bytes(data)
-    rel = final.relative_to(config.ROOT).as_posix()
+    stored_path = storage.put_bytes(case_id, filename, data)
     return add_evidence(
-        actor, case_id, None, filename, rel, digest, len(data), mime,
+        actor, case_id, None, filename, stored_path, digest, len(data), mime,
         now_iso(), lon, lat, note,
     )
 
@@ -717,16 +756,11 @@ def _add_file_evidence(
 ) -> dict | None:
     if not source.is_file():
         return None
-    case_dir = EVIDENCE_DIR / case_id
-    case_dir.mkdir(parents=True, exist_ok=True)
     data = source.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    final = case_dir / f"{digest[:16]}_{_safe_evidence_name(filename)}"
-    if not final.exists():
-        shutil.copy2(source, final)
-    rel = final.relative_to(config.ROOT).as_posix()
+    stored_path = storage.put_file(case_id, filename, source, digest)
     return add_evidence(
-        actor, case_id, None, filename, rel, digest, len(data), mime,
+        actor, case_id, None, filename, stored_path, digest, len(data), mime,
         now_iso(), lon, lat, note,
     )
 
@@ -769,7 +803,7 @@ def import_sixg_lead(
         lon, lat = float(center[0]), float(center[1])
     except (TypeError, ValueError, IndexError):
         lon = lat = 0.0
-    confidence = float(case_data.get("confidence") or 0.0)
+    confidence = float(case_data.get("rule_consistency") or case_data.get("confidence") or 0.0)
     area_ha = float(case_data.get("area_ha") or 0.0)
     hazard = str(case_data.get("hazard") or "新增扰动")
     score = round(confidence * 100.0, 1)
@@ -797,7 +831,7 @@ def import_sixg_lead(
     now = now_iso()
     case_id = f"CASE-{uuid.uuid4().hex[:10].upper()}"
     summary = (
-        f"{hazard}；面积约 {area_ha:.2f} 公顷；置信度 {confidence:.2f}。"
+        f"{hazard}；像元估算面积约 {area_ha:.2f} 公顷；规则一致性分（演示评分）{confidence:.2f}。"
         f"来源：{case_data.get('source') or '天枢·6G 空天地一体'}。"
         "演示线索一键转办，需人工复核后形成核查结论。"
     )[:2000]
@@ -878,11 +912,11 @@ def import_sixg_lead(
     }
 
 
-def _case_row(conn: sqlite3.Connection, case_id: str) -> sqlite3.Row | None:
+def _case_row(conn: db.Connection, case_id: str) -> db.Row | None:
     return conn.execute("SELECT * FROM cases WHERE id=?", (case_id,)).fetchone()
 
 
-def _chain_links(conn: sqlite3.Connection, case_id: str) -> list[dict]:
+def _chain_links(conn: db.Connection, case_id: str) -> list[dict]:
     """按上传顺序重算证据链；字段全部参与 HMAC，改任一字段都会断链。"""
     rows = conn.execute(
         "SELECT id, filename, sha256, size, task_id, captured_at, lon, lat, note, created_at "
@@ -920,7 +954,7 @@ def _chain_links(conn: sqlite3.Connection, case_id: str) -> list[dict]:
     return links
 
 
-def _update_chain(conn: sqlite3.Connection, case_id: str, *, backfilled: int = 0) -> dict | None:
+def _update_chain(conn: db.Connection, case_id: str, *, backfilled: int = 0) -> dict | None:
     links = _chain_links(conn, case_id)
     if not links:
         conn.execute("DELETE FROM case_chains WHERE case_id=?", (case_id,))
@@ -944,7 +978,7 @@ def _update_chain(conn: sqlite3.Connection, case_id: str, *, backfilled: int = 0
     return {"head": head, "count": len(links), "backfilled": flag, "sealed_at": sealed}
 
 
-def _backfill_chains(conn: sqlite3.Connection) -> None:
+def _backfill_chains(conn: db.Connection) -> None:
     """为历史证据补链头。补链只能从补链时刻起锚定，不能证明更早未被改动。"""
     rows = conn.execute("SELECT DISTINCT case_id FROM evidence").fetchall()
     created = 0
@@ -960,7 +994,7 @@ def _backfill_chains(conn: sqlite3.Connection) -> None:
         print(f"[evidence] 已为 {created} 个历史案件补建证据链头（标记 backfilled）", flush=True)
 
 
-def _chain_summary(conn: sqlite3.Connection, case_id: str) -> dict:
+def _chain_summary(conn: db.Connection, case_id: str) -> dict:
     links = _chain_links(conn, case_id)
     stored = conn.execute(
         "SELECT head, count, updated_at, sealed_at, backfilled FROM case_chains WHERE case_id=?",
@@ -998,7 +1032,7 @@ def _chain_summary(conn: sqlite3.Connection, case_id: str) -> dict:
     }
 
 
-def can_view(user: dict, case: sqlite3.Row | dict) -> bool:
+def can_view(user: dict, case: db.Row | dict) -> bool:
     if user["role"] in ("admin", "commander", "reviewer"):
         return True
     return case["assignee_id"] == user["id"] or case["created_by"] == user["id"]
@@ -1008,7 +1042,7 @@ def can_manage(user: dict) -> bool:
     return user["role"] in ("admin", "commander")
 
 
-def can_upload(user: dict, case: sqlite3.Row | dict) -> bool:
+def can_upload(user: dict, case: db.Row | dict) -> bool:
     if user["role"] in ("admin", "commander"):
         return True
     return user["role"] == "officer" and can_view(user, case)
@@ -1018,7 +1052,7 @@ def can_review(user: dict) -> bool:
     return user["role"] in ("admin", "reviewer")
 
 
-def case_permission_error(user: dict, case: sqlite3.Row | dict, action: str) -> None:
+def case_permission_error(user: dict, case: db.Row | dict, action: str) -> None:
     if action == "view" and not can_view(user, case):
         raise PermissionError("无权查看该案件")
     if action == "manage" and not can_manage(user):
@@ -1100,6 +1134,12 @@ def get_case(case_id: str, user: dict) -> dict:
         result["data_snapshot"] = json.loads(result.get("data_snapshot") or "{}")
     except Exception:
         result["data_snapshot"] = {}
+    snapshot = result.get("creation_snapshot")
+    if isinstance(snapshot, str):
+        try:
+            result["creation_snapshot"] = json.loads(snapshot or "{}")
+        except Exception:
+            result["creation_snapshot"] = {}
     result["tasks"] = tasks
     result["evidence"] = evidence
     result["reviews"] = reviews
@@ -1110,7 +1150,7 @@ def get_case(case_id: str, user: dict) -> dict:
     return result
 
 
-def _refresh_case_status(conn: sqlite3.Connection, case_id: str) -> str:
+def _refresh_case_status(conn: db.Connection, case_id: str) -> str:
     row = conn.execute("SELECT status FROM cases WHERE id=?", (case_id,)).fetchone()
     if not row or row["status"] in ("已归档", "已复核"):
         return row["status"] if row else ""
@@ -1330,17 +1370,6 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _controlled_evidence_path(stored_path: str) -> Path:
-    path = Path(stored_path)
-    if not path.is_absolute():
-        path = config.ROOT / path
-    path = path.resolve()
-    root = EVIDENCE_DIR.resolve()
-    if path != root and root not in path.parents:
-        raise PermissionError("证据路径不在受控目录内")
-    return path
-
-
 def issue_arrival_token(
     actor: dict,
     case_id: str,
@@ -1386,7 +1415,7 @@ def list_arrival_tokens(user: dict, case_id: str) -> list[dict]:
         if not case or not can_view(user, case):
             raise PermissionError("无权查看该案件")
         rows = conn.execute(
-            "SELECT rowid AS id, token_hint, created_by_name, created_at, expires_at, "
+            "SELECT id, token_hint, created_by_name, created_at, expires_at, "
             "max_uses, uses, revoked, note FROM arrival_tokens WHERE case_id=? ORDER BY created_at DESC",
             (case_id,),
         ).fetchall()
@@ -1400,12 +1429,12 @@ def revoke_arrival_token(actor: dict, case_id: str, token_row_id: int) -> dict:
             raise LookupError("案件不存在")
         case_permission_error(actor, case, "作废到场码")
         row = conn.execute(
-            "SELECT rowid AS id, token_hint FROM arrival_tokens WHERE rowid=? AND case_id=?",
+            "SELECT id, token_hint FROM arrival_tokens WHERE id=? AND case_id=?",
             (int(token_row_id), case_id),
         ).fetchone()
         if not row:
             raise LookupError("到场码不存在")
-        conn.execute("UPDATE arrival_tokens SET revoked=1 WHERE rowid=?", (row["id"],))
+        conn.execute("UPDATE arrival_tokens SET revoked=1 WHERE id=?", (row["id"],))
         audit(conn, actor, "revoke_arrival_token", "case", case_id, {"hint": row["token_hint"]})
     return {"case_id": case_id, "revoked": True, "token_id": int(token_row_id)}
 
@@ -1431,7 +1460,7 @@ def redeem_arrival_token(
     token_digest = _token_hash(token)
     with write_conn() as conn:
         row = conn.execute(
-            "SELECT rowid AS id, * FROM arrival_tokens WHERE token_hash=?", (token_digest,)
+            "SELECT * FROM arrival_tokens WHERE token_hash=?", (token_digest,)
         ).fetchone()
         if not row:
             raise PermissionError("到场码无效")
@@ -1635,7 +1664,7 @@ def evidence_chain_report(case_id: str, user: dict, deep: bool = False) -> dict:
             items.append(item)
             continue
         try:
-            path = _controlled_evidence_path(row["stored_path"])
+            path = storage.materialize(row["stored_path"])
             if not path.is_file():
                 raise LookupError("证据文件缺失")
             with path.open("rb") as fh:
@@ -1671,13 +1700,9 @@ def evidence_for_download(evidence_id: str, user: dict) -> tuple[dict, Path]:
         case = _case_row(conn, ev["case_id"])
         if not case or not can_view(user, case):
             raise PermissionError("无权下载该证据")
-    path = Path(ev["stored_path"])
-    if not path.is_absolute():
-        path = (config.ROOT / path).resolve()
+    path = storage.materialize(ev["stored_path"])
     if not path.is_file():
         raise LookupError("证据文件缺失")
-    if EVIDENCE_DIR.resolve() not in path.parents and path != EVIDENCE_DIR.resolve():
-        raise PermissionError("证据路径不在受控目录内")
     with write_conn() as conn:
         audit(conn, user, "download_evidence", "case", ev["case_id"], {"evidence_id": evidence_id})
     return dict(ev), path
@@ -1751,7 +1776,7 @@ def case_stats(user: dict) -> dict:
             "evidence": ev, "overdue_tasks": overdue}
 
 
-def _referral_row(conn: sqlite3.Connection, referral_id: str) -> sqlite3.Row | None:
+def _referral_row(conn: db.Connection, referral_id: str) -> db.Row | None:
     return conn.execute(
         "SELECT r.*, c.case_no, c.title AS case_title, c.status AS case_status, c.lon, c.lat "
         "FROM case_referrals r JOIN cases c ON c.id=r.case_id WHERE r.id=?",

@@ -157,8 +157,8 @@
         '<div class="p-top"><span class="p-id">' + esc(p.id) + '</span>' +
         '<span class="p-area">' + fmt(p.area_ha) + '<small>ha</small></span></div>' +
         '<div class="p-meta"><span class="p-class">' + esc(p.class) + '</span>' +
-        '<span class="p-conf"><i><b style="width:' + Math.round((p.confidence || 0) * 100) + '%"></b></i>' +
-        fmt(p.confidence, 2) + '</span></div></div>';
+        '<span class="p-conf"><i><b style="width:' + Math.round((p.rule_consistency || 0) * 100) + '%"></b></i>' +
+        fmt(p.rule_consistency, 2) + '</span></div></div>';
     }).join("");
     Array.prototype.forEach.call(el.querySelectorAll(".patch"), function (node) {
       node.addEventListener("click", function () { selectPatch(node.getAttribute("data-id")); });
@@ -173,12 +173,12 @@
       box.innerHTML = '<div class="empty">未检出候选图斑</div>';
       return;
     }
-    var rows = ['<div class="map-row head"><span>编号</span><span>类型</span><span>面积</span><span>置信</span><span>中心坐标</span></div>'];
+    var rows = ['<div class="map-row head"><span>编号</span><span>类型</span><span>像元估算面积</span><span>规则一致</span><span>中心坐标</span></div>'];
     app.patches.forEach(function (p) {
       var c = p.center_lonlat || [0, 0];
       rows.push('<div class="map-row ' + (app.selected && app.selected.id === p.id ? "on" : "") + '">' +
         '<b>' + esc(p.id) + '</b><span>' + esc(p.class) + '</span>' +
-        '<span class="am">' + fmt(p.area_ha) + ' ha</span><span>' + fmt(p.confidence, 2) + '</span>' +
+        '<span class="am">' + fmt(p.area_ha) + ' ha</span><span>' + fmt(p.rule_consistency, 2) + '</span>' +
         '<span>' + Number(c[0]).toFixed(4) + 'E / ' + Number(c[1]).toFixed(4) + 'N</span></div>');
     });
     box.innerHTML = rows.join("");
@@ -218,7 +218,7 @@
 
   function updateKpisForPatch(patch) {
     setNum("kpi-area", patch.area_ha, 1);
-    setNum("kpi-conf", patch.confidence, 2);
+    setNum("kpi-conf", patch.rule_consistency, 2);
     setNum("kpi-gsd", app.overview && app.overview.metrics ? app.overview.metrics.gsd_m : 4.04, 2);
     $("kpi-pose").textContent = "--";
   }
@@ -264,7 +264,7 @@
       textureUrl: textureUrl,
       mode: s ? s.mode : app.mode,
       changedArea: s && s.results ? s.results.changed_area_ha : null,
-      confidence: s && s.results ? s.results.confidence : null
+      rule_consistency: s && s.results ? s.results.rule_consistency : null
     });
   }
 
@@ -383,7 +383,7 @@
       var done = pair[0];
       app.sortie = done;
       applyResults(done);
-      toast("精查完成：" + fmt(done.results.changed_area_ha) + " 公顷 · 置信度 " + fmt(done.results.confidence, 2));
+      toast("精查完成：" + fmt(done.results.changed_area_ha) + " 公顷 · 规则一致性分 " + fmt(done.results.rule_consistency, 2));
     } catch (e) {
       fail(e);
       return;
@@ -437,7 +437,7 @@
 
   function updateKpisForSortie(s) {
     setNum("kpi-area", s.results ? s.results.changed_area_ha : s.patch.area_ha, 1);
-    setNum("kpi-conf", s.results ? s.results.confidence : s.patch.confidence, 2);
+    setNum("kpi-conf", s.results ? s.results.rule_consistency : s.patch.rule_consistency, 2);
     setNum("kpi-gsd", s.crop ? s.crop.gsd_m : 0, 2);
     $("kpi-pose").textContent = s.route ? fmt(s.route.pose_max_offset_m, 1) : "--";
   }
@@ -449,12 +449,12 @@
     renderMapTable();
     var r = s.results;
     setNum("kpi-area", r.changed_area_ha, 1);
-    setNum("kpi-conf", r.confidence, 2);
+    setNum("kpi-conf", r.rule_consistency, 2);
     setNum("kpi-gsd", s.crop ? s.crop.gsd_m : 0, 2);
     $("kpi-pose").textContent = s.route ? fmt(s.route.pose_max_offset_m, 1) : "--";
 
     $("m-area").textContent = fmt(r.changed_area_ha);
-    $("m-conf").textContent = "置信度 " + fmt(r.confidence, 2);
+    $("m-conf").textContent = "规则一致性分 " + fmt(r.rule_consistency, 2);
     $("m-conclusion").textContent = s.measure ? s.measure.conclusion : "测量意见已生成。";
     $("m-class").textContent = r.change_class || "--";
     $("m-dl").textContent = (r.delta_lum >= 0 ? "+" : "") + fmt(r.delta_lum, 3);
@@ -465,7 +465,7 @@
     if (app.webgl && window.AirCase3D && window.AirCase3D.setResult) {
       window.AirCase3D.setResult({
         changedArea: r.changed_area_ha,
-        confidence: r.confidence,
+        rule_consistency: r.rule_consistency,
         mode: s.mode
       });
     }
@@ -490,7 +490,7 @@
     $("verify-result").textContent = "";
     $("verify-result").className = "verify-result";
     $("stage-sub").textContent = s.patch.id + " · " + modeLabel(s.mode) + "完成 · " +
-      fmt(r.changed_area_ha) + " 公顷 / 置信度 " + fmt(r.confidence, 2);
+      fmt(r.changed_area_ha) + " 公顷 / 规则一致性分 " + fmt(r.rule_consistency, 2);
     $("hud-task").textContent = "DONE";
     $("hud-link").textContent = "证据包已签名";
     $("status-task").textContent = s.id;
@@ -566,7 +566,7 @@
 
   function resetResultPanels() {
     $("m-area").textContent = "--";
-    $("m-conf").textContent = "置信度 --";
+    $("m-conf").textContent = "规则一致性分 --";
     $("m-conclusion").textContent = "选择图斑并开始精查，生成《变化测量意见》。";
     $("m-class").textContent = "--";
     $("m-dl").textContent = "--";

@@ -476,6 +476,47 @@
     </div>`;
   }
 
+  function sourceLabel(c) {
+    const labels = {
+      grid: "当前危险格网",
+      imagery: "新影像到访",
+      sixg: "6G 演示线索",
+      warning_event: "烟台预警事件",
+    };
+    return labels[c.source_type] || "历史高发点";
+  }
+
+  async function loadWarningSource(c) {
+    const box = $("#warning-source-body");
+    if (!box) return;
+    try {
+      const event = await api(`/api/yantai/events/${encodeURIComponent(c.warning_event_id)}`);
+      const snap = c.creation_snapshot || {};
+      const quality = event.quality || {};
+      const counter = (event.counter_evidence || []).map((x) => `<li>${esc(x.label || x.type || x)}</li>`).join("");
+      const missing = (event.missing || []).map((x) => `<li>${esc(x.label || x.name || x)}</li>`).join("");
+      const actions = (event.recommended_actions || []).map((x) => `<li>${esc(x.label || x.action || x)}</li>`).join("");
+      box.innerHTML = `
+        <div class="kv-grid">
+          <div><span>原始事件</span><b>${esc(event.title)} · ${esc(event.id)}</b></div>
+          <div><span>分析运行</span><b>${esc(snap.run_id || event.run_id || "—")}</b></div>
+          <div><span>模型版本</span><b>${esc(snap.model_version || event.model_version || "—")}</b></div>
+          <div><span>影像时相</span><b>${esc(event.window || "—")}</b></div>
+          <div><span>观测质量</span><b>${esc(event.observation_status)}${quality.valid_ratio == null ? "" : ` · valid ${num(quality.valid_ratio * 100, 1)}%`}</b></div>
+          <div><span>建案时状态</span><b>${esc(snap.disposition_status || event.disposition_status || "—")}</b></div>
+        </div>
+        <div class="kv-grid">
+          <div><span>反证摘要</span>${counter ? `<ul class="mini-list">${counter}</ul>` : "<b>无</b>"}</div>
+          <div><span>缺失资料</span>${missing ? `<ul class="mini-list">${missing}</ul>` : "<b>无</b>"}</div>
+          <div><span>建议下一步</span>${actions ? `<ul class="mini-list">${actions}</ul>` : "<b>无</b>"}</div>
+        </div>
+        <p class="empty-small">案件状态与事件状态分开保存；现场复核结论通过审核员反馈写回事件，不自动改写遥感活动判断。</p>
+        <a class="btn btn-ghost btn-sm" href="/yantai">打开烟台专题</a>`;
+    } catch (err) {
+      box.innerHTML = `<p class="empty-small">事件详情读取失败：${esc(err.message)}</p>`;
+    }
+  }
+
   function renderCase(c) {
     const snap = c.data_snapshot || {};
     const props = snap.properties || {};
@@ -507,7 +548,7 @@
           </div>
           <h2>${esc(c.title || c.hotspot_name)}</h2>
           <div class="case-sub">
-            <span>线索 <b>${esc(c.source_type === "grid" ? "当前危险格网" : c.source_type === "imagery" ? "新影像到访" : c.source_type === "sixg" ? "6G 演示线索" : "历史高发点")} · ${esc(c.source_id)}</b></span>
+            <span>线索 <b>${esc(sourceLabel(c))} · ${esc(c.source_id)}</b></span>
             <span>承办 <b>${esc(c.assignee_name || "待指派")}</b></span>
             <span>期限 <b>${fmtTime(c.due_at).slice(0, 10)}</b></span>
             <span>更新 <b>${fmtTime(c.updated_at)}</b></span>
@@ -528,7 +569,7 @@
           <div class="foot">${esc(priorityLabel)} · 回答“先核查哪一处”</div>
         </div>
         <div class="score-card danger">
-          <div class="label">当前危险指数</div>
+          <div class="label">综合筛查指数</div>
           <div class="value"><b>${num(c.current_danger)}</b><em>/100</em></div>
           <div class="foot">${esc(dangerLabel)} · 当前自然条件估计</div>
         </div>
@@ -546,10 +587,15 @@
 
       ${renderProgress(c)}
 
+      ${c.warning_event_id ? `<section class="section" id="warning-source">
+        <div class="section-head"><h3>预警来源</h3><span class="hint">建案时冻结的事件快照 · ${esc(c.creation_snapshot && c.creation_snapshot.frozen_at || "")}</span></div>
+        <div class="section-body" id="warning-source-body"><p class="empty-small">正在读取事件详情…</p></div>
+      </section>` : ""}
+
       <div class="dual-note" id="dual-note">
         <span class="tag">双分数</span>
         <div><b>历史优先级</b>来自 53 个历史异常图斑的 AHP 加权排序，用来决定核查顺序，不是灾害概率；
-        <b>当前危险指数</b>只使用当前/未来气象、NDVI、地形、土壤与人口暴露，历史异常不参与，也不是官方预警。
+        <b>综合筛查指数</b>只使用当前/未来气象、NDVI、地形、土壤与人口暴露，历史异常不参与，也不是官方预警。
         两者分开显示，避免把“历史上出事多”误读成“现在一定会出事”。</div>
       </div>
 
@@ -768,6 +814,7 @@
     `;
     layoutCase();
     bindCaseEvents(c);
+    if (c.warning_event_id) loadWarningSource(c);
   }
 
   function layoutCase() {
@@ -1676,10 +1723,20 @@
       }
     });
     $$(".demo-chip").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        $("#login-username").value = chip.dataset.user;
-        $("#login-password").value = chip.dataset.pass;
-        $("#login-username").focus();
+      chip.addEventListener("click", async () => {
+        const err = $("#login-error");
+        err.textContent = "";
+        try {
+          const data = await api("/api/auth/demo-login", {
+            method: "POST",
+            body: JSON.stringify({ username: chip.dataset.user }),
+            authRedirect: false,
+          });
+          state.user = data.user;
+          showApp();
+        } catch (ex) {
+          err.textContent = ex.message || "演示登录失败";
+        }
       });
     });
   }
@@ -1721,6 +1778,8 @@
     bindApp();
     try {
       const me = await api("/api/auth/me", { authRedirect: false });
+      const demoBox = $("#workspace-demo-box");
+      if (demoBox) demoBox.hidden = !(me && me.demo_mode);
       if (me.authenticated && me.user) {
         state.user = me.user;
         showApp();

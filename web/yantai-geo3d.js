@@ -269,10 +269,17 @@
     var regionId = event.region_id || "";
     if (regionId) site = getSite(regionId);
     if (!site && event.domain !== "river") site = getSite("p07_2023b");
-    var terrain = pickTerrain(event);
+    var terrain = event.sandbox ? (event.terrain || "p07_site") : pickTerrain(event);
     var bbox = event.bbox || event.bbox_wgs84 || null;
     var imagery = null;
-    if (site && site.images && site.images.before && bbox) {
+    if (event.imagery && event.imagery.before) {
+      imagery = {
+        before: event.imagery.before,
+        after: event.imagery.after || event.imagery.before,
+        bbox: event.imagery.bbox || (site ? site.bbox_wgs84 : bbox),
+        dates: event.imagery.dates || (site ? site.dates : {}) || {}
+      };
+    } else if (site && site.images && site.images.before && bbox) {
       imagery = {
         before: site.images.before,
         after: site.images.after || site.images.before,
@@ -283,15 +290,17 @@
     return {
       key: "event",
       id: event.id,
-      label: "本事件",
+      label: event.label || "本事件",
       short: event.id || "事件",
       terrain: terrain,
-      siteBbox: site ? site.bbox_wgs84 : null,
+      siteBbox: event.sandbox ? (bbox || (site ? site.bbox_wgs84 : null)) : (site ? site.bbox_wgs84 : null),
       imagery: imagery,
       basemap: site ? (site.id === "p01" ? "/assets/basemap/p01_sat.jpg" : "/assets/basemap/p07_site_sat.jpg") : null,
-      patches: site ? (site.patches || []) : [],
+      patches: event.patches || (site ? (site.patches || []) : []),
+      showAllPatches: !!event.showAllPatches,
+      hideSites: !!event.hideSites,
       mode: event.domain === "river" ? "river" : "event",
-      exag: event.domain === "river" ? 2.4 : 1.8,
+      exag: event.exag || (event.domain === "river" ? 2.4 : 1.8),
       event: event
     };
   }
@@ -1395,13 +1404,23 @@
     }
     function drawPatch(p, focus) {
       if (!p.rings) return;
-      var fill = focus ? "rgba(88,236,255,0.20)" : "rgba(255,182,52,0.16)";
-      var stroke = focus ? "rgba(150,250,255,0.95)" : "rgba(255,202,104,0.95)";
-      var glow = focus ? "rgba(90,240,255,0.9)" : "rgba(255,170,40,0.7)";
+      var mining = p.kind === "mining";
+      var fill, stroke, glow, dot;
+      if (mining) {
+        fill = p.priority ? "rgba(255,64,44,0.30)" : "rgba(255,132,58,0.22)";
+        stroke = p.priority ? "rgba(255,110,82,0.98)" : "rgba(255,170,96,0.95)";
+        glow = p.priority ? "rgba(255,70,40,0.95)" : "rgba(255,140,60,0.8)";
+        dot = p.priority ? "rgba(255,210,190,0.98)" : "rgba(255,200,150,0.98)";
+      } else {
+        fill = focus ? "rgba(88,236,255,0.20)" : "rgba(255,182,52,0.16)";
+        stroke = focus ? "rgba(150,250,255,0.95)" : "rgba(255,202,104,0.95)";
+        glow = focus ? "rgba(90,240,255,0.9)" : "rgba(255,170,40,0.7)";
+        dot = focus ? "rgba(190,253,255,0.98)" : "rgba(255,204,104,0.98)";
+      }
       g.save();
       g.shadowColor = glow;
-      g.shadowBlur = focus ? 12 : 9;
-      g.lineWidth = focus ? 2.3 : 1.7;
+      g.shadowBlur = (focus || (mining && p.priority)) ? 12 : 9;
+      g.lineWidth = (focus || (mining && p.priority)) ? 2.3 : 1.7;
       g.strokeStyle = stroke;
       g.fillStyle = fill;
       var cx = 0, cy = 0, cn = 0;
@@ -1418,9 +1437,9 @@
         g.save();
         g.shadowColor = glow;
         g.shadowBlur = 7;
-        g.fillStyle = focus ? "rgba(190,253,255,0.98)" : "rgba(255,204,104,0.98)";
+        g.fillStyle = dot;
         g.beginPath();
-        g.arc(cx / cn, cy / cn, focus ? 5.6 : 3.6, 0, Math.PI * 2);
+        g.arc(cx / cn, cy / cn, (focus || (mining && p.priority)) ? 5.6 : 3.6, 0, Math.PI * 2);
         g.fill();
         g.restore();
       }
@@ -1457,8 +1476,8 @@
       g.restore();
     }
 
-    // 样区图斑
-    if (!isEvent && spec.patches && spec.patches.length) {
+    // 样区图斑；沙盘在事件模式下也允许显示全部图斑
+    if ((!isEvent || spec.showAllPatches) && spec.patches && spec.patches.length) {
       for (var i = 0; i < spec.patches.length; i++) {
         var p = spec.patches[i];
         drawPatch(p, !!state.focusIds[p.id]);
@@ -1491,13 +1510,14 @@
       }
     }
 
-    // 事件视图：只画事件涉及的图斑
-    if (isEvent && state.focusPatches.length) {
+    // 事件视图：未开启全量图斑时，只画事件涉及的图斑
+    if (isEvent && !spec.showAllPatches && state.focusPatches.length) {
       for (var f = 0; f < state.focusPatches.length; f++) drawPatch(state.focusPatches[f], true);
     }
 
     // P07 采石场作业面（真实轮廓）
-    if (!isEvent && spec.id === "p07_2023b") {
+    if ((!isEvent && spec.id === "p07_2023b") ||
+        (isEvent && spec.event && spec.event.sandbox && spec.terrain === "p07_site")) {
       g.save();
       g.shadowColor = "rgba(170,245,255,0.85)";
       g.shadowBlur = 14;
@@ -1556,8 +1576,19 @@
   function eventTagText(e) {
     if (!e) return "事件";
     if (e.domain === "river") return "观测缺口 · 不生成结论";
+    if (e.sandbox) {
+      var tag = e.id || "P07";
+      if (e.kind === "mining") {
+        tag += e.priority ? " · 采动候选 · 优先" : " · 采动候选";
+      } else if (e.kind === "change") {
+        tag += " · 农田清表/裸化";
+      } else {
+        tag = "P07 动态沙盘";
+      }
+      return tag + (e.area_ha != null ? " · " + fmt(e.area_ha) + " ha" : "");
+    }
     var negative = /非采掘|农田|清表|裸化/.test((e.activity_status || "") + " " + (e.title || ""));
-    if (negative) return "农田清表 · 非采掘变化";
+    if (negative) return "农田清表 · 待复核";
     return (e.id || "事件") + (e.area_ha != null ? " · " + fmt(e.area_ha) + " ha" : "");
   }
 
@@ -1607,11 +1638,12 @@
         focusWorld = ground;
         var isNeg = /非采掘|农田|清表|裸化/.test((e.activity_status || "") + " " + (e.title || ""));
         var isGap = e.domain === "river";
-        var col = isGap ? "#8ff6ff" : isNeg ? "#8ff6ff" : "#ffcf8a";
-        var cls = isGap ? "is-focus" : isNeg ? "is-focus" : "is-event";
+        var isMining = e.sandbox && e.kind === "mining";
+        var col = isGap ? "#8ff6ff" : isMining ? (e.priority ? "#ff8b6a" : "#ffbd82") : isNeg ? "#8ff6ff" : "#ffcf8a";
+        var cls = isGap ? "is-focus" : isNeg && !isMining ? "is-focus" : "is-event";
         labels.push(makeTag(eventTagText(e), cls, col,
           new THREE.Vector3(ground.x, ground.y + 31, ground.z), null));
-        built.beacons.push(makeBeacon(block, ground, isGap ? 0x7fe6ff : isNeg ? 0x7fe6ff : 0xffc46b));
+        built.beacons.push(makeBeacon(block, ground, isGap ? 0x7fe6ff : isMining ? (e.priority ? 0xff6a48 : 0xffa060) : isNeg ? 0x7fe6ff : 0xffc46b));
       }
     }
 
@@ -1912,10 +1944,16 @@
     var screenH = (d * Math.sin(el) + vertical * Math.cos(el)) / 2;
     var dh = screenW / Math.max(0.05, Math.tan(hFov / 2));
     var dv = screenH / Math.max(0.05, Math.tan(vFov / 2));
-    return Math.max(dh, dv) * 1.22 + 12;
+    var zoom = (spec && spec.event && Number(spec.event.focus_zoom)) || 1;
+    return (Math.max(dh, dv) * 1.22 + 12) * zoom;
   }
 
   function focusOf(block, spec) {
+    var p = spec && spec.event && spec.event.focus_point;
+    if (p && p.length === 2) {
+      var f = block.lonlat(p[0], p[1]);
+      return new THREE.Vector3(f.x, f.y + 4, f.z);
+    }
     return new THREE.Vector3(0, block.centerY, 0);
   }
 
@@ -2147,6 +2185,17 @@
     for (var i = STRATA.length - 1; i >= 0; i--) {
       out.push('<span><i style="background:' + STRATA[i].color + '"></i>' + STRATA[i].label + "</span>");
     }
+    if (spec.event && spec.event.sandbox) {
+      var sc = 0, sm = 0, sp = 0;
+      (spec.patches || []).forEach(function (p) {
+        if (p.kind === "mining") { sm += 1; if (p.priority) sp += 1; }
+        else sc += 1;
+      });
+      out.push('<span><i style="background:#ff6a3c"></i>采动候选 ' + sm + (sp ? "（优先 " + sp + "）" : "") + "</span>");
+      out.push('<span><i style="background:#ffb020"></i>变化图斑 ' + sc + "（农田/待复核）</span>");
+      out.push('<span><i style="background:#eafcff"></i>采石场作业面</span>');
+      return out.join("");
+    }
     if (spec.mode === "site" || spec.id === "p07_2023b") {
       out.push('<span><i style="background:#ffb020"></i>变化图斑（43）</span>');
       out.push('<span><i style="background:#eafcff"></i>采石场作业面</span>');
@@ -2165,6 +2214,11 @@
 
   function hudText(spec) {
     if (spec.event) {
+      if (spec.event.sandbox) {
+        var hm = 0, hc = 0;
+        (spec.patches || []).forEach(function (p) { if (p.kind === "mining") hm += 1; else hc += 1; });
+        return "P07 动态沙盘 · 采动候选 " + hm + " · 变化图斑 " + hc;
+      }
       if (spec.event.domain === "river") return "大沽夹河 · 观测缺口";
       var area = spec.event.area_ha != null ? fmt(spec.event.area_ha) + " ha" : "局部";
       return spec.event.id + " · " + area;
@@ -2189,7 +2243,21 @@
     var bbox = (b && b.bbox) || spec.siteBbox || P07_BBOX;
     var elev = b ? Math.round(b.elevMin) + "–" + Math.round(b.elevMax) + " m" : "—";
     var kind, area = "";
-    if (spec.mode === "site" || spec.id === "p07_2023b") {
+    if (spec.event && spec.event.sandbox) {
+      if (spec.event.kind === "mining") {
+        kind = spec.event.priority ? "采动候选 · 优先复核" : "采动候选";
+      } else if (spec.event.kind === "change") {
+        kind = "变化图斑 · 农田清表/裸化";
+      } else {
+        kind = "动态沙盘 · 识别结果";
+        var mc = 0, pc = 0, cc = 0;
+        (spec.patches || []).forEach(function (p) {
+          if (p.kind === "mining") { mc += 1; if (p.priority) pc += 1; } else { cc += 1; }
+        });
+        area = " · 采动 " + mc + "（优先 " + pc + "） · 变化 " + cc;
+      }
+      if (spec.event.area_ha != null) area = " · " + fmt(spec.event.area_ha) + " ha";
+    } else if (spec.mode === "site" || spec.id === "p07_2023b") {
       kind = "跨三年变化";
       area = " · 43 图斑 · 22.4 ha";
     } else if (spec.event) {
@@ -2206,6 +2274,7 @@
       : state.source === "sentinel" ? "Sentinel-2 双期"
       : state.source === "esri" ? "Esri z16 正射"
       : "程序化底纹";
+    if (spec.event && spec.event.sandbox) src = "识别运行影像 · Sentinel-2";
     var exag = (spec.exag || 1.8).toFixed(1);
     return '<div class="yw-geo-card-h"><b>' + esc(spec.label) + '</b><em>' + esc(kind) + area + '</em></div>' +
       '<div class="yw-geo-card-r"><span>经度</span><b>' + bbox[0].toFixed(3) + '–' + bbox[2].toFixed(3) + '°E</b></div>' +
@@ -2227,6 +2296,7 @@
     if (chrome.hint) chrome.hint.textContent = "拖拽旋转 · 滚轮缩放 · 垂向 ×" + (spec.exag || 3).toFixed(1);
     if (chrome.card) chrome.card.innerHTML = cardHtml(spec);
     renderChips();
+    if (chrome.sites) chrome.sites.style.display = spec.hideSites ? "none" : "";
     renderImagery(spec);
     if (chrome.legend) chrome.legend.innerHTML = legendItems(spec);
     updateCompass();

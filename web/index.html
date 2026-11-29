@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/static/police.css?v=20261107current5">
   <link rel="stylesheet" href="/vendor/maplibre/maplibre-gl.css">
   <link rel="stylesheet" href="/static/open_data.css?v=20261107drag2">
-  <link rel="stylesheet" href="/static/adminlte.css?v=20261107admin8">
+  <link rel="stylesheet" href="/static/adminlte.css?v=20261119task6">
   <link rel="stylesheet" href="/static/boot.css?v=20261116boot1">
 </head>
 <body>
@@ -36,7 +36,7 @@
       <span class="police-clock" id="police-clock">--:--:--</span>
       <div class="status-strip">
         <span class="status-dot" id="status-dot"></span>
-        <span id="data-status">系统在线</span>
+        <span id="data-status">数据状态加载中</span>
         <span class="police-chip">一级核查 <b id="police-red">--</b></span>
         <span class="police-chip">核查点 <b id="police-hotspots">--</b></span>
         <span class="sep">|</span>
@@ -59,15 +59,37 @@
         <span class="scenario-btn-icon">◎</span>
         <span>自然条件推演</span>
       </button>
-      <button id="refresh-btn" class="refresh-btn" title="重新抓取最新 Sentinel-2/Landsat/MODIS 与实时气象，并重算核查优先级">
+      <button id="refresh-btn" class="refresh-btn" title="重新抓取最新 Sentinel-2/Landsat/MODIS 与最新气象，并重算核查优先级">
         <span class="refresh-icon">⟳</span>
         <span>刷新最新地理数据</span>
       </button>
+      <button type="button" id="mobile-more-btn" class="scenario-btn mobile-more-btn" aria-haspopup="true" aria-expanded="false" title="更多功能">
+        <span>⋯ 更多</span>
+      </button>
+      <div id="mobile-more-menu" class="mobile-more-menu" hidden>
+        <a href="/operations">多场景研判</a>
+        <a href="/agent">智能体</a>
+        <button type="button" id="mobile-scenario-btn">自然条件推演</button>
+      </div>
     </div>
   </header>
 
   <div id="layout">
     <aside id="left-panel">
+      <section class="panel task-home" id="task-home">
+        <div class="panel-head">
+          <h2>今日待办</h2>
+          <span class="panel-tag warn">按核查排序分</span>
+        </div>
+        <div class="todo-queue" id="todo-queue">
+          <button type="button" class="todo-chip red" data-level="red"><b>--</b><span>一级核查</span></button>
+          <button type="button" class="todo-chip orange" data-level="orange"><b>--</b><span>二级核查</span></button>
+          <button type="button" class="todo-chip yellow" data-level="yellow"><b>--</b><span>三级核查</span></button>
+          <button type="button" class="todo-chip blue" data-level="blue"><b>--</b><span>常态关注</span></button>
+        </div>
+        <p class="todo-next" id="todo-next">正在汇总待办与数据状态…</p>
+      </section>
+
       <section class="panel">
         <div class="panel-head">
           <h2>态势总览</h2>
@@ -78,6 +100,12 @@
           <div class="kpi"><span class="kpi-label">高发地点</span><strong id="kpi-hotspots">--</strong><em>处</em></div>
           <div class="kpi danger"><span class="kpi-label">一级核查点</span><strong id="kpi-red">--</strong><em>处</em></div>
           <div class="kpi"><span class="kpi-label">最新影像</span><strong id="kpi-latest" class="small">--</strong><em>MPC</em></div>
+        </div>
+        <div id="data-status-grid" class="data-status-grid">
+          <div class="ds-item" data-key="service"><span class="ds-dot"></span><b>服务</b><em>--</em></div>
+          <div class="ds-item" data-key="imagery"><span class="ds-dot"></span><b>影像</b><em>--</em></div>
+          <div class="ds-item" data-key="weather"><span class="ds-dot"></span><b>气象</b><em>--</em></div>
+          <div class="ds-item" data-key="model"><span class="ds-dot"></span><b>模型</b><em>--</em></div>
         </div>
         <div id="police-focus" class="police-focus">
           <i class="focus-dot"></i>
@@ -95,8 +123,8 @@
         </div>
         <p class="priority-note">按历史异常证据排序，不代表灾害发生概率</p>
         <div class="natural-risk-strip">
-          <div class="nr-head"><span>当前危险指数</span><b id="natural-risk-top">--</b></div>
-          <p id="natural-risk-desc">自然致灾因子 × 人口暴露，和左侧历史核查优先级分开</p>
+          <div class="nr-head"><span>综合筛查指数</span><b id="natural-risk-top">--</b></div>
+          <p id="natural-risk-desc">自然致灾因子 × 人口暴露；与历史核查优先级分开</p>
         </div>
       </section>
       <section class="panel panel-grow">
@@ -118,9 +146,9 @@
           <label class="switch"><input type="checkbox" id="chk-incidents" checked><span>历史异常（53 图斑）</span></label>
           <label class="switch"><input type="checkbox" id="chk-hotspots" checked><span>高发点与核查优先级</span></label>
           <label class="switch"><input type="checkbox" id="chk-grid"><span>历史风险格网（核查）</span></label>
-          <label class="switch"><input type="checkbox" id="chk-natural" checked><span>当前危险指数格网（综合）</span></label>
+          <label class="switch"><input type="checkbox" id="chk-natural" checked><span>综合筛查指数格网（综合）</span></label>
           <label class="switch"><input type="checkbox" id="chk-samples"><span>核查样本（53 历史 + 30 背景）</span></label>
-          <label class="switch"><input type="checkbox" id="chk-weather"><span>气象采样点（实时）</span></label>
+          <label class="switch"><input type="checkbox" id="chk-weather"><span>气象采样点</span></label>
           <label class="switch"><input type="checkbox" id="chk-heat"><span>异常热力</span></label>
           <label class="switch"><input type="checkbox" id="chk-police" checked><span>警务设施（OSM 真实公开）</span></label>
           <label class="switch"><input type="checkbox" id="chk-routes" checked><span>道路通行（OSM 真实公开）</span></label>
@@ -223,7 +251,7 @@
           <h3>正在刷新最新地理数据</h3>
           <p id="refresh-step">连接 Microsoft Planetary Computer…</p>
           <div class="progress"><i id="refresh-bar"></i></div>
-          <p class="hint">重新抓取最新 Sentinel-2 / Landsat / MODIS 场景与实时气象，并重算核查优先级。</p>
+          <p class="hint">重新抓取最新 Sentinel-2 / Landsat / MODIS 场景与最新气象，并重算核查优先级。</p>
         </div>
       </div>
       <div id="toast" class="toast hidden"></div>
@@ -247,7 +275,7 @@
       </section>
 
       <section class="panel">
-        <div class="panel-head"><h2>实时气象</h2><span class="panel-tag" id="weather-time">--</span></div>
+        <div class="panel-head"><h2>气象</h2><span class="panel-tag" id="weather-time">--</span></div>
         <div id="weather-panel" class="weather-panel"><div class="empty">加载中…</div></div>
       </section>
 
@@ -336,7 +364,7 @@
           <button id="sc-assess" class="primary-btn">计算当前危险系数</button>
           <button id="sc-run" class="accent-btn">开始情景推演</button>
         </div>
-        <p class="scenario-note">基线使用 Open-Meteo 真实预报；变化值是你设定的“如果”情景。情景分数是自然因子灾害分数，不含人口暴露，不能直接与左侧“当前危险指数”比较；结果不是官方预警，也不代表灾害一定发生。</p>
+        <p class="scenario-note">基线使用 Open-Meteo 真实预报；变化值是你设定的“如果”情景。情景分数是自然因子灾害分数，不含人口暴露，不能直接与左侧“综合筛查指数”比较；结果不是官方预警，也不代表灾害一定发生。</p>
       </section>
 
       <section class="scenario-section result-section">
@@ -415,13 +443,19 @@
   </div>
 
 
+  <nav id="mobile-nav" aria-label="页面导航">
+    <button type="button" data-target="task-home"><i>✓</i>待办</button>
+    <button type="button" data-target="map-shell"><i>◈</i>地图</button>
+    <button type="button" data-target="detail-panel"><i>▤</i>详情</button>
+  </nav>
+
   <script src="/vendor/leaflet/leaflet.js"></script>
   <script src="/vendor/leaflet/leaflet-heat.js"></script>
   <script src="/vendor/leaflet/leaflet.markercluster.js"></script>
   <script src="/vendor/echarts.min.js?v=20261107c"></script>
   <script src="/vendor/echarts-gl.min.js?v=20261107gl1"></script>
   <script src="/vendor/maplibre/maplibre-gl.js"></script>
-  <script src="/static/app.js?v=20261116tile3"></script>
+  <script src="/static/app.js?v=20261119task6"></script>
   <script src="/static/gate-exit.js?v=20261111gate1"></script>
   <script src="/static/scenario.js?v=20261108sim3"></script>
   <script src="/static/open_data.js?v=20261107drag2"></script>

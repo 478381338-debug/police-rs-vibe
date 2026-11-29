@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P07 采石群 · 实景三维沙盘</title>
+<link rel="stylesheet" href="/static/p07-real.css?v=20261122r4">
+</head>
+<body>
+<div id="pr-app">
+  <header class="pr-top">
+    <a class="pr-back" href="/yantai/p07">← 动态沙盘</a>
+    <div class="pr-title">
+      <h1>P07 采石群 · 实景三维沙盘</h1>
+      <p>真实建筑轮廓 · 0.5 m 正射影像 · 30 m 地形</p>
+    </div>
+    <span class="pr-pill" id="pr-status">正在载入模型</span>
+  </header>
+
+  <aside class="pr-panel pr-left">
+    <section>
+      <h2>实景概况</h2>
+      <div class="pr-kpi"><b id="pr-count">—</b><span>栋建筑</span></div>
+      <div class="pr-kpi small"><b id="pr-area">—</b><span>万平方米建筑基底</span></div>
+      <dl class="pr-list">
+        <div><dt>住宅 / 公共 / 厂房</dt><dd id="pr-kinds">—</dd></div>
+        <div><dt>轮廓来源</dt><dd id="pr-sources">—</dd></div>
+        <div><dt>核心区范围</dt><dd>120.205–120.245°E<br>37.135–37.165°N</dd></div>
+        <div><dt>模型文件</dt><dd id="pr-model">—</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>数据说明</h2>
+      <p class="pr-note">建筑位置、轮廓和屋顶颜色来自 0.5 m 正射影像自动提取；地形为 Copernicus GLO-30。模型用于态势研判，不作为产权或测绘依据。</p>
+    </section>
+  </aside>
+
+  <div id="pr-stage" aria-label="P07 实景三维场景"></div>
+
+  <aside class="pr-panel pr-right">
+    <section>
+      <h2>视角</h2>
+      <div class="pr-views">
+        <button data-view="overview" class="is-on">区域总览</button>
+        <button data-view="village">主村</button>
+        <button data-view="grid">南村</button>
+        <button data-view="quarry">采石场</button>
+      </div>
+    </section>
+    <section>
+      <h2>显示</h2>
+      <label class="pr-check"><input type="checkbox" id="pr-buildings" checked> 建筑体块</label>
+      <label class="pr-check"><input type="checkbox" id="pr-terrain" checked> 地形与影像</label>
+      <label class="pr-check"><input type="checkbox" id="pr-spin"> 自动旋转</label>
+    </section>
+    <section>
+      <h2>屋顶图例</h2>
+      <div class="pr-legend">
+        <span><i style="background:#9b3a22"></i>红瓦</span>
+        <span><i style="background:#b06a3a"></i>橙瓦</span>
+        <span><i style="background:#7d6a54"></i>褐瓦</span>
+        <span><i style="background:#5b6b78"></i>蓝顶</span>
+        <span><i style="background:#b9b9b4"></i>灰白顶</span>
+      </div>
+    </section>
+  </aside>
+
+  <div class="pr-loading" id="pr-loading">
+    <div class="pr-spinner"></div>
+    <p>正在加载约 26 MB 实景模型<span id="pr-progress"></span></p>
+  </div>
+  <div class="pr-hint">左键旋转 · 右键平移 · 滚轮缩放</div>
+</div>
+
+<script src="/vendor/three.min.js"></script>
+<script src="/vendor/GLTFLoader.js"></script>
+<script src="/vendor/OrbitControls.js"></script>
+<script src="/static/p07-real.js?v=20261122r5"></script>
+</body>
+</html>

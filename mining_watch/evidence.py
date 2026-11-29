@@ -360,14 +360,15 @@ def attach_events(events: list[dict], *,
         event["evidence_tier"] = result["corroboration"]["evidence_tier"]
         event["evidence_scenario"] = result["scenario"]
         if result["corroboration"].get("farmland_observation"):
-            event["activity_status"] = "非采掘变化（农田管理）"
-            event["compliance_status"] = "不适用"
+            # 影像只支持“倾向农田管理”，承包与农事记录未取得，不能直接写成负样本或排除。
+            event.setdefault("activity_status", "倾向农田管理（待复核）")
+            event.setdefault("compliance_status", "缺资料：未取得承包/农业项目资料")
+            event.setdefault("lifecycle", "待复核")
+            event["disposition_status"] = event.get("lifecycle") or "待复核"
             event["priority"] = "Q"
-            event["lifecycle"] = "待排除"
-            event["disposition_status"] = "待排除"
             event["evidence_correction"] = (
                 "N02=1.0 且无坑口/建筑/道路/机械等直接结构证据；"
-                "按农田管理负样本处理，不派单。"
+                "现有影像倾向农田管理，承包与农事记录未取得，待复核，不直接按负样本排除。"
             )
         cons = list(event.get("counter_evidence") or [])
         for item in result["factor_summary"]["counter"]:

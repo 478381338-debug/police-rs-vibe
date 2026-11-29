@@ -1,0 +1,26 @@
+[Unit]
+Description=Police Remote Sensing Web (Huawei Cloud)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=police
+Group=police
+WorkingDirectory=/opt/police
+EnvironmentFile=/etc/police-web.env
+# RDS/Redis/OBS 均为外部服务；两个 worker 共享缓存与数据库。
+ExecStart=/opt/police/venv/bin/uvicorn app.main:app \
+    --host 127.0.0.1 --port 8080 \
+    --workers 2 \
+    --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ReadWritePaths=/opt/police/instance /opt/police/logs /opt/police/data/cache
+
+[Install]
+WantedBy=multi-user.target

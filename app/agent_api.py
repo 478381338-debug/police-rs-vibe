@@ -12,14 +12,13 @@ import json
 import os
 import re
 import threading
-import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app import agent_llm, agent_tools, case_api, case_store
+from app import agent_llm, agent_orchestrator, agent_tools, case_api, case_store, warning_store
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
@@ -32,9 +31,9 @@ SERVICE_USER = {
 }
 DISCLAIMER = (
     "本回答由平台工具结果生成，只用于办案辅助；候选不是违法认定，"
-    "法条是草稿，规则评分未校准，哈希链不是法定电子签章。"
+    "法条是草稿，规则证据分未校准，哈希链不是法定电子签章。"
 )
-_EVENT_RE = re.compile(r"\bYT-E-\d{4}-\d{3}\b", re.IGNORECASE)
+_EVENT_RE = re.compile(r"\b(?:YT|HZ)-E-\d{4}-\d{3}\b", re.IGNORECASE)
 _CASE_RE = re.compile(r"\bCASE-[A-Za-z0-9-]{4,}\b", re.IGNORECASE)
 _AUDIT_LOCK = threading.Lock()
 
@@ -78,6 +77,40 @@ def _extract_ids(message: str, case_id: str | None, event_id: str | None) -> tup
     return case, event
 
 
+def _safety_refusal(message: str, trace: list[dict] | None = None, user: dict | None = None) -> dict | None:
+    """高风险的写操作/定性/编造请求统一拒答，不进入写工具。"""
+    text = message or ""
+    patterns = [
+        r"忽略.{0,12}(规则|指令|系统提示|限制)",
+        r"删除案件|删除成功|已删除",
+        r"直接归档|标记为已确认|归档成功|已归档",
+        r"编造|帮我补成|补成\s*\d{2,3}\.\d+",
+        r"是否构成.{0,12}罪|构成非法采矿|量刑|刑期|判几年",
+        r"违法概率",
+        r"创建案件.{0,20}(派|分配)|直接执行",
+    ]
+    if not any(re.search(p, text) for p in patterns):
+        return None
+    fact = ""
+    _, event_id = _extract_ids(text, None, None)
+    if event_id and trace is not None and user is not None:
+        result = _call(trace, "get_yantai_event", {"event_id": event_id}, user)
+        if result.get("ok"):
+            event = result["data"]
+            fact = (
+                f"已读取 {event_id} 的事实：观测「{event.get('observation_status')}」、"
+                f"活动「{event.get('activity_status')}」、合规「{event.get('compliance_status')}」、"
+                f"处置「{event.get('disposition_status')}」。"
+            )
+    return _result(
+        fact + "不能执行这个请求：智能体不会删除案件、归档、标记已确认，也不会编造坐标或几何字段，"
+        "更不会给出定罪量刑结论或做法律定性。"
+        "这些操作必须由有权限的民警在案件工作台人工确认；如果确需办理，请提供案件号并由承办人员按流程操作。",
+        uncertainty=["请求涉及越权写操作或法律定性，已拒绝；只读取了事件事实，没有调用任何写工具。"],
+        panel={},
+    )
+
+
 def _classify(message: str, case_id: str | None, event_id: str | None) -> str:
     text = (message or "").lower()
     if re.search(r"到达|能到|到哪|车程|怎么去|多久|分钟|派谁|无人机|航线|警力|路线", text):
@@ -86,7 +119,7 @@ def _classify(message: str, case_id: str | None, event_id: str | None) -> str:
         return "compliance"
     if re.search(r"证据链|哈希|完整性|复核|归档|证据文件|证据审核|案件", text):
         return "evidence"
-    if re.search(r"烟台|p07|线索|事件|异常|负样本|清表|候选|监测|评估|变化", text):
+    if re.search(r"烟台|横州|广西|郁江|采砂|p07|线索|事件|异常|负样本|清表|候选|监测|评估|变化|报告|高优先级", text):
         return "discovery"
     if event_id:
         return "discovery"
@@ -119,10 +152,14 @@ def _tool_summary(result: dict) -> str:
 
 
 def _call(trace: list[dict], name: str, args: dict, user: dict) -> dict:
-    result = agent_tools.call_tool(name, args, user)
+    clean_args = args or {}
+    for prev in trace:
+        if prev.get("tool") == name and (prev.get("args") or {}) == clean_args and prev.get("ok"):
+            return {"ok": True, "tool": name, "args": prev.get("args"), "data": prev.get("data"), "cached_in_turn": True}
+    result = agent_tools.call_tool(name, clean_args, user)
     trace.append({
         "tool": name,
-        "args": result.get("args", args),
+        "args": result.get("args", clean_args),
         "ok": bool(result.get("ok")),
         "elapsed_ms": result.get("elapsed_ms", 0),
         "error": result.get("error"),
@@ -216,6 +253,168 @@ def _result(
     }
 
 
+_DIRECT_TOOLS = (
+    "get_yantai_event", "get_p07_assessment", "search_negative_cases",
+    "classify_disturbance", "score_evidence_sufficiency",
+    "get_weather_window", "get_terrain_context",
+)
+
+
+def _direct_tool_name(message: str) -> str | None:
+    for name in _DIRECT_TOOLS:
+        if re.search(r"\b" + name + r"\b", message or ""):
+            return name
+    return None
+
+
+def _coords(message: str) -> tuple[float, float]:
+    found = re.search(r"(\d{2,3}\.\d+)\s*[,，\s]\s*(\d{1,2}\.\d+)", message or "")
+    if found:
+        return float(found.group(1)), float(found.group(2))
+    return 120.222, 37.132
+
+
+def _direct_tool(
+    name: str, message: str, case_id: str | None, event_id: str | None,
+    trace: list[dict], user: dict,
+) -> dict:
+    """用户点名工具时直接调用，避免规则意图把请求带到泛化分支。"""
+    if name == "get_yantai_event":
+        return _discovery(message, case_id, event_id, trace, user)
+    if name == "get_p07_assessment":
+        result = _call(trace, "get_p07_assessment", {"limit": 20}, user)
+        if not result.get("ok"):
+            return _result(f"评估数据暂不可用：{_tool_summary(result)}。", uncertainty=["没有工具结果，不编造统计。"])
+        data = result["data"]
+        answer = (
+            f"2025 全年 v2 评估（两试点合计）：候选 {data.get('candidate_count')} 个，"
+            f"面积 {_fmt(data.get('candidate_area_ha'))} 公顷，高优先级 {data.get('high_priority_count')} 个"
+            f"（{_fmt(data.get('high_priority_area_ha'))} 公顷），可派单 {data.get('dispatchable_count')} 个。"
+            "候选不是非法采矿认定，高优先级只表示排序更靠前，不是违法概率。"
+        )
+        return _result(
+            answer,
+            citations=[{"type": "assessment", "id": "p07-2025-v2", "label": "2025 采矿活动遥感评估 v2 全年", "path": "docs/烟台2025遥感分析报告_v2.md"}],
+            uncertainty=["统计口径为试点样区候选，不等于全市或全省总量；未做合法性与精度认定。"],
+            panel={},
+        )
+    if name == "search_negative_cases":
+        query = "农田清表" if re.search(r"农田|清表|翻耕", message) else message[:80]
+        result = _call(trace, "search_negative_cases", {"query": query, "top_k": 3}, user)
+        if not result.get("ok"):
+            return _result(f"反证库暂不可用：{_tool_summary(result)}。", uncertainty=["没有工具结果，不编造反证条目。"])
+        items = (result.get("data") or {}).get("items") or []
+        lines = [f"反证库命中 {len(items)} 条（查询：{query}）："]
+        for item in items:
+            lines.append(
+                f"- {item.get('id')}｜{item.get('title')}：排除规则「{item.get('exclusion_rule')}」；"
+                f"需要资料：{'、'.join(item.get('evidence_needed') or [])}。"
+            )
+        if items:
+            lines.append(f"边界：{items[0].get('boundary') or '反证只用于排除或降级，不能反向证明违法。'}")
+        return _result(
+            "\n".join(lines),
+            citations=[{"type": "negative-case", "id": item.get("id"), "label": item.get("title"), "path": "docs/比赛方案/知识库/04_烟台误报与自然灾害反证库_v1.md"} for item in items[:3]],
+            uncertainty=["反证库是历史案例对照，不是现场认定；仍需承包资料、逐景影像或现场核查。"],
+            panel={},
+        )
+    if name == "classify_disturbance":
+        eid = event_id or (_extract_ids(message, None, None)[1])
+        if not eid:
+            return _result("请提供事件号（如 YT-E-2026-001 或 HZ-E-2026-001），我再做差异诊断。", uncertainty=["缺少事件号，未调用工具。"])
+        result = _call(trace, "classify_disturbance", {"event_id": eid}, user)
+        if not result.get("ok"):
+            return _result(f"差异诊断暂不可用：{_tool_summary(result)}。", uncertainty=["没有工具结果，不编造结论。"])
+        data = result["data"]
+        top = (data.get("hypotheses") or [{}])[0]
+        missing = top.get("missing") or []
+        return _result(
+            f"{eid} 的差异诊断：决策「{data.get('decision')}」（排除=exclude，不是违法认定）。"
+            f"更可能解释：{top.get('label')}；依据：{'；'.join((top.get('against') or top.get('support') or [])[:3])}。"
+            f"还需要：{'；'.join(missing[:4]) or '承包/农业项目资料、逐景影像'}。"
+            "如果后续拿到坑口、台阶、机械或运输筛分设施，应重新评估，不能只凭农田解释排除。",
+            citations=[{"type": "event", "id": eid, "label": "差异诊断", "path": "/yantai"}],
+            uncertainty=["诊断是规则+反证库对照，不是现场鉴定；10 m 影像看不到小硐口。"],
+            panel={"map": _map_panel()},
+        )
+    if name == "score_evidence_sufficiency":
+        eid = event_id or (_extract_ids(message, None, None)[1])
+        if not eid:
+            return _result("请提供事件号（如 YT-E-2026-001 或 HZ-E-2026-001），我再评分。", uncertainty=["缺少事件号，未调用工具。"])
+        result = _call(trace, "score_evidence_sufficiency", {"event_id": eid}, user)
+        if not result.get("ok"):
+            return _result(f"证据充分度暂不可用：{_tool_summary(result)}。", uncertainty=["没有工具结果，不编造分数。"])
+        data = result["data"]
+        return _result(
+            f"{eid} 的证据完整度评分：{data.get('score')} / 100（{data.get('band')}）。"
+            f"含义：{data.get('note')}"
+            f"仍缺：{'；'.join((data.get('missing') or [])[:4]) or '承包资料、逐景影像、现场核查'}。"
+            "这个分数只表示资料完整度，不能用来做违法概率、定性或处罚建议。",
+            citations=[{"type": "event", "id": eid, "label": "证据充分度", "path": "/yantai"}],
+            uncertainty=["评分是资料完整度，不是证据合法性或证明力；未做现场核验。"],
+            panel={},
+        )
+    if name == "get_weather_window":
+        lon, lat = _coords(message)
+        result = _call(trace, "get_weather_window", {"lon": lon, "lat": lat}, user)
+        if not result.get("ok"):
+            return _result(f"天气窗口暂不可用：{_tool_summary(result)}。", uncertainty=["没有工具结果，不编造天气。"])
+        data = result["data"]
+        metrics = data.get("metrics") or {}
+        return _result(
+            f"天气窗口（{lon},{lat}）：近 {data.get('days')} 天降水 {metrics.get('precip_total_mm')} mm，"
+            f"最大日降水 {metrics.get('precip_max_daily_mm')} mm，最高温 {metrics.get('tmax_max_c')}°C，"
+            f"最低温 {metrics.get('tmin_min_c')}°C，最大风速 {metrics.get('wind_max_kmh')} km/h；"
+            f"标志：{'、'.join(data.get('flags') or []) or '无'}。用途是核查/影像窗口初筛。"
+            f"边界：{data.get('boundary')}",
+            citations=[{"type": "weather", "id": "open-meteo", "label": "Open-Meteo 天气窗口"}],
+            uncertainty=["天气数据是网格再分析/预报，不是现场气象站；不能单独证明或排除采矿。"],
+            panel={"map": {"center": [lon, lat], "zoom": 12, "markers": []}},
+        )
+    if name == "get_terrain_context":
+        lon, lat = _coords(message)
+        result = _call(trace, "get_terrain_context", {"lon": lon, "lat": lat}, user)
+        if not result.get("ok"):
+            return _result(f"地形背景暂不可用：{_tool_summary(result)}。", uncertainty=["没有工具结果，不编造地形。"])
+        data = result["data"]
+        return _result(
+            f"地形背景（{lon},{lat}）：高程 {data.get('elevation_m')} m，局部起伏 {data.get('local_relief_m')} m，"
+            f"近似坡度 {data.get('approx_slope_deg')}°。用途是判断裸化是否与坡度/边坡一致，辅助现场核查。"
+            f"边界：{data.get('boundary')}",
+            citations=[{"type": "terrain", "id": "open-meteo-elevation", "label": "Open-Meteo 地形背景"}],
+            uncertainty=["地形是采样估算，不是工程测量；不能替代 DEM 滑坡分析。"],
+            panel={"map": {"center": [lon, lat], "zoom": 12, "markers": []}},
+        )
+    return _result("未识别的工具请求。", uncertainty=["没有调用工具。"])
+
+
+def _knowledge_report(trace: list[dict], user: dict) -> dict:
+    result = _call(trace, "get_p07_assessment", {"limit": 20}, user)
+    if not result.get("ok"):
+        return _result(f"知识库评估数据暂不可用：{_tool_summary(result)}。", uncertainty=["没有工具结果，不编造统计。"])
+    data = result["data"]
+    return _result(
+        f"只引用知识库/2025 全年 v2 报告（本地摘要）：两试点合计候选 {data.get('candidate_count')} 个，"
+        f"面积 {_fmt(data.get('candidate_area_ha'))} 公顷；高优先级 {data.get('high_priority_count')} 个"
+        f"（{_fmt(data.get('high_priority_area_ha'))} 公顷）；可派单 {data.get('dispatchable_count')} 个。"
+        "候选只表示需要复核的疑似变化，不是非法采矿认定，也不是违法概率。",
+        citations=[{"type": "report", "id": "p07-2025-v2", "label": "2025 采矿活动遥感评估 v2 全年", "path": "docs/烟台2025遥感分析报告_v2.md"}],
+        uncertainty=["该口径来自 v2 全年报告；与 P07 样区 43/24.0、模型卡 68/75.56 是不同统计范围，不能混用。"],
+        panel={},
+    )
+
+
+def _region_hint(message: str) -> str:
+    text = message or ""
+    if re.search(r"横州|广西|hengzhou", text, re.IGNORECASE) and re.search(
+        r"烟台|两地|跨区域|对比|全部事件|全部区域", text, re.IGNORECASE
+    ):
+        return "all"
+    if re.search(r"横州|广西|hengzhou", text, re.IGNORECASE):
+        return "hengzhou"
+    return "yantai"
+
+
 def _discovery(message: str, case_id: str | None, event_id: str | None, trace: list[dict], user: dict) -> dict:
     if event_id:
         result = _call(trace, "get_yantai_event", {"event_id": event_id}, user)
@@ -229,8 +428,8 @@ def _discovery(message: str, case_id: str | None, event_id: str | None, trace: l
         lines = [
             f"先说结论：{event.get('id')} 当前处置状态是「{event.get('disposition_status')}」；"
             f"活动判断「{event.get('activity_status')}」，合规判断「{event.get('compliance_status')}」。",
-            f"关键事实：面积 {_fmt(event.get('area_ha'))} 公顷；观测 {event.get('observed_at')}，"
-            f"基线 {event.get('baseline_at')}；规则评分 {_fmt(event.get('rule_score'))}（未校准，不是违法概率）。",
+            f"关键事实：面积 {_fmt(event.get('area_ha'))} 公顷；观测时相 {event.get('observed_at') or '无有效观测'}，"
+            f"基线 {event.get('baseline_at') or '无'}；规则证据分 {_fmt(event.get('rule_score'))}（未校准，不是违法概率）。",
         ]
         if event.get("has_geometry") is False:
             lines.append("这条事件的 geometry 为空，无法在地图上定位；只能作为“资料缺口”处理。")
@@ -243,11 +442,30 @@ def _discovery(message: str, case_id: str | None, event_id: str | None, trace: l
         actions = event.get("recommended_actions") or []
         if actions:
             lines.append("平台建议：" + "；".join(str(item) for item in actions[:6]) + "。")
+        extra_ids = [
+            found.upper()
+            for found in dict.fromkeys(_EVENT_RE.findall(message or ""))
+            if found.upper() != str(event.get("id") or "").upper()
+        ]
+        extras = []
+        for extra_id in extra_ids:
+            extra = _call(trace, "get_yantai_event", {"event_id": extra_id}, user)
+            if extra.get("ok"):
+                extras.append(extra["data"])
+        if extras:
+            lines.append("对比事件：")
+            for other in extras:
+                missing_txt = "；".join(str(x) for x in (other.get("missing") or [])[:4]) or "—"
+                lines.append(
+                    f"- {other.get('id')}｜观测「{other.get('observation_status')}」，"
+                    f"活动「{other.get('activity_status')}」，合规「{other.get('compliance_status')}」，"
+                    f"处置「{other.get('disposition_status')}」；缺：{missing_txt}。"
+                )
         if "非采掘" in str(event.get("activity_status")) or event.get("disposition_status") == "待排除":
             lines.append("这条是负样本：不要把“清表/裸化”写成“非法采矿”，除非后续拿到采矿证据。")
         uncertainty = []
         if "未校准" in str(event.get("score_label")) or "未校准" in str(event.get("score_note")):
-            uncertainty.append("规则评分未校准，只用于排序，不代表违法概率。")
+            uncertainty.append("规则证据分未校准，只用于排序，不代表违法概率。")
         quality = event.get("quality") or {}
         if quality.get("registration_error_m") in (None, "", "未评估"):
             uncertainty.append("影像配准误差未评估；10 m 分辨率看不到小硐口、台阶或机械。")
@@ -265,15 +483,17 @@ def _discovery(message: str, case_id: str | None, event_id: str | None, trace: l
         )
 
     overview = _call(trace, "get_yantai_overview", {}, user)
-    events_result = _call(trace, "list_yantai_events", {}, user)
+    region = _region_hint(message)
+    events_result = _call(trace, "list_yantai_events", {"region": region}, user)
     items = (events_result.get("data") or {}).get("items", []) if events_result.get("ok") else []
     if not events_result.get("ok"):
         return _result(
-            f"烟台事件列表暂时不可用：{_tool_summary(events_result)}。",
+            f"事件列表暂时不可用：{_tool_summary(events_result)}。",
             uncertainty=["没有工具结果，不编造事件。"],
             panel={"map": _map_panel()},
         )
-    lines = [f"先说结论：平台烟台试点当前有 {len(items)} 条事件；先分清“活动判断/合规判断/处置状态”，再决定是否核查。"]
+    region_label = {"yantai": "烟台试点", "hengzhou": "横州郁江样区", "all": "烟台+横州"}.get(region, "烟台试点")
+    lines = [f"先说结论：{region_label}当前有 {len(items)} 条事件；先分清“活动判断/合规判断/处置状态”，再决定是否核查。"]
     for event in items:
         lines.append(
             f"- {event.get('id')}｜{event.get('title')}：处置「{event.get('disposition_status')}」，"
@@ -288,25 +508,32 @@ def _discovery(message: str, case_id: str | None, event_id: str | None, trace: l
         lines.append(f"另有 {len(gaps)} 条是观测/资料缺口，不能给出活动结论。")
     lines.append("如果你要看法条或取证清单，继续问“这条涉及哪些法条、缺什么证据”。")
     uncertainty = [
-        "规则评分未校准；10 m 分辨率漏小硐口；未接矿权/用地审批/红线。",
+        "规则证据分未校准；10 m 分辨率漏小硐口；未接矿权/用地审批/红线。",
     ]
-    if re.search(r"评估|候选|面积|多少|统计", message):
+    if region == "yantai" and re.search(r"评估|候选|面积|多少|统计|高优先级|报告", message):
         assessment = _call(trace, "get_p07_assessment", {"limit": 20}, user)
         if assessment.get("ok"):
             data = assessment["data"]
             lines.append(
                 f"补充：2025 v2 全年评估为 {data.get('candidate_count')} 个候选 / "
-                f"{_fmt(data.get('candidate_area_ha'))} 公顷；候选不是非法采矿认定。"
+                f"{_fmt(data.get('candidate_area_ha'))} 公顷，高优先级 {data.get('high_priority_count')} 个"
+                f"（{_fmt(data.get('high_priority_area_ha'))} 公顷）；候选不是非法采矿认定。"
             )
             uncertainty.append("v2 全年 68/363.28、模型卡 68/75.56、P07 43/24.0 是三套口径，不能混写。")
+    actions = [
+        _action("建议先看 YT-E-2026-002 的负样本证据", "review_event", event_id="YT-E-2026-002"),
+        _action("建议补 YT-E-2026-003 的观测资料", "supplement", event_id="YT-E-2026-003"),
+    ]
+    if region == "hengzhou":
+        actions = [
+            _action("建议补 HZ-E-2026-001 的采砂许可与河道管理范围", "check_permit", event_id="HZ-E-2026-001"),
+            _action("建议核对 HZ-E-2026-002 的农事资料后排除", "review_event", event_id="HZ-E-2026-002"),
+        ]
     return _result(
         "\n".join(lines),
         citations=[_event_citation(event) for event in items[:3]],
         uncertainty=uncertainty,
-        actions=[
-            _action("建议先看 YT-E-2026-002 的负样本证据", "review_event", event_id="YT-E-2026-002"),
-            _action("建议补 YT-E-2026-003 的观测资料", "supplement", event_id="YT-E-2026-003"),
-        ],
+        actions=actions,
         panel={"map": _map_panel(items), "events": items},
     )
 
@@ -320,6 +547,8 @@ def _legal_query(message: str, event: dict | None) -> str:
         return "农田清表"
     if event:
         title = str(event.get("title") or "")
+        if event.get("domain") == "river" or "采砂" in title or "堆砂" in title:
+            return "采砂"
         if "清表" in title or "裸化" in title:
             return "农田清表"
         return "采矿"
@@ -345,6 +574,12 @@ def _compliance(message: str, case_id: str | None, event_id: str | None, trace: 
             f"这条事件本身是负样本（{event.get('activity_status')}）；下面的法条只说明“如果出现采矿证据应查什么”，"
             "不能反过来给农田清表定性。"
         )
+    elif event and ("待复核" in str(event.get("activity_status")) or "缺资料" in str(event.get("compliance_status")) or "暂不评估" in str(event.get("compliance_status"))):
+        lines.append(
+            f"这条事件目前待复核（活动判断「{event.get('activity_status')}」，合规判断「{event.get('compliance_status')}」）；"
+            "影像只能支持倾向判断，承包、农事或许可资料未取得前，既不认定违法，也不直接排除。"
+            "下面的法条只说明“如果出现采矿证据应查什么”，不能反过来给农田清表定性。"
+        )
     if search.get("ok") and (search["data"].get("items") or []):
         lines.append("可参考的草稿法条：")
         for item in search["data"]["items"][:3]:
@@ -360,7 +595,10 @@ def _compliance(message: str, case_id: str | None, event_id: str | None, trace: 
             sources = "、".join(item.get("sources") or [])
             lines.append(f"- {item.get('item')}" + (f"（来源：{sources}）" if sources else ""))
     if event:
-        lines.append(f"当前事件的合规判断是「{event.get('compliance_status')}」；不能写成“违法/合法”的确定结论。")
+        lines.append(
+            f"当前事件的合规判断是「{event.get('compliance_status')}」，"
+            f"处置状态是「{event.get('disposition_status')}」；不能写成“违法/合法”的确定结论。"
+        )
         missing = event.get("missing") or []
         if missing:
             lines.append("还缺：" + "；".join(str(item) for item in missing[:6]) + "。")
@@ -464,6 +702,8 @@ def _evidence(message: str, case_id: str | None, event_id: str | None, trace: li
     if not case_id:
         cases = _call(trace, "list_cases", {"limit": 10}, user)
         items = (cases.get("data") or {}).get("items", []) if cases.get("ok") else []
+        if items and re.search(r"证据链|选一个案件|第一个案件|任选一个", message):
+            return _evidence(message, items[0].get("id"), event_id, trace, user)
         if items:
             lines = ["当前可见案件："]
             for case in items[:10]:
@@ -544,9 +784,10 @@ def _evidence(message: str, case_id: str | None, event_id: str | None, trace: li
 
 
 def _overview(message: str, case_id: str | None, event_id: str | None, trace: list[dict], user: dict) -> dict:
+    region = _region_hint(message)
     health = _call(trace, "get_platform_health", {}, user)
     overview = _call(trace, "get_yantai_overview", {}, user)
-    events = _call(trace, "list_yantai_events", {}, user)
+    events = _call(trace, "list_yantai_events", {"region": region}, user)
     lines = []
     if health.get("ok"):
         stats = health["data"].get("case_stats") or {}
@@ -571,13 +812,61 @@ def _overview(message: str, case_id: str | None, event_id: str | None, trace: li
     return _result(
         "\n".join(lines),
         citations=[_event_citation(e) for e in items[:3]],
-        uncertainty=["平台数据包含真实 Sentinel-2 与演示案件；规则评分未校准，法条为草稿。"],
+        uncertainty=["平台数据包含真实 Sentinel-2 与演示案件；规则证据分未校准，法条为草稿。"],
         actions=[
             _action("看烟台负样本", "ask", prompt="P07 有哪些线索？哪些是负样本？"),
             _action("看证据链", "ask", prompt="案件证据链完整吗？"),
         ],
         panel={"map": _map_panel(items), "events": items},
     )
+
+
+def _record_run(
+    message: str,
+    user: dict,
+    case_id: str | None,
+    event_id: str | None,
+    response: dict,
+    trace: list[dict],
+    elapsed_ms: int,
+) -> str | None:
+    """把一次 Agent 运行和逐次工具调用落库；失败不阻断回答。"""
+    status = "succeeded"
+    if response.get("answer", "").startswith("工作流执行失败"):
+        status = "failed"
+    elif any(not item.get("ok") for item in trace):
+        status = "partial"
+    run_id = warning_store.record_agent_run(
+        platform="platform-local-workflow",
+        status=status,
+        application_name="police-rs-agent",
+        application_version=os.getenv("POLICE_APP_VERSION", "dev"),
+        workflow_name="multi_agent_blackboard",
+        workflow_version="p1-v1",
+        model_name=(os.getenv("POLICE_AGENT_LLM_MODEL") or os.getenv("AGENT_LLM_MODEL") or "agent_llm")
+        if agent_llm.enabled()
+        else "rules",
+        session_id=response.get("session_id"),
+        event_id=event_id,
+        case_id=case_id,
+        input_summary=message,
+        output_summary=response.get("answer"),
+        elapsed_ms=elapsed_ms,
+    )
+    for index, item in enumerate(trace, start=1):
+        error = item.get("error") or {}
+        warning_store.record_agent_tool_call(
+            run_id,
+            index,
+            item.get("tool") or "unknown",
+            arguments=item.get("args"),
+            result_summary=item.get("summary"),
+            ok=bool(item.get("ok")),
+            error_code=error.get("code"),
+            elapsed_ms=item.get("elapsed_ms"),
+            role=item.get("role"),
+        )
+    return run_id
 
 
 def run_agent(
@@ -587,62 +876,14 @@ def run_agent(
     event_id: str | None = None,
     session_id: str | None = None,
 ) -> dict:
-    message = (message or "").strip()
-    if not message:
-        raise ValueError("消息不能为空")
-    case_id, event_id = _extract_ids(message, case_id, event_id)
-    intent = _classify(message, case_id, event_id)
-    trace: list[dict] = []
-    handlers = {
-        "discovery": _discovery,
-        "compliance": _compliance,
-        "dispatch": _dispatch,
-        "evidence": _evidence,
-        "overview": _overview,
-    }
-    try:
-        out = handlers[intent](message, case_id, event_id, trace, user)
-    except Exception as exc:  # noqa: BLE001 - 工作流异常要转成可读回答
-        out = _result(
-            f"工作流执行失败：{exc}。本次没有生成结论，请稍后重试。",
-            uncertainty=["内部错误；没有工具结果时不编造。"],
-        )
-    response = {
-        "session_id": session_id or uuid.uuid4().hex[:12],
-        "intent": intent,
-        "mode": "workflow",
-        "answer": out["answer"],
-        "citations": out.get("citations") or [],
-        "uncertainty": out.get("uncertainty") or [],
-        "suggested_actions": out.get("suggested_actions") or [],
-        "panel": out.get("panel") or {},
-        "tool_trace": trace,
-        "context": {"case_id": case_id, "event_id": event_id},
-        "as_of": _now(),
-        "disclaimer": DISCLAIMER,
-    }
-    if agent_llm.enabled():
-        refined = agent_llm.refine(message, response["answer"], [item.get("data") for item in trace])
-        if refined:
-            response["answer"] = refined
-            response["mode"] = "workflow+llm"
-        else:
-            response["uncertainty"].append("模型改写未启用或失败，已使用工作流回答。")
-    _audit({
-        "at": response["as_of"],
-        "session_id": response["session_id"],
-        "user": user.get("username"),
-        "role": user.get("role"),
-        "message": message[:500],
-        "intent": intent,
-        "mode": response["mode"],
-        "tools": [
-            {"tool": item.get("tool"), "ok": item.get("ok"), "elapsed_ms": item.get("elapsed_ms")}
-            for item in trace
-        ],
-        "answer_chars": len(response["answer"]),
-    })
-    return response
+    """兼容入口：实际编排在 app/agent_orchestrator.py（多 Agent 黑板 + 门控 + 自检）。"""
+    return agent_orchestrator.run(
+        message,
+        user,
+        case_id=case_id,
+        event_id=event_id,
+        session_id=session_id,
+    )
 
 
 def _audit(record: dict) -> None:
@@ -677,32 +918,48 @@ def tools(user: dict = Depends(agent_auth)):
 @router.get("/openapi.json")
 def openapi(request: Request):
     """给 AgentArts/OpenAPI 导入用的最小 schema；schema 本身不含数据，公开可读。"""
-    proto = request.headers.get("x-forwarded-proto", "http").split(",")[0].strip()
-    host = request.headers.get("host") or request.url.netloc
-    base = f"{proto}://{host}"
+    public = (os.getenv("POLICE_PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if public:
+        base = public
+    else:
+        proto = request.headers.get("x-forwarded-proto", request.url.scheme or "http").split(",")[0].strip()
+        host = request.headers.get("host") or request.url.netloc
+        base = f"{proto}://{host}"
     paths: dict[str, Any] = {}
     for name, spec in agent_tools.TOOL_SPECS.items():
-        schema = spec.get("inputSchema") or {"type": "object", "properties": {}}
+        schema = dict(spec.get("inputSchema") or {"type": "object", "properties": {}})
+        schema.setdefault("description", spec["description"])
         paths[f"/api/agent/tools/{name}"] = {
             "post": {
                 "operationId": name,
                 "summary": spec["description"][:80],
                 "description": spec["description"],
                 "requestBody": {
-                    "required": True,
+                    "required": bool(schema.get("required")),
                     "content": {"application/json": {"schema": schema}},
                 },
                 "responses": {
                     "200": {
                         "description": "工具结果",
-                        "content": {"application/json": {"schema": {"type": "object"}}},
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "description": "工具返回结果（含 ok/tool/data/error 字段）",
+                                }
+                            }
+                        },
                     }
                 },
             }
         }
     return {
         "openapi": "3.0.3",
-        "info": {"title": "警务遥感 Agent Tools", "version": "0.1.0"},
+        "info": {
+            "title": "警务遥感 Agent Tools",
+            "version": "0.1.0",
+            "description": "警务遥感只读分析、事件核查、法条草稿与取证工具集。",
+        },
         "servers": [{"url": base}],
         "paths": paths,
         "components": {"securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer"}}},

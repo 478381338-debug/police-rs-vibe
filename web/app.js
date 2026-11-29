@@ -25,6 +25,7 @@ const state = {
   tasks: [],
   catalog: null,
   selectedHazard: 'all',
+  dangerFilter: null,
   selectedHotspot: null,
   map: null,
   baseLayers: {},
@@ -54,7 +55,7 @@ const state = {
 
 const FACTOR_LABELS = {
   severity: '类别严重度', count: '异常数量', area: '累计面积', recurrence: '复发性',
-  terrain: '地形', access: '可达性', environment: '当前环境', confidence: '数据置信度',
+  terrain: '地形', access: '可达性', environment: '当前环境', confidence: '数据完备度',
 };
 const HAZARD_STATUS_LABELS = { validated: '已验证', screening: '扩展筛查', risk: '风险预警' };
 const TYPE_LABELS = {
@@ -219,7 +220,7 @@ async function ensureZqDetail() {
 
 async function loadAll() {
   const safe = (p, d) => p.catch(() => d);
-  const [cfg, summary, hotspots, incidents, grid, police, places, aoi, china, chinaOutline, scenes, weather, catalog, ndvi, samples, zqBoundary, zqRisk, zqPois, zqBuildings] = await Promise.all([
+  const [cfg, summary, hotspots, incidents, grid, police, places, aoi, china, chinaOutline, scenes, weather, catalog, ndvi, samples, dataStatus, zqBoundary, zqRisk, zqPois, zqBuildings] = await Promise.all([
     fetchJSON(`${API}/config`),
     safe(fetchJSON(`${API}/summary`), {}),
     safe(fetchJSON(`${API}/hotspots`), { type: 'FeatureCollection', features: [] }),
@@ -235,6 +236,7 @@ async function loadAll() {
     safe(fetchJSON(`${API}/catalog`), { hazards: [] }),
     safe(fetchJSON(`${API}/ndvi`), {}),
     safe(fetchJSON(`${API}/verification-samples`), { summary: {}, features: [] }),
+    safe(fetchJSON(`${API}/data-status`), {}),
     safe(fetchJSON('/data/zhangqiu/boundary.geojson'), { type: 'FeatureCollection', features: [] }),
     safe(fetchJSON('/data/zhangqiu/risk_grid.geojson'), { type: 'FeatureCollection', features: [] }),
     safe(fetchJSON('/data/zhangqiu/osm_pois.geojson'), { type: 'FeatureCollection', features: [] }),
@@ -257,9 +259,11 @@ async function loadAll() {
   state.catalog = catalog;
   state.ndvi = ndvi;
   state.samples = samples;
+  state.dataStatus = dataStatus;
   state.zq = { boundary: zqBoundary, riskGrid: zqRisk, pois: zqPois, roads: null, waterways: null, buildings: zqBuildings };
 
   renderHeader();
+  renderTodoQueue();
   renderKpis();
   renderHazardOptions();
   renderCatalog();
@@ -1131,7 +1135,7 @@ function buildNatural() {
     onEachFeature: (f, layer) => {
       const p = f.properties || {};
       const v = Number(p.current_danger ?? p.natural_risk ?? 0);
-      layer.bindPopup(`<div class="pop-title">当前危险指数 · ${esc(p.cell_id)}</div>
+      layer.bindPopup(`<div class="pop-title">综合筛查指数 · ${esc(p.cell_id)}</div>
         <div class="pop-row"><span>综合</span><b>${v.toFixed(1)} / 100</b></div>
         <div class="pop-row"><span>等级</span><b>${esc(p.current_danger_label || p.natural_label || '')}</b></div>
         <div class="pop-row"><span>主导</span><b>${esc(p.current_hazard_name || p.natural_hazard_name || '--')}</b></div>
@@ -1276,13 +1280,35 @@ function buildS2Layers() {
 function renderHeader() {
   const s = state.summary || {};
   const latest = s.mpc?.latest_s2 ? fmtDate(s.mpc.latest_s2, false) : '--';
-  const weatherAt = s.weather?.fetched_at ? fmtDate(s.weather.fetched_at) : '--';
   $('last-update').textContent = s.updated_at
-    ? `数据 ${relTime(s.updated_at)} · 影像 ${latest} · 气象 ${weatherAt}`
+    ? `数据更新 ${relTime(s.updated_at)} · 影像 ${latest}`
     : '等待数据';
+  renderDataStatus();
+}
+
+const DS_ORDER = ['service', 'imagery', 'weather', 'model'];
+const DS_NAMES = { service: '服务', imagery: '影像', weather: '气象', model: '模型' };
+
+function renderDataStatus() {
+  const ds = state.dataStatus || {};
+  const items = DS_ORDER.map((k) => ds[k]).filter(Boolean);
+  const worst = ['missing', 'stale', 'warn'].find((lv) => items.some((d) => d.status === lv)) || 'ok';
   const dot = $('status-dot');
-  dot.className = 'status-dot' + (s.updated_at ? '' : ' error');
-  $('data-status').textContent = s.updated_at ? '在线 · 可核查' : '等待数据';
+  if (dot) dot.className = `status-dot ${worst}`;
+  const el = $('data-status');
+  if (el) {
+    el.textContent = items.length
+      ? items.map((d) => d.label || '--').join(' · ')
+      : '数据状态不可用';
+  }
+  document.querySelectorAll('#data-status-grid .ds-item').forEach((row) => {
+    const key = row.dataset.key;
+    const d = ds[key] || { status: 'missing', detail: '未返回' };
+    const dotEl = row.querySelector('.ds-dot');
+    if (dotEl) dotEl.className = `ds-dot ${d.status || 'missing'}`;
+    const em = row.querySelector('em');
+    if (em) em.textContent = d.detail || d.label || '缺失';
+  });
 }
 
 function renderKpis() {
@@ -1297,7 +1323,7 @@ function renderKpis() {
   const chipRed = $('police-red'); if (chipRed) chipRed.textContent = red;
   const chipHotspots = $('police-hotspots'); if (chipHotspots) chipHotspots.textContent = hotspots;
 
-  // 当前危险指数独立于历史核查优先级：自然致灾因子 × 人口暴露。
+  // 综合筛查指数（含人口暴露）独立于历史核查优先级。
   const grid = state.riskGrid?.features || [];
   const currentVal = (f) => Number(f.properties?.current_danger ?? f.properties?.natural_risk);
   const vals = grid.map(currentVal).filter((v) => Number.isFinite(v));
@@ -1330,7 +1356,7 @@ function renderKpis() {
     const probText = probs.length ? ` · 集合 P(≥75) 最高 ${(Math.max(...probs) * 100).toFixed(0)}%` : '';
     const memberText = members.length ? ` · GFS ${Math.max(...members).toFixed(0)} 成员` : '';
     descEl.textContent = maxN == null
-      ? '暂无当前危险指数数据'
+      ? '暂无综合筛查指数数据'
       : `高风险 ${highN} 格 · 较高 ${elevatedN} 格 · 中等 ${mediumN} 格 · ${state.weather?.points?.length || 0} 个气象点 + DEM + 人口暴露${peakText}${p90Text}${probText}${memberText}`;
   }
 
@@ -1339,8 +1365,8 @@ function renderKpis() {
   const focusText = $('police-focus-text');
   if (top && focusText) {
     const nat = top.current_natural_risk == null
-      ? '当前危险指数待算'
-      : `当前危险指数 ${Number(top.current_natural_risk).toFixed(0)} · ${top.current_natural_label || ''}`;
+      ? '自然条件筛查指数待算'
+      : `自然条件筛查指数 ${Number(top.current_natural_risk).toFixed(0)} · ${top.current_natural_label || ''}`;
     focusText.textContent = `${top.name} · ${labelForLevel(top.danger_level)} ${top.priority_score ?? top.risk_score} 分 · ${nat}`;
   } else if (focusText) {
     focusText.textContent = '暂无核查点数据';
@@ -1462,10 +1488,13 @@ function renderHotspotList() {
   // 已验证类别或全部：高发点
   let feats = state.hotspots?.features || [];
   if (sel) feats = feats.filter((f) => f.properties.dominant_class === sel.name);
+  if (state.dangerFilter) feats = feats.filter((f) => f.properties.danger_level === state.dangerFilter);
   feats = [...feats].sort((a, b) => b.properties.risk_score - a.properties.risk_score).slice(0, 10);
-  title.textContent = sel ? `${sel.name} · 核查点 Top 10` : '核查点 Top 10';
+  title.textContent = sel
+    ? `${sel.name} · 核查点 Top 10`
+    : state.dangerFilter ? `${DANGER_LABELS[state.dangerFilter] || ''} · 核查点 Top 10` : '核查点 Top 10';
   countEl.textContent = `${feats.length} 处`;
-  if (!feats.length) { el.innerHTML = '<li class="empty">该类型暂无高发点</li>'; return; }
+  if (!feats.length) { el.innerHTML = '<li class="empty">该优先级暂无高发点</li>'; return; }
   el.innerHTML = feats.map((f, i) => {
     const p = f.properties;
     const lv = p.danger_level;
@@ -1473,7 +1502,7 @@ function renderHotspotList() {
       <div class="hs-rank">${String(i + 1).padStart(2, '0')}</div>
       <div class="hs-main">
         <div class="hs-name">${esc(p.name)} ${badge(lv)}</div>
-        <div class="hs-meta">${esc(p.dominant_class)} · ${p.incident_count} 图斑 · 坡度 ${p.slope_deg}° · 距警务点 ${p.dist_police_km}km<br>当前危险指数：${p.current_natural_risk == null ? '不适用' : Number(p.current_natural_risk).toFixed(0) + ' · ' + esc(p.current_natural_label || '')}</div>
+        <div class="hs-meta">${esc(p.dominant_class)} · ${p.incident_count} 图斑 · 坡度 ${p.slope_deg}° · 距警务点 ${p.dist_police_km}km<br>综合筛查指数：${p.current_natural_risk == null ? '不适用' : Number(p.current_natural_risk).toFixed(0) + ' · ' + esc(p.current_natural_label || '')}</div>
       </div>
       <div class="hs-score"><b style="color:${colorForLevel(lv)}">${Number(p.priority_score ?? p.risk_score).toFixed(0)}</b><span>${esc(p.danger_label || '')}</span></div>
     </li>`;
@@ -1535,7 +1564,7 @@ function showHotspotDetail(p) {
     <div class="detail-sub">历史核查优先级 · 排名 ${p.rank ?? '-'} · 主导类别 ${esc(p.dominant_class)} · ${p.incident_count} 个图斑 · 累计 ${Number(p.area_ha).toFixed(1)} ha</div>
     <div class="detail-grid">
       <div class="detail-cell"><span>核查优先级</span><b style="color:${color}">${esc(p.danger_label || labelForLevel(lv))}</b></div>
-      <div class="detail-cell"><span>当前危险指数</span><b style="color:${natColor}">${natText}${nat == null ? '' : ' / 100'}</b></div>
+      <div class="detail-cell"><span>综合筛查指数</span><b style="color:${natColor}">${natText}${nat == null ? '' : ' / 100'}</b></div>
       <div class="detail-cell"><span>复发性</span><b>${p.recurrence} 类/期</b></div>
       <div class="detail-cell"><span>坡度 / 高程</span><b>${p.slope_deg}° / ${Math.round(p.elev_m)} m</b></div>
       <div class="detail-cell"><span>距最近警务点</span><b>${p.dist_police_km} km</b></div>
@@ -1548,10 +1577,10 @@ function showHotspotDetail(p) {
     <div class="priority-callout">一级/二级/三级核查只表示历史异常线索的处置先后，不是灾害发生概率。</div>
     <div class="section-label">历史核查因子（不含当前天气）</div>
     ${factorRows}
-    <div class="section-label">当前危险指数（自然因子 × 暴露）</div>
+    <div class="section-label">综合筛查指数（自然因子 × 暴露）</div>
     <div class="natural-risk-box">
       <div class="nr-line"><span>${esc(p.current_natural_label || '当前自然风险')}</span><b style="color:${natColor}">${natText}</b></div>
-      <p>当前危险指数使用气象、GFS 集合、NDVI、地形与人口暴露；历史异常不参与该分数。</p>
+      <p>综合筛查指数使用气象、GFS 集合、NDVI、地形与人口暴露；历史异常不参与该分数。</p>
       <p>${Number(p.current_ensemble_n || 0)} 个 GFS 成员 · P(≥75) ${(Number(p.current_prob_high || 0) * 100).toFixed(0)}% · P(≥60) ${(Number(p.current_prob_elevated || 0) * 100).toFixed(0)}% · 非校准概率</p>
       <p>气象点：${weatherLine}</p>
     </div>
@@ -1565,6 +1594,13 @@ function showHotspotDetail(p) {
   `;
   $('btn-locate').onclick = () => state.map.flyTo([p.centroid[1], p.centroid[0]], 12, { duration: 0.7 });
   $('btn-task').onclick = () => createTask(p);
+}
+
+function rainWindowText(p) {
+  const days = Number(p.rain_window_days_available ?? 0);
+  const fmt = (v) => (v === null || v === undefined ? '不可用' : `${Number(v).toFixed(1)} mm`);
+  if (!days) return '无逐日降水数据';
+  return `${days} 天 · 3天 ${fmt(p.rain_3d)} · 7天 ${fmt(p.rain_7d)}`;
 }
 
 function showGridDetail(p) {
@@ -1591,6 +1627,7 @@ function showGridDetail(p) {
       const nm = hazardById(id)?.name || { fire_risk: '火灾风险', flood_risk: '洪涝风险', drought_risk: '干旱风险', geohazard_risk: '地质灾害', landslide: '滑坡', debris_flow: '泥石流' }[id] || id;
       return `<div class="factor-row"><span>${esc(nm)}</span><div class="bar"><i style="width:${Math.max(2, rowsObj[k])}%"></i></div><b>${rowsObj[k].toFixed(0)}</b></div>`;
     }).join('');
+  const gridContract = state.riskGrid?.data_contract || {};
   const peak = Number(p.forecast_peak ?? 0);
   const peakDay = p.forecast_peak_day ? fmtDate(p.forecast_peak_day, false) : '--';
   const weatherLine = `${esc(p.current_weather_point || p.weather_point || '--')} · ${esc(fmtDate(p.current_weather_time || p.weather_time))} · Open-Meteo`;
@@ -1600,26 +1637,27 @@ function showGridDetail(p) {
       <div><h3>格网 ${esc(p.cell_id)} · ${esc(hazardName)} ${badge(lv)}</h3></div>
       <div class="score" style="color:${color}">${selectedValue.toFixed(1)}</div>
     </div>
-    <div class="detail-sub">${naturalMode ? '当前危险指数 · 自然致灾因子 × 人口暴露' : '历史异常核查优先级'} · 历史密度 ${Number(p.hist || 0).toFixed(2)}</div>
+    <div class="detail-sub">${naturalMode ? '综合筛查指数 · 自然致灾因子 × 人口暴露' : '历史异常核查优先级'} · 历史密度 ${Number(p.hist || 0).toFixed(2)}</div>
     <div class="detail-grid">
-      <div class="detail-cell"><span>当前危险指数</span><b style="color:${currentColor}">${current.toFixed(1)} / 100</b></div>
+      <div class="detail-cell"><span>综合筛查指数</span><b style="color:${currentColor}">${current.toFixed(1)} / 100</b></div>
       <div class="detail-cell"><span>14 天预测峰值</span><b>${peak.toFixed(1)} · ${esc(peakDay)}</b></div>
       <div class="detail-cell"><span>峰值主导</span><b>${esc(p.forecast_peak_hazard_name || p.current_hazard_name || '--')}</b></div>
       <div class="detail-cell"><span>情景区间 P10–P90</span><b>${Number(p.current_p10 ?? 0).toFixed(1)}–${Number(p.current_p90 ?? 0).toFixed(1)}</b></div>
       <div class="detail-cell"><span>超阈值情景</span><b>P(≥75) ${(Number(p.current_prob_high || 0) * 100).toFixed(1)}% · P(≥60) ${(Number(p.current_prob_elevated || 0) * 100).toFixed(1)}%</b></div>
       <div class="detail-cell"><span>历史核查优先级</span><b>${Number(p.priority ?? p.risk ?? 0).toFixed(1)}</b></div>
-      <div class="detail-cell"><span>人口暴露</span><b>${Number(p.current_population || 0).toLocaleString()} 人 · ${esc(p.current_pop_label || '--')}</b></div>
+      <div class="detail-cell"><span>格网人口（WorldPop）</span><b>${Number(p.current_population || 0).toLocaleString()} 人 · ${esc(p.current_pop_label || '--')}</b></div>
       <div class="detail-cell"><span>暴露 / 高程</span><b>${Number(p.current_exposure || 0).toFixed(2)} / ${Math.round(p.elev_m)} m</b></div>
       <div class="detail-cell"><span>坡度</span><b>${p.slope_deg}°</b></div>
       <div class="detail-cell"><span>气象点 / 数据</span><b>${weatherLine}</b></div>
       <div class="detail-cell"><span>集合成员</span><b>${Number(p.current_ensemble_n || 0)} · ${esc(p.current_probability_type || '—')}</b></div>
+      <div class="detail-cell"><span>降雨窗口</span><b>${rainWindowText(p)}</b></div>
       <div class="detail-cell"><span>暴雨量级对照</span><b>${esc(p.current_rainstorm_label || '—')} / 预测 ${esc(p.forecast_rainstorm_label || '—')}</b></div>
-      <div class="detail-cell"><span>受影响人口（P90 情景）</span><b>${Number(p.current_affected_population || 0).toLocaleString()} 人</b></div>
     </div>
-    <div class="priority-callout">当前危险指数是自然致灾因子与人口暴露的情景估计；P10–P90 来自 GFS 集合成员，不是校准概率或确定性预报。暴雨等级仅作公开预警量级对照。</div>
+    <div class="priority-callout">综合筛查指数是自然致灾因子与人口暴露的情景估计；P10–P90 来自 GFS 集合成员，不是校准概率或确定性预报。受影响人数需要脆弱性曲线与灾损验证，本站不输出。暴雨等级仅作公开预警量级对照。</div>
     <div class="section-label">当前危险构成（0-100）</div>
     ${riskRows || '<div class="empty">暂无细分危险数据</div>'}
     <div class="action-box"><b>说明：</b>当前 + 14 天预报；集合频率是情景分布，暴雨等级不是官方预警；需结合现场核查。</div>
+    <div class="detail-source">数据契约：${esc(gridContract.source || 'Open-Meteo')} · 截至 ${esc(fmtDate(gridContract.as_of))} · ${esc(gridContract.model_version || '--')} · 运行 ${esc(gridContract.run_id || '--')} · 质量 ${esc((gridContract.quality || {}).status || '--')}</div>
     <div class="detail-actions">
       <button class="mini-btn" id="btn-locate-cell">地图定位</button>
       <button class="mini-btn primary" id="btn-task-cell">生成核查任务</button>
@@ -1647,6 +1685,38 @@ function createTask(h) {
   const url = `/workspace?source_type=${encodeURIComponent(sourceType)}&source_id=${encodeURIComponent(sourceId)}`;
   toast('已打开案件工作台：登录后核对线索并建案，不在此处直接生成任务。');
   window.open(url, '_blank', 'noopener');
+}
+
+const DANGER_LABELS = { red: '一级核查', orange: '二级核查', yellow: '三级核查', blue: '常态关注' };
+
+function renderTodoQueue() {
+  const counts = state.summary?.danger_counts || {};
+  const chips = document.querySelectorAll('#todo-queue .todo-chip');
+  if (!chips.length) return;
+  chips.forEach((btn) => {
+    const lv = btn.dataset.level;
+    btn.querySelector('b').textContent = counts[lv] == null ? '--' : counts[lv];
+    btn.classList.toggle('active', state.dangerFilter === lv);
+    btn.title = state.dangerFilter === lv ? '再次点击取消筛选' : `只显示${DANGER_LABELS[lv]}候选`;
+    btn.onclick = () => {
+      state.dangerFilter = state.dangerFilter === lv ? null : lv;
+      renderTodoQueue();
+      renderHotspotList();
+      $('list-title')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+  });
+
+  const ds = state.dataStatus || {};
+  const keys = ['weather', 'imagery', 'model'];
+  const labels = { weather: '气象', imagery: '影像', model: '模型' };
+  const stale = keys.filter((k) => ds[k]?.status === 'stale');
+  const warn = keys.filter((k) => ds[k]?.status === 'warn');
+  let next;
+  if (stale.length) next = `下一步：先更新${stale.map((k) => labels[k]).join('、')}，再解释排序与派单。`;
+  else if (warn.length) next = `下一步：${warn.map((k) => labels[k]).join('、')}需关注，确认后按排序核查。`;
+  else if ((counts.red || 0) > 0) next = `下一步：核查 ${counts.red} 处一级线索；其余按核查排序分处理。`;
+  else next = '下一步：暂无一级线索，保持日常巡查。';
+  $('todo-next').textContent = next;
 }
 
 function renderTasks() {
@@ -1771,7 +1841,16 @@ function renderWeather() {
   const el = $('weather-panel');
   const w = state.weather || {};
   const pts = w.points || [];
-  $('weather-time').textContent = w.fetched_at ? relTime(w.fetched_at) : '--';
+  const ds = state.dataStatus?.weather || {};
+  const validAt = ds.as_of || pts.map((p) => p.current?.time).filter(Boolean).sort().pop();
+  const age = ds.age_hours;
+  const timeEl = $('weather-time');
+  if (timeEl) {
+    timeEl.textContent = validAt
+      ? `${fmtDate(validAt)}${age != null ? ` · ${age <= 48 ? `${age.toFixed(0)} 小时前` : `${(age / 24).toFixed(1)} 天前`}` : ''}`
+      : '--';
+    timeEl.className = `panel-tag ${ds.status || ''}`.trim();
+  }
   if (!pts.length) { el.innerHTML = '<div class="empty">暂无气象数据，点击刷新</div>'; return; }
   const rows = pts.map((p) => {
     const c = p.current || {};
@@ -1786,9 +1865,16 @@ function renderWeather() {
     </div>`;
   }).join('');
   const first = pts[0]?.current || {};
+  const dailyDays = Math.max(...pts.map((p) => (p.daily?.time || []).length), 0);
   const foot = `降水 ${first.precipitation != null ? Number(first.precipitation).toFixed(1) : '--'} mm · 土壤湿度 ${first.soil_moisture_0_to_10cm != null ? Number(first.soil_moisture_0_to_10cm).toFixed(2) : '--'} m³/m³（${esc(pts[0].name)}）`;
+  const staleNote = age != null && age > 24
+    ? `<br><b class="warn-text">有效时间已超过 24 小时，不能称为实时气象。</b>`
+    : '';
   el.innerHTML = `<div class="weather-row head"><span>点位</span><span>温度</span><span>湿度</span><span>风速</span></div>${rows}
-    <p class="hint" style="margin-top:4px">${foot}<br>来源：Open-Meteo · ${esc(w.fetched_at ? fmtDate(w.fetched_at) : '--')}</p>`;
+    <p class="hint" style="margin-top:4px">${foot}
+    <br>有效时间：${esc(validAt ? fmtDate(validAt) : '--')} · 抓取时间：${esc(w.fetched_at ? fmtDate(w.fetched_at) : '--')}
+    <br>起报时间：Open-Meteo 未提供，以抓取时间替代 · 逐日预报 ${dailyDays} 天${dailyDays < 7 ? '（7 天雨量窗口不可用，不做填补）' : ''}${staleNote}
+    <br>来源：Open-Meteo</p>`;
 }
 
 function renderQuality() {
@@ -1804,7 +1890,10 @@ function renderQuality() {
   if (el) {
     const c = sm.counts || {};
     const hs = sm.historical_screening || {};
-    el.innerHTML = `<span>核查样本</span><b>历史 ${c.incidents ?? '--'} + 背景 ${c.background_controls ?? '--'} · 已核实 ${sm.verified_count ?? 0} · Top4 回溯覆盖 ${hs.recall_at_top4 != null ? (hs.recall_at_top4 * 100).toFixed(1) + '%' : '--'}</b>`;
+    const gen = sm.generalization || {};
+    const ratio = hs.top4_coverage_ratio;
+    el.innerHTML = `<span>核查样本</span><b>历史 ${c.incidents ?? '--'} + 背景 ${c.background_controls ?? '--'} · 已核实 ${sm.verified_count ?? 0} · 历史样本 Top4 回溯覆盖 ${ratio != null ? (ratio * 100).toFixed(1) + '%' : '--'}</b>
+      <span>泛化评估</span><b class="${gen.can_evaluate ? '' : 'warn-text'}">${esc(gen.note || '0 个现场核查样本，不能评估泛化性能')}</b>`;
   }
 }
 
@@ -1814,7 +1903,7 @@ function renderModel() {
   const weights = m.priority_weights || m.weights || {};
   const names = {
     severity: '类别严重度', count: '异常数量', area: '累计面积', recurrence: '复发性',
-    terrain: '地形', access: '可达性', environment: '当前环境', confidence: '数据置信度',
+    terrain: '地形', access: '可达性', environment: '当前环境', confidence: '数据完备度',
   };
   const rows = Object.entries(weights).map(([k, v]) => `
     <div class="mw-row"><span>${names[k] || k}</span><div class="bar"><i style="width:${Math.max(2, Number(v) * 100)}%"></i></div><b>${(Number(v) * 100).toFixed(1)}%</b></div>
@@ -1823,7 +1912,7 @@ function renderModel() {
   const cr = meta.consistency_ratio != null ? `一致性比例 CR=${Number(meta.consistency_ratio).toFixed(4)}` : '';
   el.innerHTML = `
     <div class="model-method">${esc(m.method || '加权模型')} ${cr ? '· ' + cr : ''} · 引擎 ${esc(meta.engine || 'Python 兜底')}</div>
-    <div class="model-note">AHP 权重用于历史异常核查排序；“当前环境”另行计算当前危险指数，不参与这里的核查优先级。</div>
+    <div class="model-note">AHP 权重用于历史异常核查排序；“当前环境”另行计算综合筛查指数，不参与这里的核查优先级。一致性比例只反映判断矩阵内部一致，不代表排序有效或预测准确。</div>
     <div class="model-weights">${rows || '<div class="empty">暂无权重</div>'}</div>
     <img class="model-chart" src="/assets/matlab_weights.png?t=${Date.now()}" alt="MATLAB AHP 权重图（原始图含环境权重）" onerror="this.style.display='none'">
   `;
@@ -1983,13 +2072,47 @@ async function exportArcgis() {
 function updateLegendNote() {
   const sel = selectedHazardObj();
   let note = '核查优先级 · 历史线索排序，不是灾害预报';
-  if (sel?.status === 'risk') note = `${sel.name} · 当前危险指数（自然因子 × 暴露）`;
+  if (sel?.status === 'risk') note = `${sel.name} · 综合筛查指数（自然因子 × 暴露）`;
   else if (sel) note = `${sel.name} · ${HAZARD_STATUS_LABELS[sel.status]} · 核查优先级`;
   $('legend-note').textContent = note;
 }
 
+function bindMobileMore() {
+  const btn = $('mobile-more-btn');
+  const menu = $('mobile-more-menu');
+  if (!btn || !menu) return;
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    const open = menu.hidden;
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+  };
+  document.addEventListener('click', (e) => {
+    if (!menu.hidden && !menu.contains(e.target) && e.target !== btn) {
+      menu.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  const scenario = $('mobile-scenario-btn');
+  if (scenario) scenario.onclick = () => {
+    menu.hidden = true;
+    const desktop = $('scenario-btn');
+    if (desktop) desktop.click();
+  };
+}
+
+function bindMobileNav() {
+  const nav = $('mobile-nav');
+  if (!nav) return;
+  nav.querySelectorAll('button').forEach((btn) => {
+    btn.onclick = () => $(btn.dataset.target)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+}
+
 function bindUI() {
   $('refresh-btn').onclick = doRefresh;
+  bindMobileMore();
+  bindMobileNav();
   $('hazard-filter').onchange = onHazardChange;
   $('natural-select').onchange = (e) => showNaturalOverlay(e.target.value);
   $('btn-model').onclick = recomputeModel;

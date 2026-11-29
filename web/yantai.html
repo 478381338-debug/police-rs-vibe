@@ -6,7 +6,7 @@
 <title>烟台预警 · 遥感研判工作区</title>
 <link rel="icon" type="image/png" href="/assets/police-badge-160.png">
 <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="/static/yantai-workspace.css?v=20261116Z3">
+<link rel="stylesheet" href="/static/yantai-workspace.css?v=20261119r2">
 <link rel="stylesheet" href="/static/yantai-assessment.css?v=20261115f">
 <link rel="stylesheet" href="/static/yantai-climate.css?v=20261116c1">
 <link rel="stylesheet" href="/static/boot.css?v=20261116boot1">
@@ -37,6 +37,8 @@
     <a href="/">遥感地图</a>
     <a href="/workspace">案件工作台</a>
     <button type="button" id="yw-plan-open" class="yw-btn small">建设方案</button>
+    <a href="/yantai/p07" class="yw-btn small">P07 动态沙盘</a>
+    <a href="/yantai/p07/real" class="yw-btn small">P07 实景沙盘</a>
     <button type="button" id="yw-2025-open" class="yw-btn small">2025 全年分析</button>
     <button type="button" id="yw-climate-open" class="yw-btn small">气候增强</button>
     <button type="button" id="yw-assessment-open" class="yw-btn small">2025 修订评估</button>
@@ -343,7 +345,7 @@
           <li><b>6 时空许可核验</b>：矿权、河道管理范围、禁采期；没有图层就写“待核”。</li>
           <li><b>7 人工与现场闭环</b>：核查队列、现场反馈、漏报抽查。</li>
         </ul>
-        <p class="ywp-note">每层分别记录“保留 / 分流 / 排除 / 未知”及原因码。若每层各保留 95% 真目标，连续 5 层只剩约 77.4%——必须直接评价完整链条的召回率，不能假设层间独立。</p>
+        <p class="ywp-note">每层分别记录“保留 / 分流 / 排除 / 未知”及原因码。若每层各保留 95% 真目标，连续 5 层只剩约 77.4%——必须直接评价完整链条的覆盖比例，不能假设层间独立。</p>
         <div class="ywp-formula"><code>x(t)=a+b·t+Σ[c_k·sin(2πkt)+d_k·cos(2πkt)]+ε(t)</code><code>z(t)=[x(t)−x̂(t)−median(ε_base)] / max(1.4826·MAD(ε_base), s_min)</code><code>G(t)=max(0, G(t−1)+z_direction(t)−k)</code></div>
         <p class="ywp-note">四类异常必须分开：观测伪异常、真实但非目标变化、真实目标异常、未知与缺测。不建议用统一三倍标准差、箱线图或 Isolation Forest 硬删离群。</p>
       </section>
@@ -404,7 +406,7 @@
     <header class="ywa25-head">
       <div class="ywa25-head-text">
         <h2 id="ywa25-title">2025 全年采矿活动遥感分析 · v2.1（现行方法）</h2>
-        <p id="ywa25-sub">两个 20 m 样区 · 45 景目标 · 2025-01-01 至 2025-12-31 · 按地类分层与证据分级 · 候选不是非法认定</p>
+        <p id="ywa25-sub">两个样区：68 个变化候选，其中 11 个矿区候选；0 个达到派单门槛 · 2025-01-01 至 2025-12-31 · 候选不是非法认定</p>
       </div>
       <button type="button" id="ywa25-close" class="yw-btn small">关闭</button>
     </header>
@@ -449,8 +451,8 @@
 <script src="/vendor/leaflet/leaflet.js"></script>
 <script src="/vendor/three.min.js?v=20261116H"></script>
 <script src="/vendor/OrbitControls.js?v=20261116Z"></script>
-<script src="/static/yantai-geo3d.js?v=20261116Z5"></script>
-<script src="/static/yantai-workspace.js?v=20261116tile3"></script>
+<script src="/static/yantai-geo3d.js?v=20261122p07"></script>
+<script src="/static/yantai-workspace.js?v=20261122p07b"></script>
 <script src="/static/yantai-assessment.js?v=20261116tile3"></script>
 <script src="/static/yantai-2025.js?v=20261116tile3"></script>
 <script src="/static/yantai-climate.js?v=20261116tile3"></script>

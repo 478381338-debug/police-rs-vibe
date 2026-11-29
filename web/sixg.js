@@ -527,7 +527,7 @@
     if (box) {
       box.innerHTML = [
         { label: "AI 图斑", value: metrics.ai_patches, unit: "个", tone: "cyan" },
-        { label: "高置信", value: metrics.high_confidence, unit: "个", tone: "green" },
+        { label: "高规则一致", value: metrics.high_rule_consistency, unit: "个", tone: "green" },
         { label: "ROI 复核", value: metrics.roi_verified == null ? "--" : metrics.roi_verified, unit: "个", tone: "amber" },
         { label: "推理耗时", value: metrics.inference_ms, unit: "ms", tone: "cyan" },
       ].map(function (item) {
@@ -593,7 +593,7 @@
         '" data-patch="' + esc(row.id) + '">' +
         '<span class="patch-id">' + esc(row.id) + "</span>" +
         '<span class="patch-class ' + patchTone(row.class) + '"><i></i><span>' + esc(row.class) + "</span></span>" +
-        '<span class="patch-conf">' + fmt(row.confidence, 2) + "</span>" +
+        '<span class="patch-conf">' + fmt(row.rule_consistency, 2) + "</span>" +
         '<span class="patch-area">' + fmt(row.area_ha, 1) + " ha</span></div>";
     }).join("");
   }
@@ -614,7 +614,7 @@
     var note = $("vision-note");
     if (note) {
       note.textContent = target.id + " · " + target.class + " · 约 " + fmt(target.area_ha, 1) +
-        " 公顷 · 置信度 " + fmt(target.confidence, 2) + " · " + (target.change || "") +
+        " 公顷 · 规则一致性分 " + fmt(target.rule_consistency, 2) + " · " + (target.change || "") +
         " · 中心 " + fmt(target.center_lonlat && target.center_lonlat[0], 5) + ", " +
         fmt(target.center_lonlat && target.center_lonlat[1], 5) + "。";
     }
@@ -657,7 +657,7 @@
       '<div class="case-meta">' +
         '<span>线索类型<br><b>' + esc(item.hazard || "--") + "</b></span>" +
         '<span>估算面积<br><b>' + fmt(item.area_ha, 1) + " 公顷</b></span>" +
-        '<span>置信度<br><b>' + fmt(item.confidence, 2) + "</b></span>" +
+        '<span>规则一致性分<br><b>' + fmt(item.rule_consistency, 2) + "</b></span>" +
         '<span>中心坐标<br><b>' + fmt(item.center_lonlat && item.center_lonlat[0], 4) + ", " + fmt(item.center_lonlat && item.center_lonlat[1], 4) + "</b></span>" +
       "</div>" +
       (legalHtml ? '<ul class="case-legal">' + legalHtml + "</ul>" : "") +

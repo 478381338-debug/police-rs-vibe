@@ -45,6 +45,12 @@
 
   function stats() {
     const d = data;
+    const sub = $("ywa25-sub");
+    if (sub) {
+      sub.textContent = "两个样区：" + d.candidate_count + " 个变化候选，其中 " +
+        (d.mine_candidate_count == null ? "—" : d.mine_candidate_count) + " 个矿区候选；" +
+        (d.dispatchable_count == null ? "—" : d.dispatchable_count) + " 个达到派单门槛 · 2025-01-01 至 2025-12-31 · 候选不是非法认定";
+    }
     $("ywa25-stats").innerHTML = `
       <div class="ywa25-stat"><b>${d.candidate_count}</b><span>候选图斑</span></div>
       <div class="ywa25-stat"><b>${d.mine_candidate_count == null ? "—" : d.mine_candidate_count}</b><span>矿区候选 · ${n(d.mine_candidate_area_ha)} ha</span></div>

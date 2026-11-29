@@ -251,6 +251,56 @@ def _similarity(left: str, right: str) -> float:
     return 2 * len(a & b) / (len(a) + len(b))
 
 
+# 中文数字条款 ↔ 阿拉伯数字条号归一化。解决“342 / 第三百四十二条”
+# 搜不到 criminal-law-342 的召回缺口。
+_CN_DIGITS = {
+    "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_CN_UNITS = {"十": 10, "百": 100, "千": 1000}
+_CN_NUM_RUN = re.compile(r"(?:第\s*([零〇一二两三四五六七八九十百千]{1,8})\s*条|([零〇一二两三四五六七八九十百千]{2,8})\s*条)")
+_ARABIC_NUM = re.compile(r"\d{1,4}")
+
+
+def cn_to_int(text: str) -> int | None:
+    """把“三百四十二”“二十七”“五十”转成 int；非纯数字串返回 None。"""
+    if not text:
+        return None
+    if any(ch not in _CN_DIGITS and ch not in _CN_UNITS for ch in text):
+        return None
+    total = 0
+    number = 0
+    for ch in text:
+        if ch in _CN_DIGITS:
+            number = _CN_DIGITS[ch]
+        else:
+            unit = _CN_UNITS[ch]
+            if number == 0:
+                number = 1
+            total += number * unit
+            number = 0
+    return total + number or None
+
+
+def _numbers(text: str) -> set[int]:
+    """提取文本中的阿拉伯/中文条号（如 342、第三百四十二条 → {342}）。"""
+    raw = str(text or "")
+    values = {int(item) for item in _ARABIC_NUM.findall(raw)}
+    for m in _CN_NUM_RUN.finditer(raw):
+        run = m.group(1) or m.group(2)
+        value = cn_to_int(run)
+        if value:
+            values.add(value)
+    return values
+
+
+def _entry_numbers(entry: dict) -> set[int]:
+    values: set[int] = set()
+    for field in ("id", "article", "law"):
+        values |= _numbers(entry.get(field))
+    return values
+
+
 def _rule_matches(entry_id: str, query: str) -> tuple[int, list[str], str, str | None]:
     q = _norm(query)
     for patterns, rule_id, label, hazard in PRIMARY_RULES:
@@ -324,6 +374,16 @@ def _score(entry: dict, query: str) -> tuple[int, list[str], str, str | None]:
         score += rule_score
         matched = list(dict.fromkeys(rule_hits + matched))
 
+    # 条号精确命中（342 / 刑法342 / 第342条 / 第三百四十二条）直接给强加分，
+    # 保证 Top-1 不被泛化关键词抢走。
+    article_hits: list[int] = []
+    query_numbers = _numbers(query)
+    if query_numbers:
+        article_hits = sorted(query_numbers & _entry_numbers(entry))
+        if article_hits:
+            score += 25
+            matched = list(dict.fromkeys([f"条号{article_hits[0]}"] + matched))
+
     best_similarity = max(
         [_similarity(q, heading), *(_similarity(q, keyword) for keyword in keywords)],
         default=0.0,
@@ -331,7 +391,9 @@ def _score(entry: dict, query: str) -> tuple[int, list[str], str, str | None]:
     if best_similarity >= _FUZZY_MIN:
         score += int(best_similarity * 24)
 
-    if rule_hits:
+    if article_hits:
+        reason = f"条号精确命中 {article_hits[0]}"
+    elif rule_hits:
         reason = f"按“{rule_label}”规则命中：{'、'.join(rule_hits[:4])}"
     elif matched:
         reason = "命中：" + "、".join(matched[:5])

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>封面动态背景 · 五方案选型</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="cover-3d-lab.css">
+</head>
+<body>
+  <canvas id="scene" aria-hidden="true"></canvas>
+
+  <div class="cover-stage" aria-hidden="true">
+    <span class="cover-halo"></span>
+    <span class="cover-orbit"></span>
+    <img class="cover-badge" src="assets/police-badge-learning.png" alt="中国人民警察警徽">
+  </div>
+
+  <header class="lab-head">
+    <span class="lab-kicker">警务遥感 · 封面动态背景</span>
+    <h1><span id="opt-index">01</span><i>·</i><span id="opt-name">星门跃迁</span></h1>
+    <p id="opt-desc">镜头持续穿过星环与光尘隧道，速度感最强，像一次空天跃迁。</p>
+  </header>
+
+  <nav class="lab-nav" id="lab-nav" aria-label="方案切换"></nav>
+  <p class="lab-hint" id="lab-hint">按 1–4 切换 · 点击下方方案</p>
+
+  <div id="gl-error" hidden></div>
+
+  <script src="vendor/three.min.js"></script>
+  <script src="vendor/GLTFLoader.js"></script>
+  <script src="vendor/DRACOLoader.js"></script>
+  <script src="cover-3d-lab.js"></script>
+</body>
+</html>

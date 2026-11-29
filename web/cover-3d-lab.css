@@ -1,0 +1,233 @@
+/* 封面动态背景选型页：沿用开机页的黑底 + 居中警徽 + 细线进度环 */
+:root{
+  --accent:#7fb6e8;
+  --ink:rgba(255,255,255,.94);
+  --muted:rgba(214,232,238,.55);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;
+  background:#000;
+  color:var(--ink);
+  font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+  overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+#scene{
+  position:fixed;
+  inset:0;
+  width:100%;
+  height:100%;
+  display:block;
+  background:#000;
+}
+
+/* 警徽与进度环：尺寸与 web/boot.css 保持一致 */
+.cover-stage{
+  position:fixed;
+  left:50%;
+  top:50%;
+  width:200px;
+  height:200px;
+  transform:translate(-50%,-50%);
+  display:grid;
+  place-items:center;
+  z-index:2;
+  pointer-events:none;
+}
+.cover-halo{
+  position:absolute;
+  width:480px;
+  height:480px;
+  border-radius:50%;
+  background:radial-gradient(circle,
+    rgba(0,0,0,.50) 0%,
+    rgba(0,0,0,.38) 26%,
+    rgba(0,0,0,.12) 56%,
+    transparent 76%);
+  filter:blur(10px);
+  pointer-events:none;
+}
+.cover-badge{
+  position:relative;
+  z-index:2;
+  width:124px;
+  height:auto;
+  object-fit:contain;
+  user-select:none;
+  -webkit-user-drag:none;
+  filter:drop-shadow(0 18px 40px rgba(0,0,0,.82)) drop-shadow(0 0 22px rgba(212,175,55,.24));
+  animation:badgeIn 1.15s cubic-bezier(.2,.8,.2,1) both;
+}
+.cover-orbit{
+  position:absolute;
+  inset:5px;
+  border-radius:50%;
+  border:1px solid rgba(255,255,255,.13);
+  background:conic-gradient(
+    from 0deg,
+    transparent 0 72%,
+    rgba(255,255,255,.04) 72.5%,
+    rgba(255,255,255,.24) 84%,
+    #fff 97%,
+    transparent 100%
+  );
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 1.6px),#000 calc(100% - 1px));
+  mask:radial-gradient(farthest-side,transparent calc(100% - 1.6px),#000 calc(100% - 1px));
+  animation:orbitSpin 1.6s linear infinite;
+}
+.cover-orbit::after{
+  content:"";
+  position:absolute;
+  inset:0;
+  border-radius:50%;
+  border:1px solid rgba(255,255,255,.07);
+}
+@keyframes orbitSpin{to{transform:rotate(360deg)}}
+@keyframes badgeIn{
+  from{opacity:0;transform:scale(.86) translateY(6px)}
+  to{opacity:1;transform:scale(1) translateY(0)}
+}
+
+/* 左上角方案说明 */
+.lab-head{
+  position:fixed;
+  left:clamp(22px,4vw,54px);
+  top:clamp(22px,5vh,54px);
+  z-index:3;
+  max-width:min(460px,52vw);
+  pointer-events:none;
+}
+.lab-kicker{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  font-size:12px;
+  letter-spacing:.22em;
+  color:var(--muted);
+}
+.lab-kicker::before{
+  content:"";
+  width:18px;
+  height:1px;
+  background:var(--accent);
+  box-shadow:0 0 10px var(--accent);
+}
+.lab-head h1{
+  margin:12px 0 8px;
+  font-size:clamp(22px,2.5vw,32px);
+  font-weight:700;
+  letter-spacing:.12em;
+  line-height:1.15;
+  text-shadow:0 2px 20px rgba(0,0,0,.85);
+  transition:color .35s ease;
+}
+.lab-head h1 i{
+  font-style:normal;
+  margin:0 .4em;
+  color:var(--accent);
+  opacity:.7;
+}
+.lab-head h1 #opt-index{color:var(--accent)}
+.lab-head p{
+  margin:0;
+  font-size:clamp(12px,1.1vw,14px);
+  line-height:1.8;
+  letter-spacing:.04em;
+  color:rgba(226,240,244,.62);
+  text-shadow:0 1px 12px rgba(0,0,0,.9);
+}
+
+/* 底部方案切换 */
+.lab-nav{
+  position:fixed;
+  left:50%;
+  bottom:clamp(18px,4vh,38px);
+  transform:translateX(-50%);
+  z-index:3;
+  display:flex;
+  gap:8px;
+  padding:7px;
+  border-radius:999px;
+  border:1px solid rgba(255,255,255,.10);
+  background:rgba(4,10,16,.52);
+  backdrop-filter:blur(14px) saturate(1.1);
+  -webkit-backdrop-filter:blur(14px) saturate(1.1);
+  box-shadow:0 14px 40px rgba(0,0,0,.55);
+}
+.lab-nav button{
+  appearance:none;
+  border:0;
+  cursor:pointer;
+  padding:9px 15px;
+  border-radius:999px;
+  background:transparent;
+  color:rgba(255,255,255,.5);
+  font-family:inherit;
+  font-size:12.5px;
+  letter-spacing:.06em;
+  white-space:nowrap;
+  transition:color .25s ease,background .25s ease,box-shadow .25s ease;
+}
+.lab-nav button b{
+  display:inline-block;
+  margin-right:6px;
+  font-size:11px;
+  opacity:.7;
+}
+.lab-nav button:hover{color:rgba(255,255,255,.85)}
+.lab-nav button.is-active{
+  color:#fff;
+  background:color-mix(in srgb,var(--accent) 20%,rgba(255,255,255,.05));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent),0 0 18px color-mix(in srgb,var(--accent) 22%,transparent);
+}
+.lab-nav button.is-active b{opacity:1;color:var(--accent)}
+
+.lab-hint{
+  position:fixed;
+  right:clamp(18px,3vw,34px);
+  bottom:clamp(20px,4vh,40px);
+  z-index:3;
+  margin:0;
+  font-size:11px;
+  letter-spacing:.12em;
+  color:rgba(255,255,255,.3);
+  pointer-events:none;
+}
+
+#gl-error{
+  position:fixed;
+  inset:auto 20px 20px 20px;
+  z-index:9;
+  max-height:46vh;
+  overflow:auto;
+  padding:14px 16px;
+  border-radius:10px;
+  background:rgba(40,4,8,.92);
+  border:1px solid rgba(255,90,90,.4);
+  color:#ffb4b4;
+  font:12px/1.6 ui-monospace,Consolas,monospace;
+  white-space:pre-wrap;
+}
+
+body.ui-hidden .lab-head,
+body.ui-hidden .lab-nav,
+body.ui-hidden .lab-hint{display:none}
+
+@media (max-width:720px){
+  .lab-head{max-width:70vw}
+  .lab-head p{display:none}
+  .lab-hint{display:none}
+  .lab-nav{gap:4px;padding:5px}
+  .lab-nav button{padding:8px 10px;font-size:11.5px}
+  .lab-nav button b{margin-right:4px}
+  .cover-stage{width:164px;height:164px}
+  .cover-badge{width:102px}
+  .cover-orbit{inset:4px}
+  .cover-halo{width:360px;height:360px}
+}
+@media (prefers-reduced-motion:reduce){
+  .cover-orbit{animation-duration:2.6s}
+  .cover-badge{animation:none}
+}

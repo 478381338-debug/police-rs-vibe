@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P07 采石群 · 动态三维沙盘</title>
+<link rel="stylesheet" href="/static/yantai-workspace.css">
+<link rel="stylesheet" href="/static/p07-sandbox.css?v=20261122p07b">
+</head>
+<body class="p07-body">
+<header class="p07-top">
+  <div class="p07-brand">
+    <a class="p07-back" href="/yantai">← 烟台预警</a>
+    <div class="p07-title">
+      <h1>P07 采石群 · 动态三维沙盘</h1>
+      <p id="p07-sub">正在读取识别结果…</p>
+    </div>
+  </div>
+  <div class="p07-actions">
+    <span class="p07-pill" id="p07-run-pill">基线</span>
+    <a class="p07-btn" href="/yantai/p07/real">实景沙盘</a>
+    <button type="button" class="p07-btn" id="p07-refresh">刷新图层</button>
+    <button type="button" class="p07-btn is-primary" id="p07-detect">用最新影像重新识别</button>
+  </div>
+</header>
+
+<main class="p07-main">
+  <aside class="p07-side p07-left">
+    <section class="p07-panel">
+      <h2>识别概况</h2>
+      <div class="p07-stats" id="p07-stats"></div>
+      <p class="p07-note">两套结果分层显示，面积不能相加，也不等于违法认定面积。</p>
+    </section>
+
+    <section class="p07-panel p07-grow">
+      <div class="p07-panel-h">
+        <h2>采动候选 <em id="p07-mining-count">—</em></h2>
+        <span class="p07-panel-tip">2025 全年 CUSUM</span>
+      </div>
+      <div class="p07-list" id="p07-mining-list"></div>
+    </section>
+
+    <section class="p07-panel p07-grow">
+      <div class="p07-panel-h">
+        <h2>变化图斑 <em id="p07-change-count">—</em></h2>
+        <label class="p07-toggle"><input type="checkbox" id="p07-show-changes" checked> 全部显示</label>
+      </div>
+      <div class="p07-list is-scroll" id="p07-change-list"></div>
+    </section>
+  </aside>
+
+  <section class="p07-center">
+    <div class="p07-stage-wrap">
+      <div id="p07-stage" class="yw-geo-stage p07-stage"></div>
+    </div>
+    <div class="p07-stage-foot">
+      <div id="p07-legend" class="p07-legend"></div>
+      <div class="p07-hint">左侧点选候选或图斑聚焦 · 拖拽旋转 · 滚轮缩放</div>
+    </div>
+  </section>
+
+  <aside class="p07-side p07-right">
+    <section class="p07-panel">
+      <div class="p07-panel-h">
+        <h2>当前对象</h2>
+        <button type="button" class="p07-link" id="p07-clear">查看全景</button>
+      </div>
+      <div id="p07-detail" class="p07-detail"></div>
+    </section>
+
+    <section class="p07-panel">
+      <h2>识别参数</h2>
+      <dl id="p07-params" class="p07-params"></dl>
+      <p class="p07-note" id="p07-algorithm"></p>
+    </section>
+
+    <section class="p07-panel">
+      <h2>更新记录</h2>
+      <div id="p07-runs" class="p07-runs"></div>
+    </section>
+
+    <section class="p07-panel">
+      <div class="p07-panel-h">
+        <h2>识别影像</h2>
+        <span class="p07-panel-tip" id="p07-imagery-dates"></span>
+      </div>
+      <div id="p07-imagery" class="p07-imagery"></div>
+    </section>
+  </aside>
+</main>
+
+<section class="p07-job" id="p07-job" hidden>
+  <div class="p07-job-card">
+    <div class="p07-panel-h">
+      <h2>最新影像识别</h2>
+      <button type="button" class="p07-link" id="p07-job-hide">收起</button>
+    </div>
+    <p class="p07-job-state" id="p07-job-state">准备中…</p>
+    <pre class="p07-job-log" id="p07-job-log"></pre>
+  </div>
+</section>
+
+<script src="/vendor/three.min.js"></script>
+<script src="/vendor/OrbitControls.js"></script>
+<script src="/static/yantai-geo3d.js?v=20261122p07b"></script>
+<script src="/static/p07-sandbox.js?v=20261122p07d"></script>
+</body>
+</html>

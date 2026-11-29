@@ -2,7 +2,7 @@
 
 与 `risk.py` 的“历史核查优先级”分开：
   - 历史核查优先级回答“先核查哪条线索”；
-  - 当前危险指数回答“此时此刻自然条件 + 人口/设施暴露有多危险”。
+  - 综合筛查指数回答“此时此刻自然条件 + 人口/设施暴露有多危险”。
 
 自然致灾因子使用 `scenario._score` 的物理经验隶属度（温度、湿度、风、
 短时降水、3/7 天累计雨、土壤湿度、坡度、高程、NDVI、道路可达），
@@ -131,8 +131,47 @@ def _load_population() -> tuple[dict[str, dict], float]:
     return out, max_pop
 
 
-def _context(props: dict, current: dict, daily: dict | None, rain3: float, rain7: float, ndvi: float | None = None) -> dict:
-    """把格网静态地形 + 气象（当前或某日预报）拼成 scenario._score 的上下文。"""
+RAIN_WINDOW_DAYS = 7
+
+
+def rain_window(daily: dict | None) -> dict:
+    """按 daily 实际天数计算 3/7 天雨量窗口，不足不填补、不外推。
+
+    weather.json 由 crawler 抓取时 daily 可能只有 1~3 天；将 3 天累加值
+    标成 rain_7d 会误导判断。窗口不足时对应字段返回 None，并给出状态。
+    """
+    daily = daily or {}
+    times = daily.get("time") or []
+    precip = daily.get("precipitation_sum") or []
+    pairs = [(t, p) for t, p in zip(times, precip) if t and p is not None]
+    n = len(pairs)
+    rain_3d = round(sum(float(p or 0) for _, p in pairs[:3]), 1) if n >= 3 else None
+    rain_7d = round(sum(float(p or 0) for _, p in pairs[:RAIN_WINDOW_DAYS]), 1) if n >= RAIN_WINDOW_DAYS else None
+    if rain_7d is not None:
+        status = "ok_7d"
+        note = "3/7 天窗口均可用。"
+    elif rain_3d is not None:
+        status = "only_3d"
+        note = f"仅有 {n} 天逐日降水：3 天窗口可用，7 天窗口不可用，不做填补。"
+    else:
+        status = "insufficient"
+        note = f"仅有 {n} 天逐日降水：3/7 天窗口均不可用，相关因子不参与计算。"
+    return {
+        "rain_window_days_available": n,
+        "rain_3d": rain_3d,
+        "rain_7d": rain_7d,
+        "rain_window_status": status,
+        "rain_3d_available": rain_3d is not None,
+        "rain_7d_available": rain_7d is not None,
+        "rain_window_note": note,
+    }
+
+
+def _context(props: dict, current: dict, daily: dict | None, rain3: float | None, rain7: float | None, ndvi: float | None = None) -> dict:
+    """把格网静态地形 + 气象（当前或某日预报）拼成 scenario._score 的上下文。
+
+    rain3/rain7 为 None 表示窗口不可用；_score 会剔除对应因子，而不是按 0 处理。
+    """
     d = daily or {}
     return {
         "temperature": float(d.get("temp", current.get("temperature_2m", 5.0)) or 5.0),
@@ -144,10 +183,12 @@ def _context(props: dict, current: dict, daily: dict | None, rain3: float, rain7
         "elev_m": float(props.get("elev_m") or 0),
         "ndvi": 0.45 if ndvi is None else float(ndvi),
         "dist_road_km": float(props.get("dist_road_km") or 30),
-        # 当前危险指数不使用历史异常密度；历史只进入“核查优先级”。
+        # 综合筛查指数不使用历史异常密度；历史只进入“核查优先级”。
         "hist_count": 0.0,
-        "rain_3d": float(rain3 or 0),
-        "rain_7d": float(rain7 or 0),
+        "rain_3d": None if rain3 is None else float(rain3),
+        "rain_7d": None if rain7 is None else float(rain7),
+        "rain_3d_available": rain3 is not None,
+        "rain_7d_available": rain7 is not None,
     }
 
 
@@ -241,8 +282,6 @@ def enrich_hotspots(hotspots: dict, grid: dict) -> dict:
         p["current_rainstorm_label"] = nearest.get("current_rainstorm_label")
         p["forecast_rainstorm_label"] = nearest.get("forecast_rainstorm_label")
         p["forecast_rainstorm_day"] = nearest.get("forecast_rainstorm_day")
-        p["current_affected_population"] = nearest.get("current_affected_population")
-        p["forecast_affected_population"] = nearest.get("forecast_affected_population")
         p["current_population"] = nearest.get("current_population")
         p["weather_point"] = nearest.get("current_weather_point")
         p["weather_time"] = nearest.get("current_weather_time")
@@ -347,6 +386,7 @@ def enrich_grid(grid: dict, weather: dict, forecast_days: int = 14) -> dict:
     forecasts: dict[str, dict] = {}
     ensembles: dict[str, dict] = {}
     warnings: dict[str, str] = {}
+    rain_windows: dict[str, dict] = {}
 
     for p in points:
         name = p.get("name") or f"{p.get('lon')},{p.get('lat')}"
@@ -377,11 +417,12 @@ def enrich_grid(grid: dict, weather: dict, forecast_days: int = 14) -> dict:
             continue
         name = point.get("name") or ""
         current = point.get("current") or {}
-        # 当前 3/7 天雨量：weather.json 的 daily 只有 3 天，能取多少取多少。
+        # 3/7 天雨量按 weather.json 实际天数计算；不足 7 天不填补、不冒充 7 天。
         wdaily = point.get("daily") or {}
-        precip_sum = wdaily.get("precipitation_sum") or []
-        rain3 = sum(float(x or 0) for x in precip_sum[:3])
-        rain7 = sum(float(x or 0) for x in precip_sum[:7])
+        window = rain_window(wdaily)
+        rain3 = window["rain_3d"]
+        rain7 = window["rain_7d"]
+        rain_windows[name] = window
         ndvi_info = ndvi_map.get(str(props.get("cell_id"))) or {}
         ndvi_value = ndvi_info.get("ndvi")
         ctx = _context(props, current, None, rain3, rain7, ndvi_value)
@@ -491,8 +532,11 @@ def enrich_grid(grid: dict, weather: dict, forecast_days: int = 14) -> dict:
             "forecast_rainstorm_level": forecast_rainstorm["key"],
             "forecast_rainstorm_label": forecast_rainstorm["label"],
             "forecast_rainstorm_day": forecast_rainstorm_day,
-            "current_affected_population": int(round(pop * current_p90 / 100.0)),
-            "forecast_affected_population": int(round(pop * (peak_p90 if peak_p90 is not None else peak) / 100.0)),
+            "rain_window_days_available": window["rain_window_days_available"],
+            "rain_3d": window["rain_3d"],
+            "rain_7d": window["rain_7d"],
+            "rain_window_status": window["rain_window_status"],
+            "rain_window_note": window["rain_window_note"],
             "current_weather_time": current.get("time") or weather.get("fetched_at"),
             "current_weather_point": name,
             "current_weather_source": "Open-Meteo",
@@ -502,14 +546,28 @@ def enrich_grid(grid: dict, weather: dict, forecast_days: int = 14) -> dict:
         max_current = max(max_current, danger)
         max_forecast = max(max_forecast, peak)
 
+    now = datetime.now(timezone.utc)
     grid["current_summary"] = {
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "run_id": f"cr-{now.strftime('%Y%m%dT%H%M%SZ')}",
+        "updated_at": now.isoformat(),
         "max_danger": round(max_current, 1),
         "max_forecast_peak": round(max_forecast, 1),
         "weather_points": len(points),
         "forecast_days": forecast_days,
         "ndvi": ndvi_meta,
         "warnings": warnings,
+        "rain_window": {
+            "days_available_min": min((w["rain_window_days_available"] for w in rain_windows.values()), default=0),
+            "status": (
+                "ok_7d" if rain_windows and all(w["rain_window_status"] == "ok_7d" for w in rain_windows.values())
+                else "only_3d" if rain_windows and all(w["rain_3d_available"] for w in rain_windows.values())
+                else "insufficient"
+            ),
+            "rain_3d_available": bool(rain_windows) and all(w["rain_3d_available"] for w in rain_windows.values()),
+            "rain_7d_available": bool(rain_windows) and all(w["rain_7d_available"] for w in rain_windows.values()),
+            "per_point": rain_windows,
+            "note": "按 weather.json 逐日降水实际天数计算；不足 7 天时 rain_7d 为 null，7 天因子不参与评分。",
+        },
         "method": "6 类自然致灾因子多灾种耦合（最高灾种 + 次高灾种 25%）× 人口暴露修正；GFS 31 成员集合给出情景分布",
         "probability": {
             "type": "gfs_ensemble_frequency",
@@ -518,6 +576,6 @@ def enrich_grid(grid: dict, weather: dict, forecast_days: int = 14) -> dict:
         },
         "rainstorm_reference": RAINSTORM_REFERENCE,
         "ensemble_sources": {k: (v or {}).get("source") for k, v in ensembles.items()},
-        "disclaimer": "当前危险指数是基于 Open-Meteo 当前/预报气象、GFS 集合、MODIS NDVI、地形与人口暴露的筛查值/情景估计，不是确定性灾害预报，也不是已发布预警；暴雨等级仅为公开预警量级对照。",
+        "disclaimer": "综合筛查指数是基于 Open-Meteo 当前/预报气象、GFS 集合、MODIS NDVI、地形与人口暴露的筛查值/情景估计，不是确定性灾害预报，也不是已发布预警；暴雨等级仅为公开预警量级对照。",
     }
     return grid

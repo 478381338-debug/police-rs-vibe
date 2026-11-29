@@ -34,13 +34,13 @@
         <p id="login-error" class="form-error" role="alert"></p>
         <button type="submit" class="btn btn-primary btn-block">进入工作台</button>
       </form>
-      <div class="demo-box">
+      <div class="demo-box" id="workspace-demo-box" hidden>
         <div class="demo-head"><b>演示账号</b><span>仅用于功能验证，生产环境必须关闭</span></div>
         <div class="demo-grid">
-          <button type="button" class="demo-chip" data-user="commander" data-pass="Commander@12345"><b>指挥员</b><span>commander</span></button>
-          <button type="button" class="demo-chip" data-user="officer" data-pass="Officer@12345"><b>民警</b><span>officer</span></button>
-          <button type="button" class="demo-chip" data-user="reviewer" data-pass="Reviewer@12345"><b>复核员</b><span>reviewer</span></button>
-          <button type="button" class="demo-chip" data-user="admin" data-pass="Admin@12345"><b>管理员</b><span>admin</span></button>
+          <button type="button" class="demo-chip" data-user="commander"><b>指挥员</b><span>commander</span></button>
+          <button type="button" class="demo-chip" data-user="officer"><b>民警</b><span>officer</span></button>
+          <button type="button" class="demo-chip" data-user="reviewer"><b>复核员</b><span>reviewer</span></button>
+          <button type="button" class="demo-chip" data-user="admin"><b>管理员</b><span>admin</span></button>
         </div>
         <p class="demo-note">当前系统没有接入真实警务数据；案件、证据和审计均写入本机 SQLite，仅用于演示。</p>
       </div>
@@ -94,7 +94,7 @@
         <div class="quadrant-wrap">
           <div class="quadrant-head"><span>双分数四象限</span><em>优先级 × 当前危险</em></div>
           <div id="quadrant-chart" class="quadrant-chart"></div>
-          <p class="quadrant-note">横轴为历史核查优先级，纵轴为当前危险指数；虚线 70/60。两轴都不是灾害概率。</p>
+          <p class="quadrant-note">横轴为历史核查优先级，纵轴为综合筛查指数；虚线 70/60。两轴都不是灾害概率。</p>
         </div>
       </aside>
 

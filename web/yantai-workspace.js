@@ -252,7 +252,7 @@
     list.innerHTML = events.map((event) => {
       const tags = [
         stateTag(event.activity_status || "—", event.activity_status === "无法判断" ? "gray" : "warn"),
-        stateTag(event.compliance_status || "—", event.compliance_status === "许可待核" ? "warn" : "gray"),
+        stateTag(event.compliance_status || "—", /缺资料|暂不评估|许可待核/.test(event.compliance_status || "") ? "warn" : "gray"),
         stateTag(event.lifecycle || "—", event.lifecycle === "已排除" ? "ok" : "gray"),
         event.evidence_tier ? stateTag("证据 " + event.evidence_tier, evidenceTierKind(event.evidence_tier)) : "",
       ].join("");
@@ -577,7 +577,7 @@
       "<span>图斑合计：" + patchCount + " 个 / " + num(region.patch_area_ha, 1) + " ha</span>" +
       "<span>配准：未评估</span>" +
       '<span class="yw-caveat">' + esc([eventNote, region.zero_note, region.caveat,
-        "规则评分未校准，不是违法认定。"].filter(Boolean).join(" ")) + "</span>";
+        "规则证据分未校准，不是违法认定。"].filter(Boolean).join(" ")) + "</span>";
     requestAnimationFrame(layoutCompare);
     setSplit(state.split);
     setCompareMode(state.compareMode);
@@ -781,7 +781,7 @@
       "<dt>中心</dt><dd>" + (patch.center_lonlat ? patch.center_lonlat.map((v) => num(v, 5)).join(", ") : "—") + "</dd>" +
       "<dt>dBSI</dt><dd>" + signed(patch.d_bsi, 3) + "</dd>" +
       "<dt>dNDVI</dt><dd>" + signed(patch.d_ndvi, 3) + "</dd>" +
-      "<dt>规则评分</dt><dd>" + (patch.rule_score == null ? "—" : num(patch.rule_score, 2) + "（未校准）") + "</dd>" +
+      "<dt>规则证据分</dt><dd>" + (patch.rule_score == null ? "—" : num(patch.rule_score, 2) + "（未校准）") + "</dd>" +
       "</dl>" +
       "<p>疑似地表扰动图斑，仅用于排查；不是违法认定，也不能仅凭 10 m 影像区分合法采掘、修复或施工。</p>";
     const close = $("yw-pop-close");
@@ -980,8 +980,10 @@
   }
 
   function renderGates(event) {
+    const comp = event.compliance_status || "待核";
+    const compKind = /缺资料|暂不评估|许可待核/.test(comp) ? "warn" : "unknown";
     const items = [
-      ["合规边界", event.compliance_status || "待核", "unknown",
+      ["合规边界", comp, compKind,
         event.compliance_note || "未取得许可与边界图层，标记待核。"],
       ["时间语义", event.window || "未建立", "warn",
         event.time_note || "影像日期不是活动起始时间。"],
@@ -1022,6 +1024,8 @@
       '<p>512 网格真实 DEM · 卫星正射贴地 · 五层岩性剖切（垂向放大按地区自适应）</p></div>' +
       '<div class="yw-geo-btns">' +
       '<button type="button" class="yw-geo-btn" data-geo-expand>放大</button>' +
+      '<a class="yw-geo-btn" href="/yantai/p07" target="_blank" rel="noopener">动态沙盘</a>' +
+      '<a class="yw-geo-btn" href="/yantai/p07/real" target="_blank" rel="noopener">实景沙盘</a>' +
       "</div></div>" +
       '<div class="yw-geo-stage is-loading" id="yw-geo-stage">' +
       '<div class="yw-geo-hud"><span class="yw-geo-dot"></span><span data-geo-hud>' + esc(region) + " · 载入中</span></div>" +
@@ -1087,7 +1091,7 @@
     return '<div class="yw-block yw-corro">' +
       '<div class="yw-corro-head"><div><h3>多维佐证</h3>' +
       '<p>' + esc((event.scenario && event.scenario.primary) || "") + " " + esc((event.scenario && event.scenario.label) || "") + "</p></div>" +
-      '<div class="yw-corro-score"><b>' + (corr.score == null ? "—" : num(corr.score, 1)) + "</b><span>排序分 · 未校准</span></div></div>" +
+      '<div class="yw-corro-score"><b>' + (corr.score == null ? "—" : num(corr.score, 1)) + "</b><span>核查排序分 · 未校准</span></div></div>" +
       metricHtml +
       '<div class="yw-corro-stats">' +
       '<span>证据族 <b>' + active + "/7</b></span>" +
@@ -1193,6 +1197,112 @@
     window.YTGeo3D.mount(stage, event);
   }
 
+  const FEEDBACK_REASON_CODES = [
+    "农田清表", "温室作业", "道路施工", "水利施工", "自然灾害",
+    "云影或观测质量不足", "合法采掘", "疑似违法待核", "无法判定", "其他",
+  ];
+
+  function canReviewWarning() {
+    return !!state.user && (state.user.role === "admin" || state.user.role === "reviewer");
+  }
+
+  function canDraftCase() {
+    return !!state.user && (state.user.role === "admin" || state.user.role === "commander");
+  }
+
+  function caseBlock(event) {
+    const c = event.case_ref;
+    if (c) {
+      return '<div class="yw-block"><h3>关联案件</h3><ul class="yw-list">' +
+        '<li>案件号：' + esc(c.case_no) + ' · ' + esc(c.status) + '</li>' +
+        '<li>任务 ' + (c.task_count || 0) + ' · 证据 ' + (c.evidence_count || 0) + ' · 复核 ' + (c.review_count || 0) + '</li>' +
+        (c.verdict ? '<li>复核结论：' + esc(c.verdict) + '</li>' : '') +
+        '</ul><div class="yw-review-actions"><a class="yw-btn" href="/workspace?case=' + encodeURIComponent(c.id) + '">打开案件工作台</a></div></div>';
+    }
+    const action = canDraftCase()
+      ? '<div class="yw-review-actions"><button type="button" class="yw-btn" id="yw-case-draft">创建案件草稿</button></div>'
+      : '<p class="yw-state-note">当前角色不能建案草稿；需指挥员或管理员在案件工作台确认。</p>';
+    return '<div class="yw-block"><h3>关联案件</h3><p class="yw-state-note">尚未建案。智能体只提供研判建议，正式建案需有权限人员确认。</p>' + action + '</div>';
+  }
+
+  function feedbackBlock(event) {
+    const items = event.feedback || [];
+    const rows = items.map((f) =>
+      '<li><b>' + esc(f.verdict) + '</b> · ' + esc(f.reason_code) +
+      (f.note ? ' · ' + esc(f.note) : '') +
+      ' · ' + esc(f.reviewer_name || '审核员') +
+      ' · ' + esc(String(f.reviewed_at || '').replace('T', ' ').slice(0, 19)) + '</li>').join("");
+    const form = canReviewWarning()
+      ? '<div class="yw-feedback-form">' +
+        '<select id="yw-feedback-verdict">' +
+        '<option value="confirmed">confirmed 属实</option>' +
+        '<option value="excluded">excluded 排除</option>' +
+        '<option value="inconclusive">inconclusive 无法判定</option>' +
+        '</select>' +
+        '<select id="yw-feedback-reason">' + FEEDBACK_REASON_CODES.map((r) => '<option value="' + esc(r) + '">' + esc(r) + '</option>').join("") + '</select>' +
+        '<textarea id="yw-feedback-note" placeholder="反馈说明（可选）"></textarea>' +
+        '<div class="yw-review-actions"><button type="button" class="yw-btn" id="yw-feedback-submit">提交复核反馈</button></div>' +
+        '</div>'
+      : '<p class="yw-state-note">反馈仅审核员/管理员可提交；这里只显示历史反馈。</p>';
+    return '<div class="yw-block"><h3>复核反馈</h3>' +
+      (rows ? '<ul class="yw-list">' + rows + '</ul>' : '<p class="yw-state-note">尚无审核员反馈记录。</p>') +
+      '<p class="yw-state-note">反馈只记录人工结论与原因，不会自动改写遥感活动判断或规则。</p>' + form + '</div>';
+  }
+
+  function timelineBlock() {
+    return '<div class="yw-block" id="yw-timeline"><h3>事件时间线</h3>' +
+      '<div class="yw-review-actions"><button type="button" class="yw-btn" id="yw-timeline-load">加载时间线</button></div></div>';
+  }
+
+  async function loadTimeline(eventId) {
+    const box = $("yw-timeline");
+    if (!box) return;
+    try {
+      const data = await api("/api/yantai/events/" + encodeURIComponent(eventId) + "/timeline");
+      const rows = (data.items || []).map((it) =>
+        '<li>' + esc(String(it.at || '').replace('T', ' ').slice(0, 19)) + ' · ' + esc(it.title || it.kind) +
+        (it.detail ? ' · ' + esc(it.detail) : '') + (it.actor ? ' · ' + esc(it.actor) : '') + '</li>').join("");
+      box.innerHTML = '<h3>事件时间线</h3>' + (rows ? '<ul class="yw-list">' + rows + '</ul>' : '<p class="yw-state-note">暂无记录。</p>');
+    } catch (err) {
+      box.innerHTML = '<h3>事件时间线</h3><p class="yw-state-note">加载失败：' + esc(err.message) + '</p>';
+    }
+  }
+
+  async function refreshEvent(eventId) {
+    const event = await api("/api/yantai/events/" + encodeURIComponent(eventId));
+    state.event = event;
+    const list = (state.data && state.data.events) || [];
+    const index = list.findIndex((e) => e.id === eventId);
+    if (index >= 0) list[index] = event;
+    renderQueue();
+    renderDetail();
+  }
+
+  async function submitCaseDraft(eventId) {
+    try {
+      const result = await api("/api/yantai/events/" + encodeURIComponent(eventId) + "/case-draft", { method: "POST", body: {} });
+      toast("案件草稿已创建：" + result.case.case_no);
+      await refreshEvent(eventId);
+    } catch (err) {
+      toast(err.message + (err.status === 403 ? "（当前角色无权限）" : ""));
+    }
+  }
+
+  async function submitFeedback(eventId) {
+    const verdict = ($("yw-feedback-verdict") || {}).value || "";
+    const reason = ($("yw-feedback-reason") || {}).value || "";
+    const note = ($("yw-feedback-note") || {}).value || "";
+    try {
+      await api("/api/yantai/events/" + encodeURIComponent(eventId) + "/feedback", {
+        method: "POST", body: { verdict, reason_code: reason, note },
+      });
+      toast("复核反馈已提交；待人工策展后才进入反证库");
+      await refreshEvent(eventId);
+    } catch (err) {
+      toast(err.message + (err.status === 403 ? "（当前角色无权限）" : ""));
+    }
+  }
+
   function renderDetail() {
     const event = state.event;
     if (!event) return;
@@ -1204,7 +1314,7 @@
       ["面积", event.area_ha == null ? "—" : num(event.area_ha) + " ha"],
       ["中心", event.center_lonlat ? event.center_lonlat.map((v) => num(v, 5)).join(", ") : "—"],
       ["观测窗口", event.window || "—"],
-      ["规则评分", event.rule_score == null ? "不评分" : num(event.rule_score) + "（未校准）"],
+      ["规则证据分", event.rule_score == null ? "不评分" : num(event.rule_score) + "（未校准）"],
       ["影像", "Sentinel-2 10 m"],
       ["有效像元", q.valid_ratio ? pct(q.valid_ratio) : "—"],
     ].map(([k, v]) => '<div class="yw-fact"><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>').join("");
@@ -1226,13 +1336,13 @@
       '<div class="yw-state"><span>活动判断</span><b>' + esc(event.activity_status) + '</b></div>' +
       '<div class="yw-state"><span>合规判断</span><b>' + esc(event.compliance_status) + '</b></div>' +
       '<div class="yw-state"><span>处置状态</span><b>' + esc(event.disposition_status || event.lifecycle) + '</b></div>' +
-      "</div></div>" +
+      '</div><p class="yw-state-note">不适用=该合规问题不成立；缺资料/暂不评估=资料未取得，尚不能判断。</p></div>' +
       renderGeoBlock(event) +
       renderCorroboration(event) +
       '<div class="yw-block"><h3>事实</h3><div class="yw-facts">' + facts + "</div></div>" +
       '<div class="yw-block"><h3>统计口径</h3><ul class="yw-list">' +
       "<li>面积为变化像元聚类面积，不是现场测绘面积，也不是违法认定面积。</li>" +
-      "<li>规则评分未校准，不能当作概率、置信度或 F1 分数。</li>" +
+      "<li>规则证据分未校准，不能当作概率、置信度或 F1 分数。</li>" +
       "<li>观测日期是影像成像日期，不是活动起始时间；缺测不等于无异常。</li>" +
       "<li>当前可运行方法只对应 BC1（露天坡面裸化）；BC2—BC6（堆场、硐口、河道采砂、厂区、便道）未建模，不能用同一阈值解释。</li>" +
       "</ul></div>" +
@@ -1243,13 +1353,19 @@
       '<textarea id="yw-review-basis" placeholder="依据（文号/影像日期/现场记录，可选）" style="min-height:34px"></textarea>' +
       '<div class="yw-review-actions">' + reviewButtons + "</div>" +
       (history ? '<div class="yw-history"><h3>历史意见</h3>' + history + "</div>" : "") +
-      "</div></div>";
+      "</div>" + caseBlock(event) + feedbackBlock(event) + timelineBlock() + "</div>";
 
     const buttons = $("yw-detail").querySelectorAll("[data-decision]");
     buttons.forEach((btn) => {
       btn.disabled = !state.user;
       btn.addEventListener("click", () => submitReview(event.id, btn.dataset.decision));
     });
+    const draftBtn = $("yw-case-draft");
+    if (draftBtn) draftBtn.addEventListener("click", () => submitCaseDraft(event.id));
+    const feedbackBtn = $("yw-feedback-submit");
+    if (feedbackBtn) feedbackBtn.addEventListener("click", () => submitFeedback(event.id));
+    const timelineBtn = $("yw-timeline-load");
+    if (timelineBtn) timelineBtn.addEventListener("click", () => loadTimeline(event.id));
     renderObservations();
     mountGeoBlock(event);
   }

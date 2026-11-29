@@ -231,7 +231,7 @@ HAZARDS = [
         "severity": 0.80,
         "police": "森林火灾预防 / 火源管控",
         "desc": "高温、低湿、大风、少雨叠加，输出火险等级供巡逻布防。",
-        "source": "Open-Meteo 实时气象 + 地形 + 历史火点",
+        "source": "Open-Meteo 气象数据 + 地形 + 历史火点",
         "indicators": ["温度", "湿度", "风速", "降水"],
     },
     {
@@ -244,7 +244,7 @@ HAZARDS = [
         "severity": 0.70,
         "police": "防汛应急 / 道路管控 / 疏散",
         "desc": "低洼、平坦、强降水叠加，输出洪涝风险格网。",
-        "source": "Open-Meteo 实时气象 + 地形",
+        "source": "Open-Meteo 气象数据 + 地形",
         "indicators": ["降水", "土壤湿度", "高程", "坡度"],
     },
     {
@@ -257,7 +257,7 @@ HAZARDS = [
         "severity": 0.55,
         "police": "干旱应急 / 生态风险预警",
         "desc": "高温、低湿、少雨、低土壤湿度叠加。",
-        "source": "Open-Meteo 实时气象",
+        "source": "Open-Meteo 气象数据",
         "indicators": ["温度", "降水", "土壤湿度"],
     },
     {
@@ -270,7 +270,7 @@ HAZARDS = [
         "severity": 0.75,
         "police": "地质灾害防范 / 道路与人员安全",
         "desc": "陡坡、强降水、历史灾害叠加，输出隐患格网。",
-        "source": "Open-Meteo 实时气象 + 地形 + 历史灾害",
+        "source": "Open-Meteo 气象数据 + 地形 + 历史灾害",
         "indicators": ["坡度", "降水", "历史灾害"],
     },
 ]

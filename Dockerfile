@@ -11,10 +11,13 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 COPY --chown=appuser:appuser app ./app
 COPY --chown=appuser:appuser crawler ./crawler
+COPY --chown=appuser:appuser mining_watch ./mining_watch
+COPY --chown=appuser:appuser mcp_server ./mcp_server
 COPY --chown=appuser:appuser web ./web
 COPY --chown=appuser:appuser data ./data
 COPY --chown=appuser:appuser matlab ./matlab
 COPY --chown=appuser:appuser arcgis ./arcgis
+COPY --chown=appuser:appuser config_yantai_evidence.yaml ./config_yantai_evidence.yaml
 
 RUN mkdir -p /app/instance /app/logs /app/data/cache \
     && chown -R appuser:appuser /app/instance /app/logs /app/data/cache

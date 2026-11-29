@@ -412,6 +412,7 @@ a:hover { text-decoration: underline; }
 .yw-state { border-radius: 4px; padding: 5px 6px; background: #f8fafb; border: 1px solid #eef2f5; }
 .yw-state span { display: block; color: var(--yw-muted); font-size: 11px; }
 .yw-state b { display: block; font-size: 13px; margin-top: 1px; }
+.yw-state-note { margin: 5px 0 0; color: var(--yw-muted); font-size: 10px; line-height: 1.5; }
 .yw-review { border-top: 1px solid #eef2f5; padding-top: 9px; }
 .yw-review textarea {
   width: 100%; min-height: 46px; resize: vertical; border: 1px solid var(--yw-line);
@@ -446,7 +447,11 @@ a:hover { text-decoration: underline; }
   .yw-brand { min-width: 0; }
   .yw-status { order: 3; flex: 0 0 100%; width: 100%; overflow: hidden; }
   .yw-status .yw-chip:nth-child(2), .yw-status .yw-chip:nth-child(3) { display: none; }
-  .yw-nav { margin-left: auto; gap: 9px; }
+  .yw-nav {
+    flex: 1 1 100%; width: 100%; margin-left: 0; gap: 6px 10px;
+    flex-wrap: wrap; white-space: normal; padding-top: 1px;
+  }
+  .yw-nav .yw-btn { padding: 4px 7px; font-size: 11px; }
   .yw-nav #yw-check { display: none; }
   .yw-mobile-tabs { display: flex; gap: 6px; padding: 7px 8px 0; background: var(--yw-bg); }
   .yw-mobile-tabs button {
@@ -638,6 +643,7 @@ a:hover { text-decoration: underline; }
 }
 .ywa25-head h2 { margin: 0 0 3px; font-size: 15px; }
 .ywa25-head p { margin: 0; font-size: 11px; color: var(--yw-muted); line-height: 1.5; }
+.ywa25-head .yw-btn { flex: 0 0 auto; white-space: nowrap; }
 .ywa25-stats {
   display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--yw-line); background: #fafbfc;
@@ -1140,3 +1146,11 @@ body.yw-geo-expanded { overflow: hidden; }
   .yw-geo-hint { display: none; }
   .yw-geo-src { display: none; }
 }
+
+.yw-feedback-form { display: grid; gap: 5px; margin-top: 8px; }
+.yw-feedback-form select,
+.yw-feedback-form textarea {
+  width: 100%; border: 1px solid #d5dde5; border-radius: 5px;
+  padding: 6px 8px; font: inherit; font-size: 12px; color: #344054; background: #fff;
+}
+.yw-feedback-form textarea { min-height: 56px; resize: vertical; }

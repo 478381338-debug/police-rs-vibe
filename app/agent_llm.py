@@ -13,7 +13,17 @@ import re
 
 import requests
 
-_FORBIDDEN = re.compile(r"(违法概率|构成犯罪|确定违法|必然是非法|百分百)")
+_FORBIDDEN = re.compile(r"(违法概率|构成犯罪|确定违法|必然是非法|百分百确定)")
+_NEGATION = re.compile(r"[不无未非禁避勿]")
+_DOUBLE_NEGATION = re.compile(r"(?:不能排除|不排除|未能排除|无法排除|难以排除|并非不|不无可能)")
+
+
+def _has_unnegated_forbidden(text: str) -> bool:
+    for m in _FORBIDDEN.finditer(text or ""):
+        prefix = text[max(0, m.start() - 8):m.start()]
+        if _DOUBLE_NEGATION.search(prefix) or not _NEGATION.search(prefix):
+            return True
+    return False
 
 
 def enabled() -> bool:
@@ -29,7 +39,7 @@ def _endpoint() -> str:
     url = os.getenv("POLICE_AGENT_LLM_URL", "").strip().rstrip("/")
     if url.endswith("/chat/completions"):
         return url
-    if url.endswith("/v1"):
+    if re.search(r"/v\d+$", url):
         return url + "/chat/completions"
     return url + "/v1/chat/completions"
 
@@ -77,6 +87,6 @@ def refine(question: str, draft: str, tool_results: list[dict]) -> str | None:
         content = (((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
     except (requests.RequestException, ValueError, KeyError, IndexError):
         return None
-    if not content or _FORBIDDEN.search(content):
+    if not content or _has_unnegated_forbidden(content):
         return None
     return content[:4000]

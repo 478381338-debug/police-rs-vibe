@@ -439,7 +439,7 @@ def _detect_arrays(
         mean_score = float(score[index[:, 0], index[:, 1]].mean())
         area_ha = len(pixels) * area_ha_per_px
         change_class = "疑似采矿/取土" if (area_ha >= 1.0 and delta_lum >= 0.05) else "裸土/建设扰动"
-        confidence = (
+        rule_consistency = (
             0.62
             + 0.22 * min(1.0, (delta_lum - suppress) / 0.15)
             + 0.10 * min(1.0, len(pixels) / 2000)
@@ -449,7 +449,7 @@ def _detect_arrays(
             {
                 "bbox": [int(min(xs)), int(min(ys)), int(max(xs) - min(xs) + 1), int(max(ys) - min(ys) + 1)],
                 "area_ha": round(area_ha, 2),
-                "confidence": round(_clamp(confidence, 0.60, 0.96), 2),
+                "rule_consistency": round(_clamp(rule_consistency, 0.60, 0.96), 2),
                 "class": change_class,
                 "score": round(mean_score, 3),
                 "delta_lum": round(delta_lum, 3),
@@ -458,7 +458,7 @@ def _detect_arrays(
             }
         )
 
-    rows.sort(key=lambda item: (item["area_ha"], item["confidence"]), reverse=True)
+    rows.sort(key=lambda item: (item["area_ha"], item["rule_consistency"]), reverse=True)
     return {
         "rows": rows,
         "score": score,
@@ -499,7 +499,7 @@ def _detect_demo() -> dict[str, Any]:
                 "id": f"P-{index:02d}",
                 "bbox": row["bbox"],
                 "area_ha": row["area_ha"],
-                "confidence": row["confidence"],
+                "rule_consistency": row["rule_consistency"],
                 "class": row["class"],
                 "score": row["score"],
                 "delta_lum": row["delta_lum"],
@@ -525,13 +525,20 @@ def _detect_demo() -> dict[str, Any]:
         "metrics": {
             "patches": len(patches),
             "total_area_ha": round(sum(item["area_ha"] for item in patches), 2),
-            "mean_confidence": round(sum(item["confidence"] for item in patches) / max(1, len(patches)), 2),
-            "high_confidence": sum(1 for item in patches if item["confidence"] >= 0.8),
+            "mean_rule_consistency": round(sum(item["rule_consistency"] for item in patches) / max(1, len(patches)), 2),
+            "high_rule_consistency": sum(1 for item in patches if item["rule_consistency"] >= 0.8),
             "threshold": detection["threshold"],
             "suppressed": detection["suppressed"],
             "gsd_m": round(_square_gsd_m([0, 0, IMG_W, IMG_H], IMG_W, IMG_H), 2),
         },
         "method": "多特征融合（纹理/高通/色彩/植被指数）+ 光照不变抑制 + 形态学后处理",
+        "score_meta": {
+            "name": "规则一致性分",
+            "type": "rule_consistency_demo",
+            "range": [0.60, 0.96],
+            "note": "由亮度变化、连通像元数和融合得分线性组合的演示评分；只表示规则命中一致性，未经现场核查校准，不是置信度或概率。",
+            "area_note": "面积按像元数 × 像元面积估算，不是实测几何面积。",
+        },
         "disclaimer": DISCLAIMER,
     }
     with _LOCK:
@@ -951,7 +958,7 @@ def _build_result(sortie: dict[str, Any], detection: dict[str, Any]) -> dict[str
                 "bbox_lonlat": _crop_px_to_lonlat(crop_box, row["bbox"]),
                 "area_ha": row["area_ha"],
                 "class": row["class"],
-                "confidence": row["confidence"],
+                "rule_consistency": row["rule_consistency"],
                 "delta_lum": row["delta_lum"],
                 "delta_exg": row["delta_exg"],
                 "score": row["score"],
@@ -972,7 +979,7 @@ def _build_result(sortie: dict[str, Any], detection: dict[str, Any]) -> dict[str
     changed_area = round(changed_px * area_per_px, 2)
     if accepted:
         main = accepted[0]
-        confidence = main["confidence"]
+        rule_consistency = main["rule_consistency"]
         change_class = main["class"]
         delta_lum = sum(item["delta_lum"] * item["area_ha"] for item in accepted) / max(1e-6, sum(item["area_ha"] for item in accepted))
         delta_exg = sum(item["delta_exg"] * item["area_ha"] for item in accepted) / max(1e-6, sum(item["area_ha"] for item in accepted))
@@ -984,7 +991,7 @@ def _build_result(sortie: dict[str, Any], detection: dict[str, Any]) -> dict[str
             round((main_bbox_lonlat[1] + main_bbox_lonlat[3]) / 2, 6),
         ]
     else:
-        confidence = 0.0
+        rule_consistency = 0.0
         change_class = "未检出明显变化"
         delta_lum = 0.0
         delta_exg = 0.0
@@ -999,7 +1006,7 @@ def _build_result(sortie: dict[str, Any], detection: dict[str, Any]) -> dict[str
 
     return {
         "changed_area_ha": changed_area,
-        "confidence": round(confidence, 2),
+        "rule_consistency": round(rule_consistency, 2),
         "change_class": change_class,
         "delta_lum": round(float(delta_lum), 3),
         "delta_exg": round(float(delta_exg), 3),
@@ -1031,7 +1038,7 @@ def _conclusion(result: dict[str, Any], patch: dict[str, Any], mode: str = "prec
         )
     return (
         f"本次{action}{scope}检出新增扰动 {result['changed_area_ha']:.1f} 公顷，"
-        f"主要变化为亮度升高、植被指数下降，形态呈连片开挖/堆料特征，综合置信度 {result['confidence']:.2f}。"
+        f"主要变化为亮度升高、植被指数下降，形态呈连片开挖/堆料特征，综合规则一致性分（演示评分） {result['rule_consistency']:.2f}。"
         "与卫星初筛图斑相比，本次量算范围更集中，建议以本范围组织现场核查、权属查询和用地审批核对；"
         "是否构成违法及面积认定，应由具备资质的机构测绘并结合鉴定意见确定。"
     )
@@ -1087,7 +1094,7 @@ def _build_measure(sortie: dict[str, Any], result: dict[str, Any], legal_result:
         },
         "detection": {
             "changed_area_ha": result["changed_area_ha"],
-            "confidence": result["confidence"],
+            "rule_consistency": result["rule_consistency"],
             "class": result["change_class"],
             "delta_lum": result["delta_lum"],
             "delta_exg": result["delta_exg"],
@@ -1149,7 +1156,7 @@ def _measure_markdown(measure: dict[str, Any]) -> str:
         "## 一、任务来源",
         "",
         f"卫星初筛在演示 AOI 内发现 {patch['id']} 号候选图斑，估算面积 {patch['area_ha']:.1f} 公顷，"
-        f"置信度 {patch['confidence']:.2f}。为核实变化范围、现状和地表扰动类型，"
+        f"规则一致性分 {patch['rule_consistency']:.2f}。为核实变化范围、现状和地表扰动类型，"
         f"按同一机位规划无人机精查航线，对图斑核心区实施复拍与面积量算。",
         "",
         "## 二、影像与飞行参数",
@@ -1181,19 +1188,19 @@ def _measure_markdown(measure: dict[str, Any]) -> str:
         "",
         f"- 检出变化面积：**{detection['changed_area_ha']:.2f} 公顷**",
         f"- 变化类型：**{detection['class']}**",
-        f"- 综合置信度：**{detection['confidence']:.2f}**",
+        f"- 综合规则一致性分（演示评分）：**{detection['rule_consistency']:.2f}**",
         f"- 平均亮度变化：{detection['delta_lum']:+.3f}；平均植被指数变化：{detection['delta_exg']:+.3f}",
         f"- 变化像元占比：{detection['changed_ratio'] * 100:.1f}%",
         f"- 检测阈值：{detection['threshold']:.3f}；抑制候选：{detection['suppressed']} 个",
         "",
-        "| 序号 | 面积（公顷） | 类型 | 置信度 | 中心经纬度 |",
+        "| 序号 | 像元估算面积（公顷） | 类型 | 规则一致性分 | 中心经纬度 |",
         "| --- | --- | --- | --- | --- |",
     ]
     for index, item in enumerate(detection["components"][:6], 1):
         center_lon = (item["bbox_lonlat"][0] + item["bbox_lonlat"][2]) / 2
         center_lat = (item["bbox_lonlat"][1] + item["bbox_lonlat"][3]) / 2
         lines.append(
-            f"| {index} | {item['area_ha']:.2f} | {item['class']} | {item['confidence']:.2f} | "
+            f"| {index} | {item['area_ha']:.2f} | {item['class']} | {item['rule_consistency']:.2f} | "
             f"{center_lon:.5f}, {center_lat:.5f} |"
         )
     lines += [
@@ -1265,7 +1272,7 @@ def _measure_html(measure: dict[str, Any]) -> str:
 
     components = "".join(
         f"<tr><td>{index}</td><td>{item['area_ha']:.2f}</td><td>{esc(item['class'])}</td>"
-        f"<td>{item['confidence']:.2f}</td>"
+        f"<td>{item['rule_consistency']:.2f}</td>"
         f"<td>{(item['bbox_lonlat'][0] + item['bbox_lonlat'][2]) / 2:.5f}, "
         f"{(item['bbox_lonlat'][1] + item['bbox_lonlat'][3]) / 2:.5f}</td></tr>"
         for index, item in enumerate(detection["components"][:6], 1)
@@ -1304,10 +1311,10 @@ code{{font-family:Consolas,monospace;background:#eef4f7;padding:1px 5px;border-r
 <h1>变化测量意见</h1>
 <div class="meta">编号 {esc(measure['sortie_id'])} · 生成时间 {esc(measure['created_at'])} · 任务类型：卫星初筛 → 无人机同机位精查</div>
 <div class="badge">演示件 · 不作为鉴定意见、测绘成果或执法依据</div>
-<p class="lead">图斑 {esc(patch['id'])} · {esc(patch['class'])}；精查检出变化 <b>{detection['changed_area_ha']:.2f} 公顷</b>，置信度 <b>{detection['confidence']:.2f}</b>。</p>
+<p class="lead">图斑 {esc(patch['id'])} · {esc(patch['class'])}；精查检出变化 <b>{detection['changed_area_ha']:.2f} 公顷</b>，规则一致性分 <b>{detection['rule_consistency']:.2f}</b>。</p>
 
 <h2>一、任务来源</h2>
-<p>卫星初筛在演示 AOI 内发现 {esc(patch['id'])} 号候选图斑，估算面积 {patch['area_ha']:.1f} 公顷，置信度 {patch['confidence']:.2f}。为核实变化范围、现状和地表扰动类型，按同一机位规划无人机精查航线，对图斑核心区实施复拍与面积量算。</p>
+<p>卫星初筛在演示 AOI 内发现 {esc(patch['id'])} 号候选图斑，估算面积 {patch['area_ha']:.1f} 公顷，规则一致性分 {patch['rule_consistency']:.2f}。为核实变化范围、现状和地表扰动类型，按同一机位规划无人机精查航线，对图斑核心区实施复拍与面积量算。</p>
 
 <h2>二、影像与飞行参数</h2>
 <table>
@@ -1328,8 +1335,8 @@ code{{font-family:Consolas,monospace;background:#eef4f7;padding:1px 5px;border-r
 <p>两次独立生成航线并比对航点坐标、相对航高、云台俯仰和航向：航线签名 <code>{esc(flight['route_signature'][:16])}…</code>，重复签名{'一致' if flight['pose_match'] else '不一致'}，最大平面偏差 {flight['pose_max_offset_m']:.2f} 米。该检查用于说明两次复拍使用同一机位参数，不替代现场像控。</p>
 
 <h2>四、变化检测</h2>
-<p>检出变化面积 <b>{detection['changed_area_ha']:.2f} 公顷</b>，类型 <b>{esc(detection['class'])}</b>，综合置信度 <b>{detection['confidence']:.2f}</b>；平均亮度变化 {detection['delta_lum']:+.3f}，平均植被指数变化 {detection['delta_exg']:+.3f}，变化像元占比 {detection['changed_ratio'] * 100:.1f}%。</p>
-<table><tr><th>序号</th><th>面积（公顷）</th><th>类型</th><th>置信度</th><th>中心经纬度</th></tr>{components}</table>
+<p>检出变化面积 <b>{detection['changed_area_ha']:.2f} 公顷</b>，类型 <b>{esc(detection['class'])}</b>，综合规则一致性分（演示评分） <b>{detection['rule_consistency']:.2f}</b>；平均亮度变化 {detection['delta_lum']:+.3f}，平均植被指数变化 {detection['delta_exg']:+.3f}，变化像元占比 {detection['changed_ratio'] * 100:.1f}%。</p>
+<table><tr><th>序号</th><th>像元估算面积（公顷）</th><th>类型</th><th>规则一致性分</th><th>中心经纬度</th></tr>{components}</table>
 
 <h2>五、面积量算</h2>
 <p>以精查范围 {image['crop_area_ha']:.1f} 公顷为控制面积，按变化像元数占比计算为 <b>{detection['changed_area_ha']:.2f} 公顷</b>。面积未扣除道路、阴影和既有裸地，属于影像估算值；现场核查时应以测绘坐标和权属资料为准。</p>
@@ -1461,7 +1468,7 @@ def run_sortie(sortie_id: str) -> dict[str, Any]:
             sortie_id,
             {
                 "changed_area_ha": result["changed_area_ha"],
-                "confidence": result["confidence"],
+                "rule_consistency": result["rule_consistency"],
                 "components": len(result["components"]),
                 "root_sha256": manifest["root_sha256"],
             },
@@ -1537,7 +1544,7 @@ def overview() -> dict[str, Any]:
                     "status": sortie.get("status"),
                     "created_at": sortie.get("created_at"),
                     "area_ha": (sortie.get("results") or {}).get("changed_area_ha"),
-                    "confidence": (sortie.get("results") or {}).get("confidence"),
+                    "rule_consistency": (sortie.get("results") or {}).get("rule_consistency"),
                 }
             )
     return {

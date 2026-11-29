@@ -421,3 +421,96 @@ body.zq-mode #refresh-btn{display:none!important}
 #china3d .china3d-head{top:52px!important;left:14px!important;padding:6px 10px;border-radius:8px;background:rgba(6,16,26,.52);backdrop-filter:blur(6px)}
 #china3d .china3d-head b{font-size:14px!important}
 #china3d .china3d-head em{font-size:8.5px!important}
+
+/* 数据状态四联：服务 / 影像 / 气象 / 模型各自独立，不合并成“在线” */
+.data-status-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px}
+.ds-item{display:flex;align-items:center;gap:6px;padding:5px 8px;border:1px solid #dbe7ec;border-radius:6px;background:#fbfdfe;font-size:10px;min-width:0}
+.ds-item b{color:#123b42;font-weight:700;flex:0 0 auto}
+.ds-item em{color:#6b8190;font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.ds-dot{width:7px;height:7px;border-radius:50%;background:#94a3b8;flex:0 0 auto}
+.ds-dot.ok{background:#0f9f6e}
+.ds-dot.warn{background:#f59e0b}
+.ds-dot.stale{background:#dc2626}
+.ds-dot.missing{background:#94a3b8}
+.status-dot.warn{background:#f59e0b!important;box-shadow:0 0 10px #f59e0b!important}
+.status-dot.stale{background:#dc2626!important;box-shadow:0 0 10px #dc2626!important}
+#data-status{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.warn-text{color:#b45309;font-weight:700}
+.panel-tag.warn{color:#b45309!important;border-color:#f3d4b5!important}
+.panel-tag.stale{color:#b91c1c!important;border-color:#fecaca!important}
+
+/* P0-09：移动端顶栏高度由内容决定。style.css 的 height:auto 曾被本文件
+   前面的 #topbar{height:64px} 覆盖，导致内容溢出后点击坐标错位。 */
+@media (max-width:1120px){
+  #topbar{height:auto!important;min-height:64px;padding:10px 14px}
+  .top-actions{flex-wrap:wrap;justify-content:flex-start;gap:8px}
+  #data-status{max-width:100%;white-space:normal}
+}
+@media (max-width:560px){
+  .top-actions .scenario-btn{padding:8px 9px;font-size:11px;gap:5px}
+  .top-actions .scenario-btn-icon{display:none}
+  .top-actions .refresh-btn{padding:8px 10px;font-size:11px}
+}
+
+/* P0-09 移动端：低频命令收进“更多”菜单，状态文字恢复显示，可点区域至少 36px */
+.mobile-more-btn{display:none}
+.top-actions{position:relative}
+.mobile-more-menu{
+  position:absolute;right:0;top:calc(100% + 8px);z-index:4000;min-width:154px;
+  padding:6px;background:#fff;border:1px solid #cfe0e7;border-radius:10px;
+  box-shadow:0 14px 34px rgba(15,23,42,.20);
+}
+.mobile-more-menu a,.mobile-more-menu button{
+  display:block;width:100%;padding:10px 12px;border:0;background:none;text-align:left;
+  font-size:13px;color:#123b42;border-radius:6px;text-decoration:none;cursor:pointer;
+}
+.mobile-more-menu a:hover,.mobile-more-menu button:hover{background:#eef7f9}
+@media (max-width:1120px){
+  #topbar{z-index:1400!important}
+  .top-actions .scenario-btn span:last-child,#mobile-more-btn span{display:inline!important}
+  .status-strip{
+    display:flex!important;align-items:center;flex-wrap:wrap;gap:6px;font-size:10px;
+    color:#31525c!important;background:#f4fafb!important;border-color:#d7e6ea!important;
+    padding:5px 10px!important;border-radius:8px!important;
+  }
+  .status-strip .police-chip,.status-strip .sep,.status-strip #last-update,.status-strip .gate-exit{display:none!important}
+}
+@media (max-width:560px){
+  .top-actions > a[href="/operations"],.top-actions > a[href="/agent"],.top-actions > #scenario-btn{display:none!important}
+  .mobile-more-btn{display:inline-flex!important;align-items:center;justify-content:center;min-height:36px;padding:8px 12px;font-size:12px}
+  .top-actions .scenario-btn.sixg-btn{min-height:36px;padding:8px 11px;font-size:12px}
+  .top-actions .refresh-btn{min-height:36px}
+}
+
+/* ---------- P1 任务首页：待办队列与移动导航 ---------- */
+.task-home .todo-queue{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:2px}
+.todo-chip{appearance:none;border:1px solid #dbe4ea;border-left-width:3px;border-radius:6px;background:#f8fbfd;padding:6px 2px;cursor:pointer;text-align:center;font:inherit;color:#20313c;transition:background .15s,border-color .15s}
+.todo-chip b{display:block;font-size:17px;line-height:1.2;font-variant-numeric:tabular-nums}
+.todo-chip span{display:block;font-size:9px;color:#5b7383;white-space:nowrap}
+.todo-chip.red{border-left-color:#e5484d}
+.todo-chip.orange{border-left-color:#f08c2e}
+.todo-chip.yellow{border-left-color:#e2b93b}
+.todo-chip.blue{border-left-color:#4f83cc}
+.todo-chip:hover{background:#eef5fa}
+.todo-chip.active{background:#e6f2f0;border-color:#0f766e;border-left-color:#0f766e}
+.todo-next{margin:8px 0 0;font-size:10.5px;line-height:1.55;color:#5b7383}
+#mobile-nav{display:none}
+@media (max-width:700px){
+  #mobile-nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:1350;background:#fff;border-top:1px solid #dbe4ea;box-shadow:0 -2px 10px rgba(15,35,50,.08);padding-bottom:env(safe-area-inset-bottom)}
+  #mobile-nav button{flex:1;border:0;background:transparent;padding:7px 0 6px;font:inherit;font-size:11px;color:#33505f;display:flex;flex-direction:column;align-items:center;gap:2px;min-height:48px}
+  #mobile-nav button i{font-style:normal;font-size:13px;font-weight:700;width:22px;height:22px;line-height:22px;border-radius:50%;background:#eef3f7;color:#0f766e}
+  #mobile-nav button:active i{background:#0f766e;color:#fff}
+  body{padding-bottom:56px}
+}
+
+/* 顶栏在中等宽度下只保留四类状态，避免与影像时间重复挤压 */
+@media (min-width:1121px) and (max-width:1680px){
+  .status-strip #last-update{display:none!important}
+  .status-strip{max-width:600px;overflow:hidden}
+  #data-status{overflow:hidden;text-overflow:ellipsis}
+}
+@media (max-width:700px){
+  #map-legend{display:none}
+}
+
+.detail-source{margin-top:8px;font-size:10px;color:#64748b;line-height:1.5;word-break:break-all}

@@ -2,7 +2,7 @@
 
 风险模型：
   风险分 = 100 × Σ(AHP权重_i × 归一化因子_i)
-  因子：类别严重度 / 异常数量 / 累计面积 / 复发性 / 地形 / 可达性 / 当前环境 / 数据置信度
+  因子：类别严重度 / 异常数量 / 累计面积 / 复发性 / 地形 / 可达性 / 当前环境 / 数据完备度
 
 AHP 权重由 MATLAB 计算（data/model_weights.json）；MATLAB 不可用时用默认权重。
 每次刷新会用最新气象、最新影像新鲜度重算，因此危险等级会随数据变化。
@@ -490,7 +490,7 @@ def build_hotspots(incidents: list[dict], police: list[dict], places: list[dict]
             "confidence": conf,
         }
 
-        # 核查优先级只使用“历史证据 + 可达性 + 数据置信度”，不把当前天气混入排序；
+        # 核查优先级只使用“历史证据 + 可达性 + 数据完备度”，不把当前天气混入排序；
         # 天气单独进入 current_natural_risk，避免把“历史高发”误读为“当前灾害高危”。
         priority_keys = ("severity", "count", "area", "recurrence", "terrain", "access", "confidence")
         psum = sum(weights.get(k, 0) for k in priority_keys) or 1.0
@@ -806,12 +806,12 @@ def run() -> dict:
     hotspots = build_hotspots(incidents, police, places, roads, weather, weights, scene)
     grid = build_risk_grid(incidents, police, places, roads, weather)
     try:
-        # 当前危险指数独立于历史核查优先级；预测使用 Open-Meteo 14 天预报。
+        # 综合筛查指数独立于历史核查优先级；预测使用 Open-Meteo 14 天预报。
         from app import current_risk
         current_risk.enrich_grid(grid, weather)
         current_risk.enrich_hotspots(hotspots, grid)
     except Exception as e:
-        grid["current_summary"] = {"error": str(e), "method": "当前危险指数计算失败"}
+        grid["current_summary"] = {"error": str(e), "method": "综合筛查指数计算失败"}
 
     # 等级变化（与上一次 summary 对比）
     prev = {}

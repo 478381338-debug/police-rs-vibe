@@ -1,4 +1,4 @@
-"""微软行星计算机（Microsoft Planetary Computer）爬虫 + Open-Meteo 实时气象。
+"""微软行星计算机（Microsoft Planetary Computer）爬虫 + Open-Meteo 气象数据。
 
 每次 refresh：
   1. 查询 Sentinel-2 / Landsat 最新场景（含云量、缩略图、直接可用瓦片 URL）
@@ -491,7 +491,7 @@ def fetch_weather() -> dict:
         "current": "temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,soil_moisture_0_to_10cm",
         "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max",
         "timezone": "Asia/Shanghai",
-        "forecast_days": 3,
+        "forecast_days": 7,
     }
     r = _request(url, params=params, timeout=45, tries=3)
     r.raise_for_status()
@@ -500,17 +500,33 @@ def fetch_weather() -> dict:
     points = []
     for i, row in enumerate(rows):
         base = WEATHER_POINTS[i] if i < len(WEATHER_POINTS) else {"name": f"点{i+1}", "lon": None, "lat": None}
+        current = row.get("current") or {}
+        offset = row.get("utc_offset_seconds")
+        # Open-Meteo 的 current.time 是请求时区（Asia/Shanghai）的本地时间；
+        # 另存 UTC 版本，供服务端计算数据年龄，避免把本地时间当成 UTC。
+        current_utc = None
+        if current.get("time"):
+            try:
+                dt = datetime.fromisoformat(str(current["time"]).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone(timedelta(seconds=int(offset or 0))))
+                current_utc = dt.astimezone(timezone.utc).isoformat()
+            except ValueError:
+                current_utc = None
         points.append({
             "name": base["name"],
             "lon": base["lon"],
             "lat": base["lat"],
             "elevation": row.get("elevation"),
-            "current": row.get("current") or {},
+            "timezone": row.get("timezone"),
+            "utc_offset_seconds": offset,
+            "current": current,
+            "current_time_utc": current_utc,
             "daily": row.get("daily") or {},
         })
     return {
         "fetched_at": datetime.now(timezone.utc).isoformat(),
-        "source": "Open-Meteo（实时气象，补充 MPC 自然数据）",
+        "source": "Open-Meteo（气象数据，补充 MPC 自然数据）",
         "points": points,
     }
 
@@ -548,7 +564,7 @@ def run(force: bool = False, on_step=None) -> dict:
     catalog = Client.open(STAC_URL)
     s2 = crawl_sentinel2(catalog, steps)
     landsat = crawl_landsat(catalog, steps)
-    _log("[3/4] 拉取 Open-Meteo 实时气象…", steps)
+    _log("[3/4] 拉取 Open-Meteo 气象数据…", steps)
     try:
         weather = fetch_weather()
         _log(f"      气象点：{len(weather.get('points', []))} 个", steps)

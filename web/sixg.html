@@ -162,7 +162,7 @@
 
       <section class="ts-panel patch-panel">
         <div class="panel-head">
-          <div><p class="eyebrow">CANDIDATES</p><h2>AI 候选图斑<button class="info-badge" type="button" data-info-title="AI 候选图斑" data-info="每个图斑包含置信度、估算面积、中心经纬度、变化类型与命中依据。置信度是规则融合分，不是概率；面积按像元换算；高置信图斑优先进入核查线索。被抑制的候选多为季节光照、云影或物候变化，补充影像后仍可能复活。" aria-label="AI 候选图斑说明">?</button></h2></div>
+          <div><p class="eyebrow">CANDIDATES</p><h2>AI 候选图斑<button class="info-badge" type="button" data-info-title="AI 候选图斑" data-info="每个图斑包含规则一致性分、像元估算面积、中心经纬度、变化类型与命中依据。规则一致性分是规则融合的演示评分，不是概率；面积按像元换算；分数较高的图斑优先进入核查线索。被抑制的候选多为季节光照、云影或物候变化，补充影像后仍可能复活。" aria-label="AI 候选图斑说明">?</button></h2></div>
           <span id="patch-count" class="panel-tag">--</span>
         </div>
         <div id="patch-list" class="patch-list"><p class="empty">加载中…</p></div>
@@ -180,7 +180,7 @@
 
       <section class="ts-panel case-panel">
         <div class="panel-head">
-          <div><p class="eyebrow">CASE DRAFT</p><h2>核查线索<button class="info-badge" type="button" data-info-title="核查线索" data-info="系统把最高置信图斑整理成待核查线索：案件编号、灾种、位置、面积、置信度、证据影像和可能适用的法条。线索只进入演示草稿，不写入生产案件库；法条为辅助匹配，最终定性由办案人员结合现场核查决定。" aria-label="核查线索说明">?</button></h2></div>
+          <div><p class="eyebrow">CASE DRAFT</p><h2>核查线索<button class="info-badge" type="button" data-info-title="核查线索" data-info="系统把规则一致性分最高的图斑整理成待核查线索：案件编号、灾种、位置、像元估算面积、规则一致性分、证据影像和可能适用的法条。线索只进入演示草稿，不写入生产案件库；法条为辅助匹配，最终定性由办案人员结合现场核查决定。" aria-label="核查线索说明">?</button></h2></div>
           <span id="case-status" class="panel-tag">--</span>
         </div>
         <div id="case-box" class="case-box"><p class="empty">等待推演…</p></div>

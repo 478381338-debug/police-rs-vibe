@@ -460,9 +460,9 @@ def _detect_tile(before: np.ndarray, after: np.ndarray, x0: int, y0: int, mode: 
         mean_score = float(score[index[:, 0], index[:, 1]].mean())
         area_px = len(pixels)
         change_class = "疑似采矿/取土" if delta_lum > 0.12 and area_px >= 150 else "裸土/建设扰动"
-        confidence = 0.62 + 0.22 * min(1.0, (delta_lum - 0.03) / 0.20) \
+        rule_consistency = 0.62 + 0.22 * min(1.0, (delta_lum - 0.03) / 0.20) \
             + 0.10 * min(1.0, area_px / 400) + 0.06 * min(1.0, mean_score / 0.8)
-        confidence = round(max(0.60, min(0.96, confidence)), 2)
+        rule_consistency = round(max(0.60, min(0.96, rule_consistency)), 2)
         rows.append({
             "bbox": [
                 2 * (x0 + min(xs)),
@@ -471,7 +471,7 @@ def _detect_tile(before: np.ndarray, after: np.ndarray, x0: int, y0: int, mode: 
                 2 * (max(ys) - min(ys) + 1),
             ],
             "area_ha": round(area_px * 4.76, 1),
-            "confidence": confidence,
+            "rule_consistency": rule_consistency,
             "class": change_class,
             "score": round(mean_score, 3),
             "delta_lum": round(delta_lum, 3),
@@ -540,13 +540,13 @@ def _full_detection() -> dict[str, Any]:
             mean_score = float(score[index[:, 0], index[:, 1]].mean())
             area_px = len(pixels)
             change_class = "疑似采矿/取土" if delta_lum > 0.12 and area_px >= 150 else "裸土/建设扰动"
-            confidence = 0.62 + 0.22 * min(1.0, (delta_lum - 0.03) / 0.20) \
+            rule_consistency = 0.62 + 0.22 * min(1.0, (delta_lum - 0.03) / 0.20) \
                 + 0.10 * min(1.0, area_px / 400) + 0.06 * min(1.0, mean_score / 0.8)
-            confidence = round(max(0.60, min(0.96, confidence)), 2)
+            rule_consistency = round(max(0.60, min(0.96, rule_consistency)), 2)
             rows.append({
                 "bbox": [min(xs) * 2, min(ys) * 2, (max(xs) - min(xs) + 1) * 2, (max(ys) - min(ys) + 1) * 2],
                 "area_ha": round(area_px * 4.76, 1),
-                "confidence": confidence,
+                "rule_consistency": rule_consistency,
                 "class": change_class,
                 "score": round(mean_score, 3),
                 "delta_lum": round(delta_lum, 3),
@@ -554,7 +554,7 @@ def _full_detection() -> dict[str, Any]:
                 "change": f"亮度 {delta_lum:+.3f} / 植被 {delta_exg:+.3f}",
             })
 
-        rows.sort(key=lambda item: (item["confidence"], item["area_ha"]), reverse=True)
+        rows.sort(key=lambda item: (item["rule_consistency"], item["area_ha"]), reverse=True)
         for idx, row in enumerate(rows, 1):
             row["id"] = f"P-{idx:02d}"
             x, y, w, h = row["bbox"]
@@ -602,11 +602,11 @@ def _detect(profile: str = "full") -> dict[str, Any]:
         if not rows_all:
             raise HTTPException(500, "演示影像未检出候选图斑")
 
-        # 按“候选置信度”给瓦片排序；没有候选的瓦片用正变化能量补位。
+        # 按“候选规则一致性”给瓦片排序；没有候选的瓦片用正变化能量补位。
         tile_rank: dict[int, float] = {}
         for row in rows_all:
             tile = _tile_of(row)
-            tile_rank[tile] = max(tile_rank.get(tile, 0.0), row["confidence"])
+            tile_rank[tile] = max(tile_rank.get(tile, 0.0), row["rule_consistency"])
         ranked = [tile for tile, _ in sorted(tile_rank.items(), key=lambda item: item[1], reverse=True)]
         for tile in _tile_order(base["before"], base["after"]):
             if tile not in ranked:
@@ -617,7 +617,7 @@ def _detect(profile: str = "full") -> dict[str, Any]:
         if not filtered:
             filtered = [dict(row) for row in rows_all]
             sent = [_tile_of(rows_all[0])]
-        filtered.sort(key=lambda item: (item["confidence"], item["area_ha"]), reverse=True)
+        filtered.sort(key=lambda item: (item["rule_consistency"], item["area_ha"]), reverse=True)
         for idx, row in enumerate(filtered, 1):
             row["id"] = f"P-{idx:02d}"
 
@@ -633,7 +633,7 @@ def _detect(profile: str = "full") -> dict[str, Any]:
 
         suffix = "" if profile == "full" else "_" + profile
         _render_assets(base["after_path"], filtered, base["score"], suffix)
-        high_confidence = sum(1 for row in filtered if row["confidence"] >= 0.80)
+        high_rule_consistency = sum(1 for row in filtered if row["rule_consistency"] >= 0.80)
         _DETECTION_CACHE[profile] = {
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "profile": profile,
@@ -649,8 +649,8 @@ def _detect(profile: str = "full") -> dict[str, Any]:
             "metrics": {
                 "baseline_patches": base["baseline_patches"],
                 "ai_patches": len(filtered),
-                "high_confidence": high_confidence,
-                "mean_confidence": round(sum(r["confidence"] for r in filtered) / len(filtered), 2) if filtered else 0,
+                "high_rule_consistency": high_rule_consistency,
+                "mean_rule_consistency": round(sum(r["rule_consistency"] for r in filtered) / len(filtered), 2) if filtered else 0,
                 "suppressed": base["suppressed"],
                 "threshold": base["threshold"],
                 "inference_ms": round(roi_ms, 1),
@@ -725,7 +725,7 @@ def _semantic_packet(detection: dict[str, Any], full_detection: dict[str, Any]) 
         round(float(lead.get("score", 0)), 4),
         round(float(lead.get("delta_lum", 0)), 4),
         round(float(lead.get("delta_exg", 0)), 4),
-        round(float(lead.get("confidence", 0)), 4),
+        round(float(lead.get("rule_consistency", 0)), 4),
         round(float(lead.get("area_ha", 0)), 1),
         round(bbox[0] / 1024, 4),
         round(bbox[1] / 512, 4),
@@ -737,7 +737,7 @@ def _semantic_packet(detection: dict[str, Any], full_detection: dict[str, Any]) 
         "type": "change-patch",
         "cls": lead["class"],
         "bbox": bbox,
-        "conf": lead["confidence"],
+        "conf": lead["rule_consistency"],
         "area_ha": lead["area_ha"],
         "desc": descriptor,
         "sha256": str(full_detection.get("image_sha256", ""))[:16],
@@ -747,7 +747,7 @@ def _semantic_packet(detection: dict[str, Any], full_detection: dict[str, Any]) 
     return {
         "mode": "semantic",
         "format": "TSF-1",
-        "fields": ["bbox", "class", "confidence", "area_ha", "descriptor9", "image_sha256"],
+        "fields": ["bbox", "class", "rule_consistency", "area_ha", "descriptor9", "image_sha256"],
         "feature_kb": feature_kb,
         "pixel_equivalent_mb": 1.6,
         "compression_ratio": round(1.6 * 1024 / feature_kb),
@@ -761,31 +761,31 @@ def _feedback(scenario: str, network: dict[str, Any], detection: dict[str, Any],
     kept = int(detection["metrics"]["ai_patches"])
     full_count = int(full_detection["metrics"]["ai_patches"])
     missed = max(0, full_count - kept)
-    mean_conf = float(detection["metrics"].get("mean_confidence") or 0)
+    mean_conf = float(detection["metrics"].get("mean_rule_consistency") or 0)
     uav_enabled = bool(network.get("params", {}).get("uav_enabled", True))
     if missed <= 0 and mean_conf >= 0.75:
         return {
             "status": "none",
             "trigger": "无需补传",
-            "detail": f"当前 {kept} 条线索平均置信度 {mean_conf:.2f}，覆盖完整。",
+            "detail": f"当前 {kept} 条线索平均规则一致性 {mean_conf:.2f}，覆盖完整。",
             "request": "无",
             "granted": False,
             "extra_tiles": 0,
             "extra_mb": 0.0,
             "extra_ms": 0.0,
             "recovered": 0,
-            "note": "AI 置信度与覆盖率均满足要求，不额外占用网络资源。",
+            "note": "AI 规则一致性与覆盖率均满足要求，不额外占用网络资源。",
         }
     uplink_mbps = max(18.0, float(network["kpi"]["avg_down_mbps"]) * 0.45)
     extra_mb = 1.6 if missed else 0.0
     extra_ms = round(extra_mb * 8 / uplink_mbps * 1000, 1)
-    trigger = "覆盖缺口" if missed else "置信度不足"
+    trigger = "覆盖缺口" if missed else "规则一致性不足"
     granted = bool(missed and (uav_enabled or scenario != "outage"))
     request = "经 NTN 补传 1 个高变化瓦片" if scenario == "outage" else "经当前切片补传 1 个高变化瓦片"
     return {
         "status": "granted" if granted else "pending",
         "trigger": trigger,
-        "detail": f"未回传区域仍有 {missed} 个候选，平均置信度 {mean_conf:.2f}；AI 请求补传。",
+        "detail": f"未回传区域仍有 {missed} 个候选，平均规则一致性 {mean_conf:.2f}；AI 请求补传。",
         "request": request,
         "granted": granted,
         "extra_tiles": 1 if granted else 0,
@@ -991,7 +991,7 @@ def _demo(scenario: str, params: dict[str, Any] | None = None) -> dict[str, Any]
         "location": "演示区域（内蒙古中部，Sentinel-2 T49TCG）",
         "center_lonlat": lead["center_lonlat"],
         "area_ha": lead["area_ha"],
-        "confidence": lead["confidence"],
+        "rule_consistency": lead["rule_consistency"],
         "evidence": [
             "2023-10-08 Sentinel-2 L2A",
             "2025-09-27 Sentinel-2 L2A",
@@ -1015,7 +1015,7 @@ def _demo(scenario: str, params: dict[str, Any] | None = None) -> dict[str, Any]
     if feedback.get("granted"):
         timeline.append({"t": 10, "phase": "AI", "level": "warn", "title": "AI 回馈网络", "detail": feedback["note"]})
     timeline.extend([
-        {"t": 12, "phase": "AI", "level": "ok", "title": "边缘变化检测完成", "detail": f"{plan['model']}，{final_detection['metrics']['ai_patches']} 个新增扰动候选，{final_detection['metrics']['high_confidence']} 个高置信，推理 {final_detection['metrics']['inference_ms']} ms"},
+        {"t": 12, "phase": "AI", "level": "ok", "title": "边缘变化检测完成", "detail": f"{plan['model']}，{final_detection['metrics']['ai_patches']} 个新增扰动候选，{final_detection['metrics']['high_rule_consistency']} 个高规则一致，推理 {final_detection['metrics']['inference_ms']} ms"},
         {"t": 18, "phase": "案件", "level": "warn", "title": "自动生成核查线索", "detail": f"{case_no} · {lead['class']} · {lead['area_ha']} 公顷"},
         {"t": 24, "phase": "法条", "level": "ok", "title": "法条与取证方向匹配", "detail": "；".join(f"{law['law']}{law['article']}" for law in laws[:2]) or "未命中法条"},
         {"t": 30, "phase": "报告", "level": "ok", "title": "核查报告生成", "detail": "包含影像、图斑、6G 网络指标、AI 编排、法条依据与处置建议"},
@@ -1087,7 +1087,7 @@ def _report(network: dict[str, Any], detection: dict[str, Any], plan: dict[str, 
 | 线索类型 | {case['hazard']} |
 | 中心坐标 | {case['center_lonlat'][0]:.5f}, {case['center_lonlat'][1]:.5f} |
 | 估算面积 | {case['area_ha']} 公顷 |
-| 模型置信度 | {case['confidence']:.2f} |
+| 模型规则一致性 | {case['rule_consistency']:.2f} |
 | 当前状态 | {case['status']} |
 
 ## 二、6G × AI 协同编排
@@ -1129,12 +1129,12 @@ def _report(network: dict[str, Any], detection: dict[str, Any], plan: dict[str, 
 ## 五、AI 变化检测
 
 - 规则基线候选：{metrics['baseline_patches']} 个
-- AI 保留新增扰动：{metrics['ai_patches']} 个（高置信 {metrics['high_confidence']} 个）
+- AI 保留新增扰动：{metrics['ai_patches']} 个（高置信 {metrics['high_rule_consistency']} 个）
 - 抑制光照/物候疑似误报：{metrics['suppressed']} 个
-- 平均置信度：{metrics['mean_confidence']}
+- 平均规则一致性：{metrics['mean_rule_consistency']}
 - 推理耗时：{metrics['inference_ms']} ms
 
-首选图斑 {lead['id']}：{lead['class']}，面积约 {lead['area_ha']} 公顷，置信度 {lead['confidence']:.2f}，{lead['change']}。
+首选图斑 {lead['id']}：{lead['class']}，面积约 {lead['area_ha']} 公顷，规则一致性 {lead['rule_consistency']:.2f}，{lead['change']}。
 
 ## 六、法条依据
 

@@ -24,6 +24,8 @@ from app import arrival
 from app import case_store as store
 from app import drone
 from app import legal
+from app import storage
+from app import warning_store
 from app.drone_models import DroneOptions
 
 router = APIRouter(prefix="/api", tags=["case-workbench"])
@@ -54,6 +56,22 @@ class CaseCreateIn(BaseModel):
     summary: str | None = None
     assignee_id: int | None = None
     due_at: str | None = None
+
+
+class CaseFromWarningIn(BaseModel):
+    assignee_id: int | None = None
+    due_at: str | None = Field(default=None, max_length=40)
+    title: str | None = Field(default=None, max_length=120)
+    summary: str | None = Field(default=None, max_length=2000)
+    draft: bool = False
+
+
+class CaseFeedbackIn(BaseModel):
+    verdict: Literal["confirmed", "excluded", "inconclusive"]
+    reason_code: str = Field(max_length=40)
+    note: str | None = Field(default=None, max_length=2000)
+    event_id: str | None = Field(default=None, max_length=60)
+    evidence_ids: list[str] | None = None
 
 
 class ArrivalTokenIn(BaseModel):
@@ -145,10 +163,36 @@ def login(body: LoginIn, request: Request, response: Response):
     return {"ok": True, "user": user, "expires_at": expires}
 
 
+class DemoLoginIn(BaseModel):
+    username: Literal["admin", "commander", "officer", "reviewer"]
+
+
 @router.get("/auth/me")
 def me(request: Request):
     user = optional_user(request)
-    return {"authenticated": bool(user), "user": user}
+    return {
+        "authenticated": bool(user),
+        "user": user,
+        "demo_mode": os.getenv("POLICE_DEMO_MODE", "1") != "0",
+    }
+
+
+@router.post("/auth/demo-login")
+def demo_login(body: DemoLoginIn, request: Request, response: Response):
+    if os.getenv("POLICE_DEMO_MODE", "1") == "0":
+        raise HTTPException(403, "演示模式已关闭")
+    passwords = {
+        "admin": "Admin@12345",
+        "commander": "Commander@12345",
+        "officer": "Officer@12345",
+        "reviewer": "Reviewer@12345",
+    }
+    user = store.authenticate(body.username, passwords[body.username])
+    if not user:
+        raise HTTPException(401, "演示账号不可用")
+    token, expires = store.create_session(user["id"], request.headers.get("user-agent"))
+    _set_session_cookie(response, request, token)
+    return {"ok": True, "user": user, "expires_at": expires}
 
 
 @router.post("/auth/logout")
@@ -223,6 +267,35 @@ def create_case(body: CaseCreateIn, user: dict = Depends(current_user)):
             body.summary,
             body.assignee_id,
             body.due_at,
+        )
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.get("/cases/by-warning-event/{event_id}")
+def case_by_warning_event(event_id: str, user: dict = Depends(current_user)):
+    case = warning_store.get_case_by_warning_event(event_id)
+    return {
+        "event_id": event_id,
+        "has_case": bool(case),
+        "case": case,
+        "note": "一个预警事件最多关联一个主案件；重复建案会被拒绝。",
+    }
+
+
+@router.post("/cases/from-warning-event/{event_id}")
+def case_from_warning_event(
+    event_id: str, body: CaseFromWarningIn, user: dict = Depends(current_user)
+):
+    try:
+        return warning_store.create_case_from_warning_event(
+            user,
+            event_id,
+            assignee_id=body.assignee_id,
+            due_at=body.due_at,
+            title=body.title,
+            summary=body.summary,
+            draft=body.draft,
         )
     except Exception as exc:
         _fail(exc)
@@ -341,10 +414,7 @@ async def upload_evidence(
     if lat is not None and not -90 <= lat <= 90:
         raise HTTPException(400, "纬度超出范围")
 
-    EVIDENCE_DIR = store.EVIDENCE_DIR
-    case_dir = EVIDENCE_DIR / case_id
-    case_dir.mkdir(parents=True, exist_ok=True)
-    tmp = case_dir / f".upload-{uuid.uuid4().hex}.part"
+    tmp = storage.new_temp()
     sha = hashlib.sha256()
     size = 0
     try:
@@ -359,14 +429,9 @@ async def upload_evidence(
                 sha.update(chunk)
                 out.write(chunk)
         digest = sha.hexdigest()
-        final = case_dir / f"{digest[:16]}_{filename}"
-        if final.exists():
-            tmp.unlink(missing_ok=True)
-        else:
-            tmp.replace(final)
-        rel = final.relative_to(store.config.ROOT).as_posix()
+        stored_path = storage.put_temp(case_id, filename, tmp, digest)
         result = store.add_evidence(
-            user, case_id, task_id, filename, rel, digest, size, mime,
+            user, case_id, task_id, filename, stored_path, digest, size, mime,
             captured_at, lon, lat, note,
         )
         return result
@@ -463,6 +528,37 @@ def verifications(limit: int = 500, user: dict = Depends(current_user)):
 @router.get("/verifications/stats")
 def verification_stats(user: dict = Depends(current_user)):
     return store.verification_stats(user)
+
+
+@router.post("/cases/{case_id}/feedback")
+def case_feedback(case_id: str, body: CaseFeedbackIn, user: dict = Depends(current_user)):
+    """复核后写入反馈；只有人工复核结论才能进入反证库/评测集候选。"""
+    try:
+        case = store.get_case(case_id, user)
+        evidence = case.get("evidence") or []
+        evidence_ids = body.evidence_ids or [item["id"] for item in evidence]
+        evidence_hashes = [item.get("sha256") for item in evidence if item.get("sha256")]
+        return warning_store.record_review_feedback(
+            user,
+            body.verdict,
+            body.reason_code,
+            event_id=body.event_id or case.get("warning_event_id"),
+            case_id=case_id,
+            note=body.note,
+            evidence_ids=evidence_ids,
+            evidence_hashes=evidence_hashes,
+        )
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.get("/cases/{case_id}/agent-trace")
+def case_agent_trace(case_id: str, user: dict = Depends(current_user)):
+    try:
+        store.get_case(case_id, user)
+    except Exception as exc:
+        _fail(exc)
+    return warning_store.get_agent_run_trace(case_id=case_id)
 
 
 @router.get("/cases/{case_id}/evidence-chain")
@@ -734,7 +830,7 @@ def _build_report_pdf(bundle: dict, qr_png: bytes) -> bytes:
             Paragraph(f"<b>承办人</b><br/>{_xml(bundle.get('assignee_name') or '待指派')}", cell),
         ], [
             Paragraph(f"<b>核查优先级</b><br/>{_xml(bundle.get('priority_label'))} · {float(bundle.get('priority_score') or 0):.1f}", cell),
-            Paragraph(f"<b>当前危险指数</b><br/>{_xml(bundle.get('current_danger_label'))} · {float(bundle.get('current_danger') or 0):.1f}", cell),
+            Paragraph(f"<b>综合筛查指数</b><br/>{_xml(bundle.get('current_danger_label'))} · {float(bundle.get('current_danger') or 0):.1f}", cell),
             Paragraph(f"<b>生成时间</b><br/>{_xml(generated[:19].replace('T', ' '))} UTC", cell),
         ]],
         colWidths=[5.8 * cm, 5.8 * cm, 5.8 * cm],
@@ -761,7 +857,7 @@ def _build_report_pdf(bundle: dict, qr_png: bytes) -> bytes:
         [Paragraph("核查优先级", cell), Paragraph(
             f"{float(bundle.get('priority_score') or 0):.2f} / 100（历史异常 AHP 加权；"
             "只回答先核查哪一处，不是灾害概率）", cell)],
-        [Paragraph("当前危险指数", cell), Paragraph(
+        [Paragraph("综合筛查指数", cell), Paragraph(
             f"{float(bundle.get('current_danger') or 0):.2f} / 100（当前/未来自然致灾因子 × 人口暴露；"
             "历史异常不参与该分数）", cell)],
     ]
@@ -936,7 +1032,7 @@ def _build_report_pdf(bundle: dict, qr_png: bytes) -> bytes:
     story.append(Paragraph("七、边界与免责声明", h2))
     story.append(Paragraph(
         "1. 本报告是软件原型输出，不是公安机关正式文书，不构成立案、处罚、灾害预警或司法鉴定意见。"
-        "2. 核查优先级来自 53 个历史异常图斑的 AHP 排序，不代表灾害发生概率；当前危险指数来自公开气象、"
+        "2. 核查优先级来自 53 个历史异常图斑的 AHP 排序，不代表灾害发生概率；综合筛查指数来自公开气象、"
         "NDVI、地形和人口暴露，是情景估计，不是校准概率。"
         "3. 公开数据可能存在云量、重访周期、分辨率、行政边界和人口统计误差；现场核查结论优先于模型输出。"
         "4. 报告中的 SHA-256 仅用于文件完整性比对，不替代法定电子签章、时间戳或证据保管链。"

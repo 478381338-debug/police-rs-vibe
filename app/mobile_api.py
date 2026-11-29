@@ -16,7 +16,7 @@ from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
 from app import case_store as store
-from app import config
+from app import storage
 from app.case_api import ALLOWED_EXT, ALLOWED_MIME, MAX_EVIDENCE_BYTES, _mime_for, _safe_name
 
 router = APIRouter(prefix="/api/mobile", tags=["mobile-checkin"])
@@ -60,8 +60,7 @@ async def _save_upload(
     mime = _mime_for(filename, upload.content_type)
     if mime not in ALLOWED_MIME:
         raise ValueError(f"不支持的文件 MIME：{mime}")
-    store.EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = store.EVIDENCE_DIR / f".mobile-{uuid.uuid4().hex}.part"
+    tmp = storage.new_temp()
     digest = hashlib.sha256()
     size = 0
     try:
@@ -78,12 +77,7 @@ async def _save_upload(
         if size == 0:
             raise ValueError("空文件不能作为证据")
         sha256 = digest.hexdigest()
-        final = store.EVIDENCE_DIR / f"{sha256[:16]}_{filename}"
-        if final.exists():
-            tmp.unlink(missing_ok=True)
-        else:
-            tmp.replace(final)
-        stored_path = str(final.relative_to(config.ROOT)) if config.ROOT in final.parents else str(final)
+        stored_path = storage.put_temp(case_id, filename, tmp, sha256)
     except Exception:
         tmp.unlink(missing_ok=True)
         raise

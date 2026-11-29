@@ -70,7 +70,7 @@ class AgentToolTests(unittest.TestCase):
         with patch.object(agent_api, "_audit"):
             result = agent_api.run_agent("YT-E-2026-002 涉及哪些法条、缺什么证据？", USER)
         self.assertEqual(result["intent"], "compliance")
-        self.assertIn("负样本", result["answer"])
+        self.assertTrue(any(x in result["answer"] for x in ("待复核", "待补资料", "法制复核")))
         self.assertIn("草稿", result["answer"])
         self.assertIn("非法占用农用地", result["answer"])
         self.assertIn("不能反过来给农田清表定性", result["answer"])

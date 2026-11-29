@@ -2,7 +2,7 @@
 
 模型定位
 --------
-这是一个“早期预警指数”，不是确定性的灾害预报。它把实时/预报气象、地形、
+这是一个“早期预警指数”，不是确定性的灾害预报。它把当前/预报气象、地形、
 历史异常密度与可达性，映射成 0~100 的危险系数，并用红/橙/黄/蓝分级。
 
 方法
@@ -509,6 +509,12 @@ def _score(hazard: str, ctx: dict) -> dict:
     hist = ctx["hist_count"]
     rain3 = ctx.get("rain_3d", 0)
     rain7 = ctx.get("rain_7d", 0)
+    # 窗口不可用时按“无数据”处理：剔除因子并重新归一权重，而不是把缺失当 0 毫米。
+    rain3_ok = bool(ctx.get("rain_3d_available", rain3 is not None))
+    rain7_ok = bool(ctx.get("rain_7d_available", rain7 is not None))
+    rain3 = float(rain3 or 0)
+    rain7 = float(rain7 or 0)
+    rain3_eff = rain3 if rain3_ok else 0
 
     f: dict[str, tuple[float, float]] = {}  # key -> (membership, weight)
 
@@ -528,7 +534,7 @@ def _score(hazard: str, ctx: dict) -> dict:
         f = {
             "slope": (sigmoid(slope, 0.18, 16), 0.28),
             "rain3": (clamp(rain3 / 100), 0.24),
-            "intensity": (clamp(max(precip, rain3 / 3) / 40), 0.14),
+            "intensity": (clamp(max(precip, rain3_eff / 3) / 40), 0.14),
             "rain7": (clamp(rain7 / 180), 0.08),
             "soil": (clamp(soil / 0.35), 0.12),
             "hist": (clamp(hist / 5), 0.08),
@@ -539,7 +545,7 @@ def _score(hazard: str, ctx: dict) -> dict:
         f = {
             "slope": (sigmoid(slope, 0.16, 14), 0.22),
             "rain3": (clamp(rain3 / 100), 0.25),
-            "intensity": (clamp(max(precip, rain3 / 3) / 40), 0.15),
+            "intensity": (clamp(max(precip, rain3_eff / 3) / 40), 0.15),
             "rain7": (clamp(rain7 / 180), 0.06),
             "soil": (clamp(soil / 0.35), 0.12),
             "hist": (clamp(hist / 5), 0.08),
@@ -549,7 +555,7 @@ def _score(hazard: str, ctx: dict) -> dict:
     elif hazard == "flood_risk":
         f = {
             "rain3": (clamp(rain3 / 120), 0.30),
-            "intensity": (clamp(max(precip, rain3 / 3) / 50), 0.18),
+            "intensity": (clamp(max(precip, rain3_eff / 3) / 50), 0.18),
             "soil": (clamp(soil / 0.40), 0.15),
             "lowland": (1 - clamp((elev - 800) / 1200), 0.15),
             "flat": (1 - clamp(slope / 15), 0.10),
@@ -584,6 +590,11 @@ def _score(hazard: str, ctx: dict) -> dict:
             "ndvi": (1 - clamp(ndvi / 0.60), 0.15),
         }
 
+    if not rain3_ok:
+        f.pop("rain3", None)
+    if not rain7_ok:
+        f.pop("rain7", None)
+
     total_w = sum(w for _, w in f.values()) or 1.0
     score = 100.0 * sum(v * w / total_w for v, w in f.values())
     score = round(clamp(score, 0, 100), 1)
@@ -595,7 +606,9 @@ def _score(hazard: str, ctx: dict) -> dict:
     } for k, (v, w) in f.items()]
     factors.sort(key=lambda x: x["contribution"], reverse=True)
     return {"score": score, "level": lv["key"], "level_label": lv["label"],
-            "color": lv["color"], "factors": factors, "memberships": {k: round(v, 3) for k, (v, _) in f.items()}}
+            "color": lv["color"], "factors": factors,
+            "rain_3d_available": rain3_ok, "rain_7d_available": rain7_ok,
+            "memberships": {k: round(v, 3) for k, (v, _) in f.items()}}
 
 
 def _reasons(hazard: str, factors: list[dict]) -> list[str]:

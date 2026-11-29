@@ -92,7 +92,7 @@
       ["边缘推理", num(plan.compute_ms, 1), "ms"],
       ["节省带宽", num(plan.bandwidth_saved_pct, 0), "%"],
       ["高清瓦片", (plan.tiles_sent == null ? "--" : plan.tiles_sent) + "/" + (plan.tiles_total == null ? "--" : plan.tiles_total), ""],
-      ["置信线索", num(caseData.confidence, 2), ""]
+      ["规则一致线索", num(caseData.rule_consistency, 2), ""]
     ];
     $("sixg-network").innerHTML = kpis.map(function (k) {
       return '<div class="sixg-kpi"><small>' + esc(k[0]) + "</small><b>" + esc(k[1]) +
@@ -119,7 +119,7 @@
       '<div class="lead-row">' +
         '<span>类型 <b class="am">' + esc(c.hazard || lead.class || "待核查") + "</b></span>" +
         "<span>面积 <b>" + num(c.area_ha) + " ha</b></span>" +
-        "<span>置信 <b>" + num(c.confidence, 2) + "</b></span>" +
+        "<span>规则一致 <b>" + num(c.rule_consistency, 2) + "</b></span>" +
         "<span>状态 <b>" + esc(c.status || "待核查") + "</b></span>" +
       "</div>" +
       '<div class="lead-row" style="margin-top:5px">' +

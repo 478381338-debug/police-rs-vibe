@@ -15,3 +15,4 @@ tools/
 学习图片.jpg
 public_url*.txt
 deploy/huggingface/
+_tmp/

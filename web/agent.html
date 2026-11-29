@@ -28,11 +28,11 @@
         <p id="agent-login-error" class="form-error" role="alert"></p>
         <button type="submit" class="btn btn-primary btn-block">进入智能体</button>
       </form>
-      <div class="demo-box">
+      <div class="demo-box" id="agent-demo-box" hidden>
         <div class="demo-head"><b>演示账号</b><span>只读工具，不会自动建案或派单</span></div>
         <div class="demo-grid">
-          <button type="button" class="demo-chip" data-user="commander" data-pass="Commander@12345"><b>指挥员</b><span>commander</span></button>
-          <button type="button" class="demo-chip" data-user="reviewer" data-pass="Reviewer@12345"><b>复核员</b><span>reviewer</span></button>
+          <button type="button" class="demo-chip" data-user="commander"><b>指挥员</b><span>commander</span></button>
+          <button type="button" class="demo-chip" data-user="reviewer"><b>复核员</b><span>reviewer</span></button>
         </div>
       </div>
       <p class="demo-note">没有模型 token 也能用：默认是工作流模式。需要模型改写时在服务端设置 <code>POLICE_AGENT_LLM_ENABLED=1</code>。</p>

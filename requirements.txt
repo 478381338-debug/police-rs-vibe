@@ -11,3 +11,6 @@ python-multipart==0.0.33
 rasterio==1.4.3
 reportlab==5.1.0
 PyYAML==6.0.3
+psycopg[binary,pool]==3.3.9
+redis==8.1.0
+esdk-obs-python==3.26.6

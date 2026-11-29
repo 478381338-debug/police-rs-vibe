@@ -13,6 +13,7 @@ import threading
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -28,18 +29,22 @@ from pydantic import BaseModel
 from app import agent_api
 from app import aircase_api
 from app import arrival_api
+from app import cache
 from app import case_api
 from app import case_store
 from app import config
+from app import db
 from app import drone_api
 from app import imagery_watch
 from app import legal_api
+from app import mcp_http
 from app import mobile_api
 from app import operations_api
 from app import risk as risk_model
 from app import scenario
 from app import security
 from app import sixg_api
+from app import storage
 from app import yantai_api
 
 ROOT = config.ROOT
@@ -266,50 +271,25 @@ def _safe_next(value: str | None) -> str:
     return value
 
 
-# 访问口令失败计数：按“客户端地址 + 账号”统计滑动窗口内的失败次数。
-# 单进程 uvicorn 下用内存即可；多 worker 部署需要换成 Redis 等共享存储。
-_gate_failures: dict[str, list[float]] = {}
-_gate_failures_lock = threading.Lock()
-
-
+# 访问口令失败计数：按“客户端地址 + 账号”统计，多 worker 下走共享缓存。
 def _gate_client_key(request: Request, username: str) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    host = forwarded or (request.client.host if request.client else "unknown")
+    host = security._client_ip(request)
     return f"{host}|{username.strip().lower()[:64]}"
-
-
-def _gate_prune(now: float) -> None:
-    for key in [k for k, v in _gate_failures.items() if not v or now - v[-1] > _GATE_LOCK_SECONDS]:
-        _gate_failures.pop(key, None)
 
 
 def _gate_lock_left(key: str) -> int:
     """返回剩余锁定秒数；0 表示未锁定。"""
-    now = time.time()
-    with _gate_failures_lock:
-        stamps = [t for t in _gate_failures.get(key, []) if now - t < _GATE_LOCK_SECONDS]
-        if stamps:
-            _gate_failures[key] = stamps
-        else:
-            _gate_failures.pop(key, None)
-        if len(stamps) < _GATE_MAX_FAILS:
-            return 0
-        return max(1, int(_GATE_LOCK_SECONDS - (now - stamps[-1])))
+    if cache.get_int(f"gate:{key}") < _GATE_MAX_FAILS:
+        return 0
+    return max(1, cache.ttl(f"gate:{key}"))
 
 
 def _gate_note_failure(key: str) -> None:
-    now = time.time()
-    with _gate_failures_lock:
-        stamps = [t for t in _gate_failures.get(key, []) if now - t < _GATE_LOCK_SECONDS]
-        stamps.append(now)
-        _gate_failures[key] = stamps
-        if len(_gate_failures) > 4096:
-            _gate_prune(now)
+    cache.incr(f"gate:{key}", _GATE_LOCK_SECONDS, refresh=True)
 
 
 def _gate_clear_failures(key: str) -> None:
-    with _gate_failures_lock:
-        _gate_failures.pop(key, None)
+    cache.delete(f"gate:{key}")
 
 
 def _gate_reject(request: Request, next_url: str, message: str, status: int, retry_after: int = 0) -> Response:
@@ -349,9 +329,9 @@ async def _access_gate(request: Request, call_next):
         return await call_next(request)
     if path in ("/api/health", "/api/health/ready"):
         return await call_next(request)
-    # AgentArts/MCP 用服务令牌访问；这里放行给 agent_api.agent_auth 校验，
-    # 不能让它被站点口令页拦掉。
-    if path.startswith("/api/agent/"):
+    # AgentArts/MCP 用服务令牌访问；这里放行给 agent_api.agent_auth / mcp 鉴权
+    # 中间件校验，不能让它被站点口令页拦掉。
+    if path.startswith("/api/agent/") or path.startswith("/api/mcp"):
         return await call_next(request)
     if _gate_ok(request):
         return await call_next(request)
@@ -513,6 +493,24 @@ def yantai_page():
     )
 
 
+@app.get("/yantai/p07")
+def yantai_p07_page():
+    """P07 采石群动态三维沙盘：识别结果实时生成场景，不使用静态渲染图。"""
+    return FileResponse(
+        WEB / "p07-sandbox.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+
+@app.get("/yantai/p07/real")
+def yantai_p07_real_page():
+    """P07 实景三维沙盘：Blender 生成的真实建筑 GLB，旋绕查看村落与采石场。"""
+    return FileResponse(
+        WEB / "p07-real.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+
 @app.get("/aircase")
 def aircase_page():
     """空中办案：卫星初筛 → 无人机同机位精查 → 变化测量意见（新增页面）。"""
@@ -565,6 +563,7 @@ async def imagery_watch_refresh(request: Request, days: int = 14, cloud_max: flo
 
 app.include_router(case_api.router)
 app.include_router(agent_api.router)
+app.include_router(mcp_http.router)
 app.include_router(mobile_api.router)
 app.include_router(arrival_api.router)
 app.include_router(drone_api.router)
@@ -800,10 +799,13 @@ def _read_json(name: str, default=None):
 
 @app.get("/api/health")
 def health():
-    db_ok = case_store.DB_PATH.exists()
-    evidence_ok = case_store.EVIDENCE_DIR.exists() and os.access(case_store.EVIDENCE_DIR, os.W_OK)
+    db_state = db.health()
+    storage_state = storage.health()
+    cache_state = cache.health()
+    db_ok = bool(db_state.get("ok"))
+    evidence_ok = bool(storage_state.get("ok"))
     key_ok = case_store.EVIDENCE_KEY_PATH.exists()
-    status = "ok" if db_ok and evidence_ok else "degraded"
+    status = "ok" if db_ok and evidence_ok and cache_state.get("ok") else "degraded"
     return {
         "status": status,
         "version": APP_VERSION,
@@ -811,10 +813,14 @@ def health():
         "uptime_s": round(time.time() - APP_STARTED, 1),
         "data_ready": (DATA / "hotspots.geojson").exists(),
         "db": "ok" if db_ok else "missing",
+        "db_backend": db_state.get("backend"),
+        "db_detail": db_state.get("detail", ""),
+        "storage": storage_state,
+        "cache": cache_state,
         "evidence_dir": "ok" if evidence_ok else "unwritable",
         "evidence_key": "present" if key_ok else "missing",
         "demo_mode": os.getenv("POLICE_DEMO_MODE", "1").strip().lower() not in {"0", "false", "no", "off"},
-        "refresh": _LAST_REFRESH,
+        "refresh": cache.get_json("refresh:state") or _LAST_REFRESH,
     }
 
 
@@ -836,7 +842,7 @@ def get_config():
         "weather_points": config.WEATHER_POINTS,
         "data_sources": [
             {"name": "Microsoft Planetary Computer", "type": "遥感/自然数据", "url": "https://planetarycomputer.microsoft.com/"},
-            {"name": "Open-Meteo", "type": "实时气象/高程", "url": "https://open-meteo.com/"},
+            {"name": "Open-Meteo", "type": "气象数据/高程", "url": "https://open-meteo.com/"},
             {"name": "OpenStreetMap", "type": "公开警务设施/道路", "url": "https://www.openstreetmap.org/"},
             {"name": "青山卫士任务二检测结果", "type": "历史异常（53 图斑）", "url": ""},
             {"name": "ArcGIS Pro", "type": "专题图导出", "url": ""},
@@ -851,22 +857,68 @@ def get_config():
 
 @app.get("/api/summary")
 def summary():
-    return _read_json("summary.json", {})
+    doc = _read_json("summary.json", {})
+    cs = doc.get("current_risk") or {}
+    return _with_contract(
+        doc,
+        as_of=cs.get("updated_at") or doc.get("updated_at"),
+        source="risk.run（历史异常 + 自然条件筛查）",
+        run_id=cs.get("run_id"),
+        quality={"status": "usable", "label_quality": "weak_retrospective",
+                 "rain_window": (cs.get("rain_window") or {}).get("status")},
+        limitations=["历史异常为弱标签检测结果", "核查排序分不是灾害或违法概率"],
+    )
 
 
 @app.get("/api/hotspots")
 def hotspots():
-    return _read_json("hotspots.geojson", {"type": "FeatureCollection", "features": []})
+    doc = _read_json("hotspots.geojson", {"type": "FeatureCollection", "features": []})
+    sm = _read_json("summary.json", {})
+    cs = sm.get("current_risk") or {}
+    return _with_contract(
+        doc,
+        as_of=cs.get("updated_at") or sm.get("updated_at"),
+        source="risk.run（历史异常聚类 + 7 因子 AHP）",
+        run_id=cs.get("run_id"),
+        quality={"status": "weak_retrospective"},
+        limitations=["核查排序分只用于排序", "不是灾害或违法概率"],
+    )
 
 
 @app.get("/api/incidents")
 def incidents():
-    return _read_json("incidents.geojson", {"type": "FeatureCollection", "features": []})
+    doc = _read_json("incidents.geojson", {"type": "FeatureCollection", "features": []})
+    sm = _read_json("summary.json", {})
+    cs = sm.get("current_risk") or {}
+    return _with_contract(
+        doc,
+        as_of=cs.get("updated_at") or sm.get("updated_at"),
+        source="青山卫士任务二历史检测结果",
+        run_id=cs.get("run_id"),
+        quality={"status": "weak_retrospective"},
+        limitations=["历史检测结果为弱标签", "不是违法认定"],
+    )
 
 
 @app.get("/api/risk-grid")
 def risk_grid():
-    return _read_json("risk_grid.geojson", {"type": "FeatureCollection", "features": []})
+    doc = _read_json("risk_grid.geojson", {"type": "FeatureCollection", "features": []})
+    cs = doc.get("current_summary") or {}
+    rain = cs.get("rain_window") or {}
+    ok = rain.get("status") == "ok_7d"
+    return _with_contract(
+        doc,
+        as_of=cs.get("updated_at"),
+        source="app.current_risk.enrich_grid（Open-Meteo + GFS 集合 + MODIS NDVI + 人口暴露）",
+        run_id=cs.get("run_id"),
+        version="current-risk-v1",
+        quality={"status": "usable" if ok else "degraded",
+                 "rain_window": rain.get("status"),
+                 "weather_points": cs.get("weather_points"),
+                 "probability_type": (cs.get("probability") or {}).get("type")},
+        limitations=["综合筛查指数不是确定性预报", "集合频率不是校准概率",
+                     "5 个气象点映射 180 格网，不代表 180 个独立站点"],
+    )
 
 
 @app.get("/api/police")
@@ -891,12 +943,233 @@ def aoi():
 
 @app.get("/api/scenes")
 def scenes():
-    return _read_json("mpc_scenes.json", {})
+    doc = _read_json("mpc_scenes.json", {})
+    items = []
+    for key in ("sentinel2", "landsat"):
+        for item in doc.get(key) or []:
+            items.append((key, item))
+    latest_key, latest = max(items, key=lambda kv: str(kv[1].get("datetime") or ""), default=(None, {}))
+    as_of = latest.get("datetime")
+    age_d = _age_hours(as_of)
+    age_d = round(age_d / 24.0, 1) if age_d is not None else None
+    return _with_contract(
+        doc,
+        as_of=as_of,
+        source="Microsoft Planetary Computer（Sentinel-2 / Landsat 逐景目录）",
+        run_id=doc.get("fetched_at"),
+        version="mpc-scenes-v1",
+        quality={"status": _grade_status(age_d, 3, 14), "age_days": age_d,
+                 "platform": latest_key, "cloud_cover": latest.get("cloud_cover")},
+        limitations=["逐景目录不等于已做辐射与几何校正的可用影像", "云量需逐景复核"],
+    )
 
 
 @app.get("/api/weather")
 def weather():
-    return _read_json("weather.json", {})
+    doc = _read_json("weather.json", {})
+    points = doc.get("points") or []
+    valid = [p.get("current_time_utc") or (p.get("current") or {}).get("time") for p in points]
+    valid = [v for v in valid if v]
+    as_of = max(valid, key=lambda v: str(v)) if valid else doc.get("fetched_at")
+    days = max((len((p.get("daily") or {}).get("time") or []) for p in points), default=0)
+    return _with_contract(
+        doc,
+        as_of=as_of,
+        source="Open-Meteo（当前气象 + 逐日预报）",
+        run_id=doc.get("fetched_at"),
+        version="open-meteo-forecast",
+        quality={"status": _grade_status(_age_hours(as_of), 6, 24),
+                 "forecast_days_available": days,
+                 "real_time_claim_allowed": bool(_age_hours(as_of) is not None and _age_hours(as_of) <= 24),
+                 "issue_at": None},
+        limitations=["起报时间未由上游提供，以抓取时间替代", "5 个采样点不代表区域面平均"],
+    )
+
+
+def _parse_iso(value):
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except Exception:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _age_hours(value):
+    dt = _parse_iso(value)
+    if dt is None:
+        return None
+    return round((datetime.now(timezone.utc) - dt).total_seconds() / 3600.0, 1)
+
+
+def _grade_status(age, ok_limit, warn_limit):
+    if age is None:
+        return "missing"
+    if age <= ok_limit:
+        return "ok"
+    if age <= warn_limit:
+        return "warn"
+    return "stale"
+
+
+_STATUS_TEXT = {"ok": "正常", "warn": "需注意", "stale": "过期", "missing": "缺失"}
+
+
+def _age_text(age, unit="小时"):
+    if age is None:
+        return "无时间戳"
+    if unit == "天":
+        return f"{age:.1f} 天前"
+    return f"{age:.1f} 小时前"
+
+
+def _fmt_local(value, tz="Asia/Shanghai"):
+    dt = _parse_iso(value)
+    if dt is None:
+        return str(value or "--")
+    return dt.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M")
+
+
+def _contract(as_of, source, run_id=None, version=None, quality=None, limitations=None):
+    """统一数据契约：时间、来源、运行号、版本、质量与限制。
+
+    旧字段保留兼容；前端可只读 data_contract，不需要解析各数据集私有结构。
+    """
+    age = _age_hours(as_of)
+    return {
+        "as_of": as_of,
+        "source_age_hours": age,
+        "analysis_run_id": run_id,
+        "run_id": run_id,
+        "model_version": version or APP_VERSION,
+        "source": source,
+        "quality": quality or {"status": "not_evaluated"},
+        "limitations": limitations or [],
+    }
+
+
+def _with_contract(doc, **kwargs):
+    contract = _contract(**kwargs)
+    doc["data_contract"] = contract
+    for key in ("as_of", "source_age_hours", "analysis_run_id", "run_id",
+                "model_version", "source", "quality", "limitations"):
+        doc.setdefault(key, contract[key])
+    return doc
+
+
+@app.get("/api/data-status")
+def data_status():
+    """四个独立状态：服务 / 影像 / 气象 / 模型。
+
+    单一“在线·可核查”会把服务在线误读成数据可信。各状态只描述自身
+    时间戳与新鲜度，不合并成总分。
+    """
+    now = datetime.now(timezone.utc)
+    scenes = _read_json("mpc_scenes.json", {})
+    weather_doc = _read_json("weather.json", {})
+    grid = _read_json("risk_grid.geojson", {})
+    summary_doc = _read_json("summary.json", {})
+
+    # 影像：取 Sentinel-2 / Landsat 最新一景
+    imagery_items = []
+    for key in ("sentinel2", "landsat"):
+        items = scenes.get(key) or []
+        if items:
+            latest = max(items, key=lambda x: str(x.get("datetime") or ""))
+            imagery_items.append((key, latest))
+    imagery = {"status": "missing", "label": "影像缺失", "as_of": None,
+               "age_days": None, "source": None,
+               "detail": "未找到 Sentinel-2 / Landsat 景列表"}
+    if imagery_items:
+        key, latest = max(
+            imagery_items,
+            key=lambda kv: _parse_iso(kv[1].get("datetime")) or datetime.min.replace(tzinfo=timezone.utc),
+        )
+        as_of = latest.get("datetime")
+        age_h = _age_hours(as_of)
+        age_d = round(age_h / 24.0, 1) if age_h is not None else None
+        status = _grade_status(age_d, 3, 14)
+        src = "Sentinel-2" if key == "sentinel2" else "Landsat"
+        imagery = {
+            "status": status,
+            "label": f"影像{_STATUS_TEXT[status]}",
+            "as_of": as_of,
+            "age_days": age_d,
+            "source": src,
+            "cloud_cover": latest.get("cloud_cover"),
+            "detail": f"{src} 最近一景 {_age_text(age_d, '天')}（阈值 3/14 天）",
+        }
+
+    # 气象：有效时间（current.time）与抓取时间分开；起报时间 Open-Meteo 未提供
+    points = weather_doc.get("points") or []
+    valid_times = [(p.get("current_time_utc") or (p.get("current") or {}).get("time")) for p in points]
+    valid_times = [t for t in valid_times if t]
+    valid_at = max(valid_times, key=lambda t: str(t)) if valid_times else None
+    fetched_at = weather_doc.get("fetched_at")
+    age_valid = _age_hours(valid_at)
+    age_fetch = _age_hours(fetched_at)
+    status = _grade_status(age_valid, 6, 24)
+    daily_days = max((len((p.get("daily") or {}).get("time") or []) for p in points), default=0)
+    weather_status = {
+        "status": status,
+        "label": f"气象{_STATUS_TEXT[status]}",
+        "as_of": valid_at,
+        "age_hours": age_valid,
+        "fetched_at": fetched_at,
+        "fetched_age_hours": age_fetch,
+        "issue_at": None,
+        "issue_note": "Open-Meteo 响应未给出起报时间，以抓取时间替代；不可当作起报时效。",
+        "forecast_days_available": daily_days,
+        "real_time_claim_allowed": bool(age_valid is not None and age_valid <= 24),
+        "detail": (
+            f"有效时间 {_fmt_local(valid_at)} · {_age_text(age_valid)}"
+            + ("" if age_valid is not None and age_valid <= 24 else "（超过 24 小时，不能称实时）")
+        ),
+    }
+
+    # 模型：综合筛查指数产物时间
+    cs = grid.get("current_summary") or {}
+    model_at = cs.get("updated_at") or cs.get("run_id")
+    age_model = _age_hours(model_at)
+    mstatus = _grade_status(age_model, 24, 72)
+    model_status = {
+        "status": mstatus,
+        "label": f"模型{_STATUS_TEXT[mstatus]}",
+        "as_of": model_at,
+        "age_hours": age_model,
+        "run_id": cs.get("run_id") or model_at,
+        "grid_features": len(grid.get("features") or []),
+        "ndvi_generated_at": (cs.get("ndvi") or {}).get("generated_at"),
+        "rain_window": cs.get("rain_window"),
+        "detail": f"综合筛查指数 {_fmt_local(cs.get('updated_at'))} · {_age_text(age_model)}（阈值 24/72 小时）",
+    }
+
+    # 服务：能返回本响应即在线；数据库/存储只做附注
+    service_status = {
+        "status": "ok",
+        "label": "服务正常",
+        "as_of": now.isoformat(),
+        "version": APP_VERSION,
+        "uptime_s": round(time.time() - APP_STARTED, 1),
+        "data_ready": (DATA / "hotspots.geojson").exists(),
+        "demo_mode": os.getenv("POLICE_DEMO_MODE", "1").strip().lower() not in {"0", "false", "no", "off"},
+        "detail": f"{APP_VERSION} · 数据目录{'就绪' if (DATA / 'hotspots.geojson').exists() else '缺失'}",
+    }
+
+    return {
+        "now": now.isoformat(),
+        "service": service_status,
+        "imagery": imagery,
+        "weather": weather_status,
+        "model": model_status,
+        "thresholds": {
+            "imagery_days": {"ok": 3, "warn": 14},
+            "weather_hours": {"ok": 6, "warn": 24},
+            "model_hours": {"ok": 24, "warn": 72},
+        },
+        "revision": (grid.get("current_summary") or {}).get("run_id") or summary_doc.get("updated_at"),
+    }
 
 
 @app.get("/api/catalog")
@@ -1083,8 +1356,20 @@ def api_ndvi():
     d = _external_json("ndvi_grid.json", None)
     if not d:
         return {"available": False, "message": "尚未提取 NDVI；运行 python -m crawler.ndvi_daily"}
-    return {k: d.get(k) for k in ("source", "provider", "generated_at", "composite_dates",
-                                  "grid_count", "valid_count", "fallback_count", "note", "cells")}
+    out = {k: d.get(k) for k in ("source", "provider", "generated_at", "composite_dates",
+                                 "grid_count", "valid_count", "fallback_count", "note", "cells")}
+    valid = d.get("valid_count")
+    total = d.get("grid_count")
+    return _with_contract(
+        out,
+        as_of=d.get("generated_at"),
+        source=f"MODIS NDVI（{d.get('provider') or 'Microsoft Planetary Computer'}）",
+        run_id=f"ndvi-{d.get('generated_at') or 'unknown'}",
+        version="ndvi-16d-v1",
+        quality={"status": "usable" if valid and total else "degraded",
+                 "valid_fraction": round(valid / total, 3) if valid and total else None},
+        limitations=["16 天合成窗口，不是当日影像", "云与缺测由回退值补齐时需看 fallback_count"],
+    )
 
 
 @app.get("/api/verification-samples")
@@ -1092,7 +1377,18 @@ def api_verification_samples():
     """本地历史异常样本 + 背景对照；弱标签，不宣称预报精度。"""
     from app import samples as sample_store
     r = sample_store.load()
-    return {"summary": r.get("summary") or {}, "features": r.get("features") or []}
+    sm = r.get("summary") or {}
+    return _with_contract(
+        {"summary": sm, "features": r.get("features") or []},
+        as_of=sm.get("generated_at"),
+        source="青山卫士任务二历史检测结果 + AOI 背景格网",
+        run_id=f"samples-{sm.get('generated_at') or 'unknown'}",
+        version="samples-v1",
+        quality={"status": "weak_retrospective",
+                 "label_quality": sm.get("label_quality"),
+                 "field_verified_samples": (sm.get("generalization") or {}).get("field_verified_samples")},
+        limitations=["弱标签、历史回溯", "0 个现场核查样本，不能评估泛化性能"],
+    )
 
 
 @app.get("/api/mpc-tile/{key}/{z}/{x}/{y}")
@@ -1145,10 +1441,19 @@ def scenario_simulate(body: dict):
 # ---------------------------------------------------------------------------
 # 刷新：抓最新 MPC/气象 + 重算危险等级
 # ---------------------------------------------------------------------------
-def _refresh_sync(force: bool = False, lock_held: bool = False) -> dict:
+def _publish_refresh() -> None:
+    cache.set_json("refresh:state", _LAST_REFRESH, 3600)
+
+
+def _refresh_sync(force: bool = False, lock_held: bool = False, cache_token: str | None = None) -> dict:
     global _LAST_REFRESH
+    owned_cache_token = cache_token
     if not lock_held:
         if not _REFRESH_LOCK.acquire(blocking=False):
+            return {"ok": False, "busy": True, "message": "已有刷新任务在进行，请稍候"}
+        owned_cache_token = cache.acquire_lock("refresh", 900)
+        if owned_cache_token is None:
+            _REFRESH_LOCK.release()
             return {"ok": False, "busy": True, "message": "已有刷新任务在进行，请稍候"}
     started = time.time()
     started_at = _LAST_REFRESH.get("started_at") if _LAST_REFRESH.get("status") == "running" else None
@@ -1162,6 +1467,7 @@ def _refresh_sync(force: bool = False, lock_held: bool = False) -> dict:
         "elapsed_sec": 0,
         "warnings": [],
     }
+    _publish_refresh()
     steps: list[str] = []
     warnings: list[str] = []
 
@@ -1187,6 +1493,7 @@ def _refresh_sync(force: bool = False, lock_held: bool = False) -> dict:
             progress=round(float(progress), 1),
             elapsed_sec=round(time.time() - started, 1),
         )
+        _publish_refresh()
 
     try:
         # 1) MPC + 气象
@@ -1233,6 +1540,7 @@ def _refresh_sync(force: bool = False, lock_held: bool = False) -> dict:
             "summary": s,
             "steps": steps[-20:],
         }
+        _publish_refresh()
         return {
             "ok": True,
             "steps": steps,
@@ -1253,8 +1561,11 @@ def _refresh_sync(force: bool = False, lock_held: bool = False) -> dict:
             "warnings": warnings,
             "error": str(e),
         }
+        _publish_refresh()
         return {"ok": False, "steps": steps, "warnings": warnings, "error": str(e)}
     finally:
+        if owned_cache_token:
+            cache.release_lock("refresh", owned_cache_token)
         _REFRESH_LOCK.release()
 
 
@@ -1276,6 +1587,10 @@ def refresh_start(force: bool = False):
     global _LAST_REFRESH
     if not _REFRESH_LOCK.acquire(blocking=False):
         raise HTTPException(409, "已有刷新任务在进行，请稍候")
+    cache_token = cache.acquire_lock("refresh", 900)
+    if cache_token is None:
+        _REFRESH_LOCK.release()
+        raise HTTPException(409, "已有刷新任务在进行，请稍候")
     started_at = datetime.now(timezone.utc).isoformat()
     _LAST_REFRESH = {
         "status": "running",
@@ -1286,14 +1601,16 @@ def refresh_start(force: bool = False):
         "elapsed_sec": 0,
         "warnings": [],
     }
+    _publish_refresh()
     try:
         threading.Thread(
             target=_refresh_sync,
-            kwargs={"force": force, "lock_held": True},
+            kwargs={"force": force, "lock_held": True, "cache_token": cache_token},
             name="mpc-refresh",
             daemon=True,
         ).start()
     except Exception as e:
+        cache.release_lock("refresh", cache_token)
         _REFRESH_LOCK.release()
         _LAST_REFRESH = {
             "status": "error",
@@ -1305,13 +1622,14 @@ def refresh_start(force: bool = False):
             "warnings": [],
             "error": str(e),
         }
+        _publish_refresh()
         raise HTTPException(500, f"刷新线程启动失败：{e}")
     return {"ok": True, "status": "started", "started_at": started_at, "message": "刷新已启动"}
 
 
 @app.get("/api/refresh/status")
 def refresh_status():
-    out = dict(_LAST_REFRESH)
+    out = dict(cache.get_json("refresh:state") or _LAST_REFRESH)
     if out.get("status") == "running" and out.get("started_at"):
         try:
             started = datetime.fromisoformat(out["started_at"])

@@ -1,6 +1,7 @@
 """烟台试点：Sentinel-2 L2A 双时相 10 m 裸土/地表扰动检测（演示/筛查，不下执法结论）。"""
 from __future__ import annotations
-import argparse, json, os, time
+import argparse, json, os, re, time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Windows 中文路径下 GDAL 的 CA 路径无法解码；必须在 import rasterio 前指定 ASCII 证书。
@@ -22,21 +23,78 @@ from shapely.geometry import shape, mapping
 STAC = "https://planetarycomputer.microsoft.com/api/stac/v1"
 ITEMS = {
     "now": "S2C_MSIL2A_20261111T024931_R132_T51STB_20261111T055708",
-    "base": "S2B_MSIL2A_20251121T024919_R132_T51STB_20251121T044654",
+    "base": "S2B_MSIL2A_20231102T024849_R132_T51STB_20231102T061854",
 }
 BANDS = ["B02", "B03", "B04", "B08", "B11", "SCL"]
 VALID_SCL = {4, 5, 6, 7}
 
+# 系统代理会让 STAC 请求卡在 SSL handshake；显式绕开代理。
+SESSION = requests.Session()
+SESSION.trust_env = False
+SESSION.headers.update({"User-Agent": "police-rs-p07-detect/1.0"})
+
+
+def item_date(item_id: str) -> str | None:
+    match = re.search(r"(20\d{2})(\d{2})(\d{2})T", item_id)
+    if not match:
+        return None
+    return f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
+
+
+def latest_item(bbox: list[float], max_cloud: float = 40.0) -> dict:
+    """在 STAC 中按时间倒序取最新可用景；先查 180 天，没有再放宽到两年。"""
+    for days in (180, 730):
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(days=days)
+        payload = {
+            "collections": ["sentinel-2-l2a"],
+            "bbox": bbox,
+            "datetime": f"{start:%Y-%m-%dT%H:%M:%SZ}/{end:%Y-%m-%dT%H:%M:%SZ}",
+            "limit": 30,
+            "query": {"eo:cloud_cover": {"lt": max_cloud}},
+            "sortby": [{"field": "datetime", "direction": "desc"}],
+        }
+        resp = SESSION.post(f"{STAC}/search", json=payload, timeout=90)
+        resp.raise_for_status()
+        features = resp.json().get("features") or []
+        if features:
+            best = features[0]
+            print(f"latest item {best['id']} {best['properties'].get('datetime')} "
+                  f"cloud={best['properties'].get('eo:cloud_cover')} ({days}d window)", flush=True)
+            return best
+    raise SystemExit("近两年没有满足云量条件的 Sentinel-2 L2A 景")
+
 
 def signed_urls(item_id: str) -> dict[str, str]:
-    item = requests.get(f"{STAC}/collections/sentinel-2-l2a/items/{item_id}", timeout=60).json()
+    item = SESSION.get(f"{STAC}/collections/sentinel-2-l2a/items/{item_id}",
+                       timeout=60).json()
     out = {}
     for b in BANDS:
-        href = item["assets"][b]["href"]
-        out[b] = requests.get(
-            "https://planetarycomputer.microsoft.com/api/sas/v1/sign",
-            params={"href": href}, timeout=60,
-        ).json()["href"]
+        href = (item.get("assets") or {}).get(b, {}).get("href")
+        if not href:
+            raise RuntimeError(f"{item_id} 缺少波段 {b} 的 asset href")
+        last = ""
+        for attempt in range(5):
+            resp = SESSION.get(
+                "https://planetarycomputer.microsoft.com/api/sas/v1/sign",
+                params={"href": href}, timeout=60,
+            )
+            if resp.ok:
+                signed = resp.json().get("href")
+                if signed:
+                    out[b] = signed
+                    time.sleep(3.5)  # Planetary Computer 签名接口约 10 次/分钟
+                    break
+                last = f"响应缺少 href：{resp.text[:160]}"
+            else:
+                last = f"HTTP {resp.status_code}：{resp.text[:160]}"
+                if resp.status_code == 429:
+                    m = re.search(r"in (\d+) seconds", resp.text)
+                    time.sleep((int(m.group(1)) if m else 15) + 1)
+                    continue
+            time.sleep(2.0 * (attempt + 1))
+        else:
+            raise RuntimeError(f"{item_id} 波段 {b} 签名失败（已重试）：{last}")
     return out
 
 
@@ -66,17 +124,32 @@ def stretch(rgb: np.ndarray) -> np.ndarray:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bbox", default="120.355,37.195,120.415,37.245")
-    ap.add_argument("--base-item", default=ITEMS["base"])
+    ap.add_argument("--now-item", default="latest",
+                    help="latest/auto 自动取最新景，或填写完整 S2 产品 ID")
+    ap.add_argument("--base-item", default=None, help="基线景 ID；缺省用内置基线")
+    ap.add_argument("--max-cloud", type=float, default=40.0,
+                    help="自动取最新景时的云量上限（%%）")
     ap.add_argument("--dbsi", type=float, default=0.12)
     ap.add_argument("--dndvi", type=float, default=-0.10)
-    ap.add_argument("--min-bsi", type=float, default=0.25)
+    ap.add_argument("--min-bsi", type=float, default=0.0,
+                    help="当前地物 BSI 下限；0 表示只用变化量，避免把已恢复的农田误排")
     ap.add_argument("--dl", type=float, default=0.02)
     ap.add_argument("--out", default="data/yantai_rs")
     args = ap.parse_args()
-    ITEMS["base"] = args.base_item
     bbox = [float(x) for x in args.bbox.split(",")]
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     started = time.time()
+
+    now_cloud = None
+    if args.now_item.lower() in ("latest", "auto"):
+        best = latest_item(bbox, args.max_cloud)
+        ITEMS["now"] = best["id"]
+        now_cloud = best["properties"].get("eo:cloud_cover")
+    else:
+        ITEMS["now"] = args.now_item
+    ITEMS["base"] = args.base_item or ITEMS["base"]
+    dates = {"now": item_date(ITEMS["now"]), "base": item_date(ITEMS["base"])}
+    print(f"now={ITEMS['now']} ({dates['now']}) base={ITEMS['base']} ({dates['base']})", flush=True)
     ub = transform_bounds("EPSG:4326", "EPSG:32651", *bbox)
     width = max(1, round((ub[2] - ub[0]) / 10))
     height = max(1, round((ub[3] - ub[1]) / 10))
@@ -118,8 +191,23 @@ def main() -> None:
     lum_base = 0.2126 * refl["base"]["B04"] + 0.7152 * refl["base"]["B03"] + 0.0722 * refl["base"]["B02"]
 
     mask = valid & (d_bsi > args.dbsi) & (d_ndvi < args.dndvi) & (bsi_now > args.min_bsi) & (lum_now - lum_base > args.dl)
+    condition_counts = {
+        "valid": int(valid.sum()),
+        "dbsi": int((valid & (d_bsi > args.dbsi)).sum()),
+        "dndvi": int((valid & (d_ndvi < args.dndvi)).sum()),
+        "bsi": int((valid & (bsi_now > args.min_bsi)).sum()),
+        "lum": int((valid & (lum_now - lum_base > args.dl)).sum()),
+        "mask_raw": int(mask.sum()),
+    }
     m = Image.fromarray((mask * 255).astype("uint8")).filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))
     mask = np.asarray(m) > 128
+    condition_counts["mask_clean"] = int(mask.sum())
+    print("COND", json.dumps(condition_counts, ensure_ascii=False), flush=True)
+    np.savez_compressed(
+        out / "analysis.npz", valid=valid, bsi_now=bsi_now, bsi_base=bsi_base,
+        ndvi_now=ndvi_now, ndvi_base=ndvi_base, d_bsi=d_bsi, d_ndvi=d_ndvi,
+        lum_now=lum_now, lum_base=lum_base,
+    )
 
     patches = []
     for geom, value in shapes(mask.astype("uint8"), transform=tr):
@@ -198,11 +286,20 @@ def main() -> None:
     summary = {
         "region": "烟台莱州—招远矿山集中区试点",
         "bbox_wgs84": bbox,
-        "dates": {"now": "2026-11-11", "base": args.base_item},
+        "dates": dates,
         "items": ITEMS,
+        "now_cloud_pct": now_cloud,
+        "params": {
+            "dbsi": args.dbsi,
+            "dndvi": args.dndvi,
+            "min_bsi": args.min_bsi,
+            "dl": args.dl,
+            "max_cloud": args.max_cloud,
+        },
         "resolution_m": 10,
         "algorithm": f"BSI/NDVI 双时相变化 + SCL 云/水掩膜；dBSI>{args.dbsi} 且 dNDVI<{args.dndvi}",
         "valid_pixels": int(valid.sum()),
+        "condition_counts": condition_counts,
         "anomaly_pixels": int(mask.sum()),
         "anomaly_area_ha": round(float(mask.sum()) * 100 / 10000, 1),
         "rule_score_note": "规则评分未做概率校准，仅用于排序，不代表违法概率。",
@@ -212,6 +309,23 @@ def main() -> None:
         "elapsed_s": round(time.time() - started, 1),
     }
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # 保留启动时写入的 params/started_at，只补运行结果，供页面回看这次识别。
+    run_meta = {}
+    try:
+        run_meta = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    run_meta.update({
+        "id": run_meta.get("id") or out.name,
+        "status": "done",
+        "finished_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "dates": dates,
+        "items": ITEMS,
+        "patch_count": len(patches),
+        "elapsed_s": summary["elapsed_s"],
+    })
+    (out / "run.json").write_text(json.dumps(run_meta, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({k: v for k, v in summary.items() if k != "patches"}, ensure_ascii=False, indent=2), flush=True)
     print("TOP", json.dumps([{k: p[k] for k in ("id", "area_ha", "center_lonlat", "d_bsi", "d_ndvi", "rule_score")} for p in patches[:8]], ensure_ascii=False), flush=True)
 

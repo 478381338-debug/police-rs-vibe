@@ -83,6 +83,8 @@
   async function checkSession() {
     try {
       const data = await api("/api/auth/me", {}, true);
+      const demoBox = $("agent-demo-box");
+      if (demoBox) demoBox.hidden = !(data && data.demo_mode);
       if (data && data.authenticated) {
         state.user = data.user;
         showApp();
@@ -134,10 +136,20 @@
     showLogin();
   }
 
-  function demoLogin(user, pass) {
-    $("agent-username").value = user;
-    $("agent-password").value = pass;
-    $("agent-login-form").requestSubmit();
+  async function demoLogin(user) {
+    const errorEl = $("agent-login-error");
+    errorEl.textContent = "";
+    try {
+      const data = await api("/api/auth/demo-login", {
+        method: "POST",
+        body: JSON.stringify({ username: user }),
+      });
+      state.user = data.user;
+      showApp();
+      await loadAgentMe();
+    } catch (err) {
+      errorEl.textContent = err.message || "演示登录失败";
+    }
   }
 
   async function loadAgentMe() {
@@ -211,6 +223,139 @@
     article.appendChild(section);
   }
 
+  const AGENT_LABELS = {
+    orchestrator: "编排器",
+    scout: "侦察 Scout",
+    skeptic: "质疑 Skeptic",
+    jurist: "法务 Jurist",
+    inspector: "核查 Inspector",
+    critic: "自检 Critic",
+  };
+  const GATE_LABELS = {
+    exclude: "排除",
+    retain: "保留",
+    need_more: "补证",
+    gap_stop: "观测缺口",
+    pending: "进行中",
+  };
+
+  function renderHandoffs(article, handoffs, reflection) {
+    if (!Array.isArray(handoffs) || !handoffs.length) return;
+    const details = document.createElement("details");
+    details.className = "agent-tools agent-handoffs";
+    details.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = `多 Agent 接力（${handoffs.length} 步）`;
+    details.appendChild(summary);
+    const track = document.createElement("div");
+    track.className = "agent-handoff-track";
+    for (const step of handoffs) {
+      const row = document.createElement("div");
+      row.className = "agent-handoff";
+      const badge = document.createElement("span");
+      badge.className = "agent-handoff-step";
+      badge.textContent = step.step_no;
+      const body = document.createElement("div");
+      body.className = "agent-handoff-body";
+      const head = document.createElement("div");
+      head.className = "agent-handoff-head";
+      const route = document.createElement("b");
+      route.textContent = `${AGENT_LABELS[step.from_agent] || step.from_agent} → ${AGENT_LABELS[step.to_agent] || step.to_agent}`;
+      const gate = document.createElement("span");
+      gate.className = `agent-gate ${step.decision_gate || ""}`;
+      gate.textContent = GATE_LABELS[step.decision_gate] || step.decision_gate || "";
+      head.append(route, gate);
+      if (step.elapsed_ms) {
+        const cost = document.createElement("span");
+        cost.className = "agent-handoff-cost";
+        cost.textContent = `${step.elapsed_ms} ms`;
+        head.appendChild(cost);
+      }
+      body.appendChild(head);
+      const purpose = document.createElement("div");
+      purpose.className = "agent-handoff-purpose";
+      purpose.textContent = step.purpose || "";
+      body.appendChild(purpose);
+      for (const finding of step.key_findings || []) {
+        const line = document.createElement("div");
+        line.className = "agent-handoff-finding";
+        line.textContent = `· ${finding}`;
+        body.appendChild(line);
+      }
+      if ((step.tools_called || []).length) {
+        const tools = document.createElement("div");
+        tools.className = "agent-handoff-tools";
+        tools.textContent = `工具：${step.tools_called.join("、")}`;
+        body.appendChild(tools);
+      }
+      row.append(badge, body);
+      track.appendChild(row);
+    }
+    details.appendChild(track);
+    if (reflection && reflection.checks) {
+      const line = document.createElement("div");
+      line.className = `agent-reflection ${reflection.repaired ? "fixed" : "clean"}`;
+      const issues = (reflection.issues || []).length;
+      line.textContent = reflection.repaired
+        ? `自检：已修正 ${issues} 处（门控 ${reflection.gate || ""}）`
+        : `自检：通过（门控 ${reflection.gate || ""}）`;
+      details.appendChild(line);
+    }
+    article.appendChild(details);
+  }
+
+  function renderBlackboard(article, board) {
+    if (!board || !board.decision_gate) return;
+    const details = document.createElement("details");
+    details.className = "agent-tools agent-board";
+    details.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = `协作黑板 · ${board.decision_gate_label || board.decision_gate}`;
+    details.appendChild(summary);
+    const grid = document.createElement("div");
+    grid.className = "agent-board-grid";
+    const facts = [
+      ["观测状态", board.observation_status],
+      ["证据完整度", board.evidence_sufficiency ? `${board.evidence_sufficiency}/100（未校准）` : "-"],
+      ["门控", board.decision_gate_label || board.decision_gate],
+      ["证据链", board.evidence_chain_status],
+      ["到达圈", board.dispatch_plan ? `${board.dispatch_plan.minutes} 分钟${board.dispatch_plan.degraded ? "（降级）" : ""}` : "-"],
+      ["记忆召回", `${(board.episodic_memories || []).length} 条`],
+    ];
+    for (const [label, value] of facts) {
+      const cell = document.createElement("div");
+      cell.className = "agent-board-cell";
+      const key = document.createElement("span");
+      key.textContent = label;
+      const val = document.createElement("b");
+      val.textContent = value ?? "-";
+      cell.append(key, val);
+      grid.appendChild(cell);
+    }
+    details.appendChild(grid);
+    const lists = [
+      ["假设", (board.hypotheses || []).map((h) => h.label || h.decision || "")],
+      ["反证", board.counter_evidence || []],
+      ["法条草稿", (board.legal_drafts || []).map((d) => `${d.article || d.id}（草稿）`)],
+      ["待补资料", board.missing_materials || []],
+    ];
+    for (const [title, items] of lists) {
+      if (!items.length) continue;
+      const block = document.createElement("div");
+      block.className = "agent-board-list";
+      const head = document.createElement("b");
+      head.textContent = title;
+      block.appendChild(head);
+      for (const item of items.slice(0, 8)) {
+        const line = document.createElement("div");
+        line.textContent = `· ${item}`;
+        block.appendChild(line);
+      }
+      details.appendChild(block);
+    }
+    article.appendChild(details);
+  }
+
   function renderTrace(article, trace) {
     if (!Array.isArray(trace) || !trace.length) return;
     const details = document.createElement("details");
@@ -227,10 +372,20 @@
       const name = document.createElement("span");
       name.className = "agent-tool-name";
       name.textContent = item.tool || "tool";
+      const host = document.createElement("span");
+      host.className = "agent-tool-role";
+      host.textContent = AGENT_LABELS[item.role] || item.role || "编排器";
       const meta = document.createElement("span");
       meta.className = "agent-tool-meta";
       meta.textContent = `${item.ok ? "成功" : "失败"} · ${item.elapsed_ms || 0} ms`;
-      head.append(name, meta);
+      head.append(name, host, meta);
+      const memoryItems = ((item.data || {}).items || []).filter((x) => x && x.source === "episodic_memory");
+      if (memoryItems.length) {
+        const memory = document.createElement("span");
+        memory.className = "agent-tool-memory";
+        memory.textContent = `记忆召回 ${memoryItems.length}`;
+        head.appendChild(memory);
+      }
       box.appendChild(head);
       const summaryLine = document.createElement("div");
       summaryLine.className = "agent-tool-summary";
@@ -306,21 +461,59 @@
     article.appendChild(box);
   }
 
+  function renderDisclaimer(article, data) {
+    const box = document.createElement("div");
+    box.className = "agent-disclaimer";
+    box.textContent = data.disclaimer
+      || "智能体只提供辅助研判和办理建议，建案、派单、上传证据和复核等写操作必须在案件工作台由有权限人员执行。";
+    article.appendChild(box);
+  }
+
+  function renderEventCase(article, data) {
+    const eventId = (data.context || {}).event_id;
+    if (!eventId) return;
+    const box = document.createElement("div");
+    box.className = "agent-casebox";
+    box.textContent = `事件 ${eventId} · 正在读取案件关联…`;
+    article.appendChild(box);
+    api(`/api/yantai/events/${encodeURIComponent(eventId)}/case`, {}, true).then((info) => {
+      box.textContent = "";
+      const c = info.case;
+      if (c) {
+        box.append(`事件 ${eventId} 已关联案件 `);
+        const link = document.createElement("a");
+        link.href = `/workspace?case=${encodeURIComponent(c.id)}`;
+        link.textContent = `${c.case_no}（${c.status}）`;
+        box.appendChild(link);
+        box.append(` · 任务 ${c.task_count || 0} · 证据 ${c.evidence_count || 0}`);
+      } else {
+        box.textContent = `事件 ${eventId} 尚未建案；智能体不执行建案，需有权限人员在案件工作台确认。`;
+      }
+    }).catch(() => {
+      box.textContent = `事件 ${eventId} 案件关联读取失败；不影响本次研判结论。`;
+    });
+  }
+
   function renderResponse(data, elapsed) {
     const article = document.createElement("article");
     article.className = "agent-msg agent-bot";
     const head = document.createElement("div");
     head.className = "agent-msg-head";
     const mode = data.mode === "workflow+llm" ? "工作流 + 模型改写" : "工作流";
-    head.textContent = `智能体 · ${intentName(data.intent)} · ${mode} · ${elapsed.toFixed(1)}s`;
+    const rt = data.runtime === "local_fallback" ? " · 已降级本地" : (data.runtime === "agentarts_remote" ? " · 云端" : "");
+    head.textContent = `智能体 · ${intentName(data.intent)} · ${mode}${rt} · ${elapsed.toFixed(1)}s`;
     article.appendChild(head);
     const body = document.createElement("div");
     body.className = "agent-answer";
     body.textContent = data.answer || "（没有回答）";
     article.appendChild(body);
+    renderHandoffs(article, data.agent_handoffs, data.reflection);
+    renderBlackboard(article, data.blackboard);
     renderTrace(article, data.tool_trace);
     renderCitations(article, data.citations);
+    renderEventCase(article, data);
     renderWarnings(article, data.uncertainty);
+    renderDisclaimer(article, data);
     renderActions(article, data.suggested_actions);
     $("agent-messages").appendChild(article);
     $("agent-messages").scrollTop = $("agent-messages").scrollHeight;
@@ -335,6 +528,9 @@
       dispatch: "核查调度",
       evidence: "证据审核",
       overview: "平台总览",
+      safety: "安全拒答",
+      knowledge: "知识库报告",
+      tool: "工具直调",
     }[intent] || intent || "工作流";
   }
 
@@ -640,7 +836,7 @@
       }
     });
     for (const chip of document.querySelectorAll(".demo-chip")) {
-      chip.addEventListener("click", () => demoLogin(chip.dataset.user, chip.dataset.pass));
+      chip.addEventListener("click", () => demoLogin(chip.dataset.user));
     }
     for (const tab of document.querySelectorAll(".agent-tab")) {
       tab.addEventListener("click", () => switchTab(tab.dataset.tab));
