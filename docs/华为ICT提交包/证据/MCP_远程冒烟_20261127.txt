@@ -1,0 +1,15 @@
+# 远程 MCP 冒烟（2026-11-27）
+
+端点：https://police-yantai-ai.tailcda52b.ts.net/api/mcp
+
+## health（Bearer 已省略）
+{"ok":true,"protocolVersion":"2025-06-18","server":{"name":"police-remote-sensing-agent","version":"0.2.0"},"tools":23,"resources":3,"resource_templates":1,"prompts":3,"authenticated":true,"read_only":true,"role":"reviewer"}
+
+## initialize (SSE，Bearer 已省略)
+event: message
+data: {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}, "prompts": {"listChanged": false}}, "serverInfo": {"name": "police-remote-sensing-agent", "version": "0.2.0"}, "instructions": "只读工具：烟台/横州事件、法条/取证清单、案件与证据链、到达圈、持续学习记忆。工具返回的候选不是违法认定；法条是草稿；不要自动建案/派单/复核。"}}
+
+
+
+## no auth
+HTTP 401

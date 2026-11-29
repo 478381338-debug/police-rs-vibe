@@ -1,0 +1,18 @@
+Nov 28 12:21:25 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "GET /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:29 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:31 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 202 Accepted
+Nov 28 12:21:31 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "GET /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:33 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:39 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:44 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:45 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:47 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 202 Accepted
+Nov 28 12:21:47 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "GET /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:48 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:50 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:51 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 202 Accepted
+Nov 28 12:21:51 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "GET /api/mcp HTTP/1.1" 200 OK
+Nov 28 12:21:55 iZ2ze907s3a43tohamzlp2Z uvicorn[175119]: INFO:     101.245.89.170:0 - "POST /api/mcp HTTP/1.1" 200 OK
+
+# 说明：以上为 AgentArts 远程 MCP 探测日志（工具发现阶段），IP 101.245.89.170，POST 200/202、GET 200；
+# 对应控制台：MCP 服务 police-rs-readonly，部署成功，工具列表 23。

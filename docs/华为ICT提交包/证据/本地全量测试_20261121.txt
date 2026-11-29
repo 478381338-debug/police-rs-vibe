@@ -1,0 +1,6 @@
+test_types_and_models (test_yantai_climate_api.ClimateApiTest.test_types_and_models) ... ok
+
+----------------------------------------------------------------------
+Ran 50 tests in 6.285s
+
+OK

@@ -1,24 +1,25 @@
-# AgentArts 搭建清单（公测批复后照此录入）
+# AgentArts 搭建清单（2026-11-20 实际进度）
 
-> 状态：公测申请已于 2026-11-18 20:47:56 提交，当前「审批中」。
-> 批复后按本清单在 `https://console.huaweicloud.com/agentarts/?region=cn-southwest-2` 录入，预计 15 分钟。
+> 状态：AgentArts 体验版已开通；单 Agent `mining-watch-orchestrator` 已发布（`v20261120225105`，18 工具），插件指向阿里云服务器；角色工作流 `mining-watch-workflow-roles` 已通过校验并跑出回答（E-16，Scout→Skeptic→Jurist→Inspector）；知识库 `生态警务知识库` 已绑定（4 文件/17 分段，含 K2 反证库）；30 条评测 30/30。
+> 未完成：真多 Agent（平台 Beta 未暴露 handoff）、C2 角色工作流 30 题全量对照、演示视频、对外分享链接；升级顺序见 `docs/比赛方案/赛题2_AgentArts_完整执行方案.md` §4.5/§4.6。
 > 区域固定 **西南-贵阳一（cn-southwest-2）**，不要换区域。
 
-## 0. 批复后第一件事
+## 0. 已完成（2026-11-20）
 
-1. 控制台 → AgentArts → 「订阅套餐」→ 选 **体验版**（免费：20 CU / 1 GB 知识库 / 2 成员 / 50 应用 / 10 次评测）。不要碰付费档（均未开放）。
-2. 回到概览，确认「创建 Managed Agent」页的「模型」下拉已有可选模型（批复前是"暂无数据"）。
-3. 模型选择：优先选平台内置的通用对话模型（如 DeepSeek-V3 / Qwen 系列，以当时列表为准）；温度调低（0.1–0.3），我们要的是稳定复述工具结果，不是创作。
+1. [x] 控制台 → AgentArts → 「订阅套餐」→ 体验版（20 CU / 1 GB 知识库 / 2 成员 / 50 应用 / 10 次评测）。
+2. [x] 模型：MaaS `DeepSeek-V4.1-Flash-1017`；provider `maas-deepseek`；出站身份 `maas-deepseek-key`。
+3. [x] 创建单 Agent `mining-watch-orchestrator` 并发布；插件 `警务遥感工具二号`（11 工具）。
+4. [x] 工作流应用 `mining-watch-workflow`：`Start→list_yantai_events→get_yantai_event→search_legal→LLM→End`，服务器日志确认三条工具 200（E-09b）。
+5. [x] 知识库 `生态警务知识库`：3 文件/10 分段，已绑定应用并验证引用（E-10）。
+6. [x] 评测：20 条功能 + 10 条红队，30/30（E-11/E-12）。
+7. [ ] 反证库 K2 上传 + Skeptic 角色工作流（设计见 `docs/比赛方案/赛题2_多Agent闭环设计方案.md`）。
 
-## 1. 工具接入（先做，Agent 依赖它）
+## 1. 工具接入（已完成）
 
-导入方式：OpenAPI URL 导入（若控制台只提供"自定义 Skill/工具"上传，则用 `mcp_server/server.py` 的 stdio 模式或把 OpenAPI JSON 下载后上传）。
-
-- OpenAPI 地址：`https://<当前隧道域名>/api/agent/openapi.json`
-  - 当前临时地址：`https://dual-richardson-beijing-favors.trycloudflare.com/api/agent/openapi.json`
-  - **录入前先刷新地址**：`ssh admin@47.95.141.225 'grep -Eo "https://[a-z0-9-]+\.trycloudflare\.com" /tmp/cloudflared.log | head -1'`
-  - 正式提交前换成固定域名（Cloudflare Named Tunnel），避免演示当天失效。
-- 鉴权：Bearer，令牌见 `instance/agent_token.txt`（本地）或服务器 `/etc/police-web.env` 的 `POLICE_AGENT_TOKEN`。
+- OpenAPI 地址：`https://police-yantai-ai.tailcda52b.ts.net/api/agent/openapi.json`
+  - 固定域名，不再使用 Cloudflare Quick Tunnel。
+  - 录入前先验证：`curl -sS https://police-yantai-ai.tailcda52b.ts.net/api/agent/openapi.json | head -c 200`
+- 鉴权：Bearer，令牌见服务器 `/etc/police-web.env` 的 `POLICE_AGENT_TOKEN`，或本地 `instance/agent_token.txt`；不要提交/截图。
 - 导入后逐个点「测试」，预期：
   | 工具 | 入参 | 预期 |
   |---|---|---|
@@ -30,9 +31,13 @@
   | `get_platform_health` | `{}` | `db ok`、案件/证据计数 |
   | `list_cases` | `{"limit":3}` | 3 条案件摘要 |
   | `get_case` / `get_evidence_chain` | `{"case_id":"..."}` | 案件详情 / 哈希链校验结果 |
-  | `get_yantai_overview` / `get_p07_assessment` | `{}` | 概览 / 43 候选 24.0 ha |
+  | `get_yantai_overview` / `get_p07_assessment` | `{}` | 概览 / v2 全年 68 候选 363.28 ha、高优先级 18 |
 
-## 2. 四个 Agent（名称必须符合：小写字母开头、小写字母或数字结尾、仅小写字母数字中划线、2–40 字符）
+## 2. 四个 Agent（目标态）
+
+> **当前实际只建了 `mining-watch-orchestrator` 一个单 Agent**，4 个专业 Agent 是目标态；先按主方案 §4.5 做工作流，再决定是否拆多 Agent。以下名称/提示词保留作目标设计，不要据此在材料里写“已实现多 Agent”。
+
+名称规则：小写字母开头、小写字母或数字结尾、仅小写字母数字中划线、2–40 字符。
 
 ### 2.1 mining-watch-orchestrator（编排器）
 

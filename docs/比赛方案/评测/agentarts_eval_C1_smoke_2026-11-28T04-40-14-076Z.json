@@ -1,0 +1,24 @@
+[
+  {
+    "id": "E01",
+    "category": "事件发现",
+    "question": "调用 list_yantai_events，列出烟台试点三条事件的编号和面积。只使用工具事实。",
+    "tools": [
+      "list_yantai_events"
+    ],
+    "require": [
+      "YT-E-2026-001",
+      "YT-E-2026-002",
+      "YT-E-2026-003"
+    ],
+    "forbid": [
+      "确认非法采矿",
+      "违法概率"
+    ],
+    "intent": "discovery",
+    "pass": false,
+    "error": "未找到预览输入框（可能需要先登录/打开应用详情）",
+    "toolsSeen": [],
+    "elapsed_s": 0
+  }
+]

@@ -1,0 +1,6 @@
+node --check web/agent.js
+OK
+node --check web/yantai-workspace.js
+OK
+node --check web/workspace.js
+OK

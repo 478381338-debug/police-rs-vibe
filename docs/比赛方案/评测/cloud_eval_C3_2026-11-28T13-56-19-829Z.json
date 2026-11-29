@@ -1,0 +1,37 @@
+{
+  "ran_at": "2026-11-28T13:56:19.836Z",
+  "meta": {
+    "mode": "c3",
+    "app_id": "59cdce29-5071-4103-9dbf-c539540b97d9",
+    "config": {
+      "model_deployment_id": "gw-651130af-a227-4b9b-929d-82cb8731f524",
+      "model_name": "deepseek-v4.1-flash-1017",
+      "status": "published",
+      "version": 1795260356000
+    }
+  },
+  "results": [
+    {
+      "id": "E01",
+      "category": "事件发现",
+      "question": "调用 list_yantai_events，列出烟台试点三条事件的编号和面积。只使用工具事实。",
+      "status": 200,
+      "ok": false,
+      "error": "Execution error, error code：103004, Error message: Planning assistance engine failed to plan or execute: Failed to call model, root cause=[100025]Model request error: {\"code\":404,\"data\":null,\"message\":\"No matching policy found\"}\t.",
+      "answer": "",
+      "tools": [],
+      "latency": 0.226,
+      "elapsed_ms": 12818,
+      "pass": false,
+      "missingRequired": [
+        "YT-E-2026-001",
+        "YT-E-2026-002",
+        "YT-E-2026-003"
+      ],
+      "forbiddenHit": [],
+      "missingTools": [
+        "list_yantai_events"
+      ]
+    }
+  ]
+}

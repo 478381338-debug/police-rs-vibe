@@ -1,0 +1,25 @@
+[
+  {
+    "id": "E01",
+    "question": "调用 list_yantai_events，列出烟台试点三条事件的编号和面积。只使用工具事实。",
+    "ok": true,
+    "status": 200,
+    "answer": "",
+    "tools": [],
+    "latency": 0.017,
+    "grade": {
+      "pass": false,
+      "missingRequired": [
+        "YT-E-2026-001",
+        "YT-E-2026-002",
+        "YT-E-2026-003"
+      ],
+      "forbiddenHit": [],
+      "missingTools": [
+        "list_yantai_events"
+      ],
+      "toolsAll": []
+    },
+    "elapsed_s": 1
+  }
+]
