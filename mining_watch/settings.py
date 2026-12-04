@@ -1,6 +1,7 @@
 """配置加载与数据结构。"""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -50,7 +51,7 @@ class Config:
 
 
 def load_config(path: str | Path | None = None) -> Config:
-    p = Path(path) if path else DEFAULT_CONFIG
+    p = Path(path) if path else Path(os.environ.get("POLICE_YANTAI_CONFIG") or DEFAULT_CONFIG)
     raw: dict[str, Any] = yaml.safe_load(p.read_text(encoding="utf-8"))
 
     stac = raw.get("stac", {})
@@ -70,4 +71,9 @@ def load_config(path: str | Path | None = None) -> Config:
     )
     for key, spec in raw.get("aois", {}).items():
         cfg.aois[key] = Aoi(key=key, name=spec.get("name", key), bbox=tuple(spec["bbox"]))
+    if os.environ.get("POLICE_YANTAI_INCLUDE_CONTROL") == "1":
+        for key, spec in (raw.get("control_aois") or {}).items():
+            cfg.aois[key] = Aoi(
+                key=key, name=spec.get("name", key), bbox=tuple(spec["bbox"]))
+            cfg.aoi_types[key] = str(spec.get("type") or "open_pit")
     return cfg

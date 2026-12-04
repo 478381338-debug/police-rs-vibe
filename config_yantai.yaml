@@ -1,5 +1,7 @@
 # 烟台非法采矿/采砂/采石 遥感预警流水线配置
 # 注意：以下 bbox 为示意范围（经纬度，WGS84），实际作业请替换为项目边界 shapefile
+version: "2.0"
+updated: "2026-12-03"
 
 stac:
   endpoint: https://earth-search.aws.element84.com/v1
@@ -47,9 +49,20 @@ aois:
   wulonghe:               # 五龙河河道采砂
     name: 五龙河河道
     bbox: [120.55, 36.85, 120.85, 37.05]
+  dagujiahe:              # 大沽夹河河道采砂
+    name: 大沽夹河河道
+    bbox: [121.10, 37.30, 121.35, 37.55]
 
 # 气候增强分析（Open-Meteo 历史日值）
 # 用于评估云/雨/雪对光学观测的影响，并按采矿类型调整探测能力与候选排序。
+# Stage 2 负对照：仅在 POLICE_YANTAI_INCLUDE_CONTROL=1 时并入 NRT。
+# 农田负对照不进入生产业务 AOI，避免出现在正式预警清单里。
+control_aois:
+  A_control:
+    name: 招远北部农田负对照（评测）
+    bbox: [120.06, 37.40, 120.13, 37.47]
+    type: open_pit
+
 climate:
   enabled: true
   cache_dir: data/climate
@@ -70,3 +83,4 @@ aoi_types:
   qixia: remining
   jiehe: river_sand
   wulonghe: river_sand
+  dagujiahe: river_sand
