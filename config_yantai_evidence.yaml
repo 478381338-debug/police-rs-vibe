@@ -1,6 +1,6 @@
-version: "1.0"
-updated: "2026-11-16"
-note: "权重与阈值为专家先验，未校准；score 是排序分，不是概率。业务优先级不因本文件自动改写。"
+version: "2.0"
+updated: "2026-12-03"
+note: "权重与阈值为专家先验，未校准；score 是排序分，不是概率。业务优先级不因本文件自动改写。v2.0 起因子映射统一走 mining_watch/factor_mapper.py，质量门拆分为传感器级/全局级。"
 
 families:
   O: {label: "光学变化", weight_note: "反射率/指数变化"}
@@ -29,6 +29,8 @@ factors:
   F08: {family: L, name: "车辆/机械频次时序", reliability: 0.55, window_days: 30}
   F09: {family: T, name: "夜间灯光/热异常", reliability: 0.35, window_days: 30, note: "VIIRS 0.35；SDGSAT-1 0.50"}
   F10: {family: D, name: "InSAR 形变/相干性", reliability: 0.55, window_days: 365}
+  F10_disp: {family: D, name: "InSAR 去趋势沉降漏斗 D1", reliability: 0.55, window_days: 365, note: "服务 S2 地下硐采/S6 尾矿坝；相干核区 p10/median 减外环"}
+  F10_ccd: {family: D, name: "InSAR 局地失相干 CCD D2", reliability: 0.50, window_days: 90, note: "背景高相干而对象内相干性崩塌；环境性失相干不触发全局 Q01"}
   F11: {family: O, name: "水体浑浊/排水/铁染", reliability: 0.50, window_days: 30}
   F12: {family: O, name: "植被胁迫/恢复", reliability: 0.45, window_days: 90}
   F13: {family: C, name: "历史扰动/复采", reliability: 0.70, window_days: 3650, note: "1.0 需闭矿/修复后再次扰动，不是仅‘已关闭’"}
@@ -47,6 +49,13 @@ quality:
   Q01: {name: "观测质量", rule: "valid_frac<0.8 或 cloud>30% 或 registration>1px 或 snow"}
   Q02: {name: "分辨率不匹配", rule: "目标<3 像元"}
   Q03: {name: "基线/许可缺失", rule: "baseline_insufficient 或许可缺失"}
+
+sensor_quality:
+  # 传感器级门：只把该模态因子置 null，不否决其他独立证据族。
+  insar: {trigger: "coherence<0.35 或背景相干性<0.35", action: "F10=null; sensor_quality.insar=decorrelated/env_decorrelation"}
+  viirs: {trigger: "cf_cvg<3 或 L_ring>10 nW", action: "F09=null; sensor_quality.viirs=insufficient_coverage/urban_light_overflow"}
+  highres: {trigger: "registration_error_px>1.0", action: "高分因子不可判；不否决光学主序"}
+  sar: {trigger: "过境前48h降水>=10mm", action: "ΔVV 全区抬升需去混淆；不否决其他模态"}
 
 scenarios:
   S1:

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Yantai NRT CDSE check every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 01,07,13,19:30:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=yantai-nrt-cdse.service
+
+[Install]
+WantedBy=timers.target

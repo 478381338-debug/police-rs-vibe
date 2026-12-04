@@ -5,12 +5,17 @@ pystac-client==0.9.1
 planetary-computer==1.0.0
 shapely==2.2.0
 numpy==2.5.4
+scipy==1.18.1
 pillow==13.0.0
 qrcode[pil]==8.2
 python-multipart==0.0.33
 rasterio==1.4.3
+pyproj==3.8.0
+opencv-python-headless>=4.10.0
+earthengine-api>=1.4.0
 reportlab==5.1.0
 PyYAML==6.0.3
 psycopg[binary,pool]==3.3.9
 redis==8.1.0
 esdk-obs-python==3.26.6
+cryptography>=43.0.0

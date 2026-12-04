@@ -1,0 +1,13 @@
+[Unit]
+Description=Yantai NRT gscloud inbox ingest and release
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=police
+WorkingDirectory=/opt/police
+EnvironmentFile=-/etc/police-web.env
+ExecStart=/opt/police/venv/bin/python scripts/yantai_nrt_daemon.py --mode gscloud-inbox --once
+TimeoutStartSec=1800
+Nice=10

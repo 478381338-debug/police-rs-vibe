@@ -109,3 +109,17 @@ curl -s https://police.example.gov.cn/api/health | python3 -m json.tool
 - 上传/下载/深校验/限流 429 的验收记录
 
 不要把真实 `POLICE_PG_DSN`、Redis 密码、OBS AK/SK、`POLICE_EVIDENCE_KEY` 写进文档或截图。
+## 9. 烟台准实时（NRT）定时任务
+
+CDSE 新景检查每 6 小时一次，GEE/gscloud inbox 分别每日/每 30 分钟扫描；
+耗时遥感处理在 systemd oneshot 中运行，不进入 Web 进程。
+
+```bash
+sudo cp deploy/huawei/yantai-nrt-*.service deploy/huawei/yantai-nrt-*.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now yantai-nrt-cdse.timer yantai-nrt-gee.timer yantai-nrt-gscloud.timer
+systemctl list-timers 'yantai-nrt-*'
+```
+
+产物：`data/yantai_releases/<run_id>/` 与 `data/yantai_releases/LATEST.json`；
+状态：`GET /api/yantai/releases`、`GET /api/data-status` 的 `yantai_nrt` 块。

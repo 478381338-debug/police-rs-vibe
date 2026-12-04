@@ -1,0 +1,129 @@
+# 生产环境全栈编排：Nginx(TLS) + 多 Worker FastAPI + PostGIS 16 + Redis 7 + MinIO(S3)
+# 启动方式：
+#   1) 配置环境变量或 .env.prod（务必修改默认密码与密钥）
+#   2) 放置 TLS 证书到 deploy/nginx/certs/server.crt 与 server.key
+#   3) docker compose -f docker-compose.prod.yml up -d --build
+
+name: eco-police-prod
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: police-postgres
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      POSTGRES_DB: ${POSTGRES_DB:-police}
+      POSTGRES_USER: ${POSTGRES_USER:-police}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ChangeMe_PgStrong_2026}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-police} -d ${POSTGRES_DB:-police}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: police-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-ChangeMe_RedisStrong_2026}"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-ChangeMe_RedisStrong_2026} ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  s3:
+    image: rustfs/rustfs:latest
+    container_name: police-s3
+    restart: unless-stopped
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_ACCESS_KEY: ${S3_ROOT_USER:-policeadmin}
+      RUSTFS_SECRET_KEY: ${S3_ROOT_PASSWORD:-ChangeMe_S3Strong_2026}
+    volumes:
+      - s3_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/health/ready || curl -fsS http://127.0.0.1:9000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  eco-police-web:
+    build: .
+    container_name: eco-police-web-prod
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "4", "--proxy-headers"]
+    environment:
+      TZ: Asia/Shanghai
+      POLICE_DEMO_MODE: "0"
+      POLICE_ADMIN_PASSWORD: "${POLICE_ADMIN_PASSWORD:-ChangeMe_AdminStrong_2026}"
+      POLICE_WEB_USER: "${POLICE_WEB_USER:-}"
+      POLICE_WEB_PASSWORD: "${POLICE_WEB_PASSWORD:-}"
+      POLICE_PUBLIC_BASE_URL: "${POLICE_PUBLIC_BASE_URL:-https://localhost:8443}"
+      POLICE_COOKIE_SECURE: "1"
+      POLICE_TRUST_PROXY: "1"
+      POLICE_HSTS: "1"
+      POLICE_DISABLE_DOCS: "1"
+      POLICE_DB_BACKEND: "postgres"
+      POLICE_POSTGIS_ENABLED: "1"
+      POLICE_PG_DSN: "host=postgres port=5432 dbname=${POSTGRES_DB:-police} user=${POSTGRES_USER:-police} password=${POSTGRES_PASSWORD:-ChangeMe_PgStrong_2026}"
+      POLICE_PG_POOL_MAX: "16"
+      POLICE_REDIS_URL: "redis://:${REDIS_PASSWORD:-ChangeMe_RedisStrong_2026}@redis:6379/0"
+      POLICE_STORAGE_BACKEND: "${POLICE_STORAGE_BACKEND:-s3}"
+      POLICE_S3_BUCKET: "${POLICE_S3_BUCKET:-police-evidence}"
+      POLICE_S3_ENDPOINT: "${POLICE_S3_ENDPOINT:-http://s3:9000}"
+      POLICE_S3_AK: "${S3_ROOT_USER:-policeadmin}"
+      POLICE_S3_SK: "${S3_ROOT_PASSWORD:-ChangeMe_S3Strong_2026}"
+      POLICE_S3_PREFIX: "evidence/"
+      POLICE_EVIDENCE_KEY: "${POLICE_EVIDENCE_KEY:-}"
+      POLICE_JWT_SECRET: "${POLICE_JWT_SECRET:-}"
+      POLICE_SM2_PRIVATE_KEY: "${POLICE_SM2_PRIVATE_KEY:-}"
+      POLICE_TSA_URL: "${POLICE_TSA_URL:-}"
+      POLICE_MAX_EVIDENCE_MB: "50"
+    volumes:
+      - ./instance:/app/instance
+      - ./logs:/app/logs
+      - ./data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health/ready', timeout=4)"]
+      interval: 20s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: police-nginx
+    restart: unless-stopped
+    depends_on:
+      eco-police-web:
+        condition: service_healthy
+    ports:
+      - "${NGINX_HTTP_PORT:-8081}:80"
+      - "${NGINX_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./deploy/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/nginx/certs:/etc/nginx/certs:ro
+
+volumes:
+  pg_data:
+  redis_data:
+  s3_data:

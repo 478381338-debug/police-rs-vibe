@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Yantai gscloud inbox every 30 minutes
+
+[Timer]
+OnCalendar=*:0/30
+Persistent=true
+RandomizedDelaySec=120
+Unit=yantai-nrt-gscloud.service
+
+[Install]
+WantedBy=timers.target

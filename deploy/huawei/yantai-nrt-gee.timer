@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Yantai NRT GEE inbox check daily
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+RandomizedDelaySec=600
+Unit=yantai-nrt-gee.service
+
+[Install]
+WantedBy=timers.target

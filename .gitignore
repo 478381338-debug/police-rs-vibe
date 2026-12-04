@@ -44,8 +44,12 @@ installer/wheels/
 tools/cloudflared.exe
 
 # Large local data and media (mounted or synced separately)
-data/
+data/*
 !data/.gitkeep
+# 河道白名单规范与空模板需要版本化；真实许可数据仍由本地维护
+!data/river_whitelist/
+!data/river_whitelist/*.md
+!data/river_whitelist/*.geojson
 docs/video/
 docs/ai-collaboration/raw/
 ppt/
