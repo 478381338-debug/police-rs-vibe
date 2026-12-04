@@ -16,14 +16,17 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
+from cryptography.hazmat.primitives import hashes
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app import arrival
+from app import auth_tokens
 from app import case_store as store
 from app import drone
 from app import legal
+from app import security
 from app import storage
 from app import warning_store
 from app.drone_models import DroneOptions
@@ -41,6 +44,20 @@ ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".webp", ".pdf", ".txt", ".mp4", ".mov"}
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
+    totp_code: str | None = Field(default=None, max_length=16)
+
+
+class RefreshIn(BaseModel):
+    refresh_token: str = Field(min_length=16, max_length=512)
+
+
+class TotpCodeIn(BaseModel):
+    code: str = Field(min_length=6, max_length=12)
+
+
+class TotpDisableIn(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+    code: str = Field(min_length=6, max_length=12)
 
 
 class PasswordIn(BaseModel):
@@ -108,18 +125,36 @@ class UserCreateIn(BaseModel):
     display_name: str = Field(min_length=1, max_length=64)
     role: Literal["admin", "commander", "officer", "reviewer"]
     password: str = Field(min_length=8, max_length=256)
+    region_code: str = Field(default="*", max_length=24)
+    department: str = Field(default="生态警务支队", max_length=64)
+
+
+def _bearer_user(request: Request) -> dict | None:
+    auth = request.headers.get("authorization", "")
+    if not auth.lower().startswith("bearer "):
+        return None
+    claims = auth_tokens.verify_jwt(auth[7:].strip())
+    if not claims:
+        return None
+    try:
+        uid = int(claims.get("sub") or 0)
+    except (TypeError, ValueError):
+        return None
+    return store.user_by_id(uid) if uid > 0 else None
 
 
 def current_user(request: Request) -> dict:
-    token = request.cookies.get(store.COOKIE_NAME)
-    user = store.session_user(token)
+    user = optional_user(request)
     if not user:
-        raise HTTPException(401, "请先登录案件工作台", headers={"WWW-Authenticate": "Cookie"})
+        raise HTTPException(401, "请先登录案件工作台", headers={"WWW-Authenticate": "Bearer"})
     return user
 
 
 def optional_user(request: Request) -> dict | None:
-    return store.session_user(request.cookies.get(store.COOKIE_NAME))
+    user = store.session_user(request.cookies.get(store.COOKIE_NAME))
+    if user:
+        return user
+    return _bearer_user(request)
 
 
 def _cookie_secure(request: Request) -> bool:
@@ -155,12 +190,94 @@ def _require_role(user: dict, *roles: str) -> None:
 
 @router.post("/auth/login")
 def login(body: LoginIn, request: Request, response: Response):
+    ip = security._client_ip(request)
+    wait = auth_tokens.login_lock_remaining(ip, body.username)
+    if wait:
+        raise HTTPException(
+            429,
+            f"登录失败次数过多，请 {max(1, (wait + 59) // 60)} 分钟后再试",
+            headers={"Retry-After": str(wait)},
+        )
     user = store.authenticate(body.username, body.password)
     if not user:
+        locked = auth_tokens.note_login_failure(ip, body.username)
+        if locked:
+            raise HTTPException(
+                429,
+                f"登录失败次数过多，请 {max(1, (locked + 59) // 60)} 分钟后再试",
+                headers={"Retry-After": str(locked)},
+            )
         raise HTTPException(401, "用户名或密码错误")
-    token, expires = store.create_session(user["id"], request.headers.get("user-agent"))
+    if user.get("totp_enabled"):
+        if not body.totp_code:
+            raise HTTPException(
+                401,
+                "已启用 TOTP 双因素认证，请提供 6 位动态验证码",
+                headers={"X-MFA-Required": "TOTP"},
+            )
+        if not store.verify_user_totp(user["id"], body.totp_code):
+            locked = auth_tokens.note_login_failure(ip, body.username)
+            if locked:
+                raise HTTPException(
+                    429,
+                    f"验证码失败次数过多，请 {max(1, (locked + 59) // 60)} 分钟后再试",
+                    headers={"Retry-After": str(locked)},
+                )
+            raise HTTPException(401, "TOTP 动态验证码错误")
+    auth_tokens.clear_login_failures(ip, body.username)
+    ua = request.headers.get("user-agent")
+    token, expires = store.create_session(user["id"], ua)
     _set_session_cookie(response, request, token)
-    return {"ok": True, "user": user, "expires_at": expires}
+    jwt_pair = auth_tokens.issue_token_pair(user, ua)
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "user": user, "expires_at": expires, **jwt_pair}
+
+
+@router.post("/auth/refresh")
+def refresh_token(body: RefreshIn, request: Request, response: Response):
+    try:
+        user, pair = auth_tokens.rotate_refresh_token(body.refresh_token, request.headers.get("user-agent"))
+    except PermissionError as exc:
+        raise HTTPException(401, str(exc)) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "user": user, **pair}
+
+
+@router.post("/auth/mfa/enroll")
+def mfa_enroll(user: dict = Depends(current_user)):
+    info = store.enroll_totp(user["id"])
+    qr_png = make_qr_png(info["otpauth_uri"])
+    info["qr_data_url"] = "data:image/png;base64," + base64.b64encode(qr_png).decode("ascii")
+    return info
+
+
+@router.post("/auth/mfa/confirm")
+def mfa_confirm(body: TotpCodeIn, user: dict = Depends(current_user)):
+    try:
+        ok = store.confirm_totp(user["id"], body.code)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not ok:
+        raise HTTPException(400, "TOTP 动态验证码校验失败")
+    with store.write_conn() as conn:
+        store.audit(conn, user, "enable_totp_mfa", "user", str(user["id"]))
+    return {"ok": True, "totp_enabled": True}
+
+
+@router.post("/auth/mfa/disable")
+def mfa_disable(body: TotpDisableIn, user: dict = Depends(current_user)):
+    authed = store.authenticate(user["username"], body.password)
+    if not authed or not store.verify_user_totp(user["id"], body.code):
+        raise HTTPException(401, "密码或 TOTP 动态验证码错误")
+    store.disable_totp(user["id"])
+    with store.write_conn() as conn:
+        store.audit(conn, user, "disable_totp_mfa", "user", str(user["id"]))
+    return {"ok": True, "totp_enabled": False}
+
+
+@router.get("/auth/sso/config")
+def sso_config():
+    return auth_tokens.oidc_status()
 
 
 class DemoLoginIn(BaseModel):
@@ -199,6 +316,9 @@ def demo_login(body: DemoLoginIn, request: Request, response: Response):
 def logout(request: Request, response: Response):
     user = optional_user(request)
     store.delete_session(request.cookies.get(store.COOKIE_NAME))
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        auth_tokens.revoke_jwt(auth[7:].strip())
     response.delete_cookie(store.COOKIE_NAME, path="/")
     if user:
         with store.write_conn() as conn:
@@ -229,12 +349,20 @@ def users(role: str | None = None, user: dict = Depends(current_user)):
 def create_user(body: UserCreateIn, user: dict = Depends(current_user)):
     _require_role(user, "admin")
     try:
-        created = store.create_user(body.username, body.display_name, body.role, body.password)
+        created = store.create_user(
+            body.username,
+            body.display_name,
+            body.role,
+            body.password,
+            region_code=body.region_code,
+            department=body.department,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     with store.write_conn() as conn:
         store.audit(conn, user, "create_user", "user", str(created["id"]),
-                    {"username": created["username"], "role": created["role"]})
+                    {"username": created["username"], "role": created["role"],
+                     "region_code": created["region_code"], "department": created["department"]})
     return created
 
 
@@ -248,9 +376,12 @@ def cases(
     status: str | None = None,
     limit: int = 100,
     offset: int = 0,
+    include_demo: bool | None = None,
     user: dict = Depends(current_user),
 ):
-    return store.list_cases(user, status=status, limit=limit, offset=offset)
+    if include_demo is None:
+        include_demo = os.getenv("POLICE_DEMO_MODE", "1") != "0"
+    return store.list_cases(user, status=status, limit=limit, offset=offset, include_demo=include_demo)
 
 
 @router.post("/cases")
@@ -416,6 +547,7 @@ async def upload_evidence(
 
     tmp = storage.new_temp()
     sha = hashlib.sha256()
+    sm3_hasher = hashes.Hash(hashes.SM3())
     size = 0
     try:
         with tmp.open("wb") as out:
@@ -427,12 +559,14 @@ async def upload_evidence(
                 if size > MAX_EVIDENCE_BYTES:
                     raise HTTPException(413, f"文件超过 {MAX_EVIDENCE_BYTES // 1024 // 1024} MB 限制")
                 sha.update(chunk)
+                sm3_hasher.update(chunk)
                 out.write(chunk)
         digest = sha.hexdigest()
+        sm3_digest = sm3_hasher.finalize().hex()
         stored_path = storage.put_temp(case_id, filename, tmp, digest)
         result = store.add_evidence(
             user, case_id, task_id, filename, stored_path, digest, size, mime,
-            captured_at, lon, lat, note,
+            captured_at, lon, lat, note, sm3=sm3_digest,
         )
         return result
     except HTTPException:

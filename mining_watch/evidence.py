@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable
@@ -28,6 +29,10 @@ TIER_ORDER = ("A", "B", "C", "D")
 # 仅 Sentinel-2 时这些目标的强度上限；有高分/DSM 时由输入显式给更高值。
 SENTINEL_STRENGTH_CAP = {"F02": 0.67, "F04": 0.33, "F05": 0.33, "F06": 0.67}
 SENTINEL_RELIABILITY_CAP = {"F04": 0.35, "F07": 0.0}
+
+
+class FactorNotEvaluable(ValueError):
+    """该分辨率下因子不可判（例如 10 m/2 m 看挖掘机）；跳过而不是记 0。"""
 
 
 def load_config(path: str | Path | None = None) -> dict:
@@ -100,17 +105,28 @@ def _factor_entry(raw: dict, cfg: dict, as_of: date) -> dict:
     source = str(raw.get("source") or "")
     reliability = float(raw.get("reliability", fdef["reliability"]))
     note = str(raw.get("note") or "")
-    if "sentinel" in source.lower():
+    gsd = _num(raw.get("sensor_gsd_m"))
+    if gsd is not None and gsd <= 0:
+        raise ValueError(f"{fid} sensor_gsd_m 必须 >0：{gsd}")
+    # 高分口径：GF-2 0.8 m 可解封结构与机械因子；GF-1 2 m 只解封结构因子。
+    high_res = gsd is not None and gsd <= 2.0
+    sub_meter = gsd is not None and gsd <= 1.0
+    f07_ok = fid != "F07" or sub_meter
+    unsealed = high_res and f07_ok
+    if unsealed:
+        note = (note + f"；高分 sensor_gsd_m={gsd:g} m，按高分口径解封"
+                ).strip("；")
+    if not unsealed and ("sentinel" in source.lower() or gsd is not None):
         cap = SENTINEL_STRENGTH_CAP.get(fid)
         if cap is not None and strength > cap:
-            note = (note + f"；仅 Sentinel-2，强度按 {cap:.2f} 封顶").strip("；")
+            note = (note + f"；仅 Sentinel-2/低分，强度按 {cap:.2f} 封顶").strip("；")
             strength = cap
         rcap = SENTINEL_RELIABILITY_CAP.get(fid)
         if rcap is not None:
             if rcap <= 0:
-                raise ValueError(f"{fid} 在 10 m Sentinel-2 下不可判，应直接不写")
+                raise FactorNotEvaluable(f"{fid} 在该分辨率下不可判，应直接不写")
             if reliability > rcap:
-                note = (note + f"；仅 Sentinel-2，可靠性按 {rcap:.2f} 封顶").strip("；")
+                note = (note + f"；仅 Sentinel-2/低分，可靠性按 {rcap:.2f} 封顶").strip("；")
                 reliability = rcap
     if not 0.0 <= reliability <= 1.0:
         raise ValueError(f"{fid} reliability 超出 0–1：{reliability}")
@@ -127,6 +143,7 @@ def _factor_entry(raw: dict, cfg: dict, as_of: date) -> dict:
         "adjusted": adjusted,
         "observed_at": raw.get("observed_at"),
         "source": source or None,
+        "sensor_gsd_m": gsd,
         "note": note or None,
     }
 
@@ -181,6 +198,123 @@ def _downgrade(tier: str, steps: int, physical_ok: bool) -> str:
     return TIER_ORDER[idx]
 
 
+# ---------------------------------------------------------------- 连续细排分
+def _clip01(value: Any) -> float:
+    number = _num(value)
+    if number is None or not math.isfinite(number):
+        return 0.0
+    return max(0.0, min(1.0, number))
+
+
+def _family_raw_signal(family: str, props: dict) -> float | None:
+    """把已测量原始物理量映射到 0–1；返回 None 表示该族未观测。"""
+    if family == "O":
+        z = abs(_num(props.get("z_bsi")) or 0.0)
+        delta = max(_num(props.get("delta_bsi")) or 0.0,
+                    _num(props.get("max_delta_bsi")) or 0.0,
+                    _num(props.get("r_bsi")) or 0.0)
+        area = max(_num(props.get("area_ha")) or 0.0, 0.0)
+        if z <= 0 and delta <= 0 and area <= 0:
+            return None
+        return (0.45 * _clip01(z / 8.0)
+                + 0.35 * _clip01(delta / 0.50)
+                + 0.20 * _clip01(math.log1p(area) / math.log1p(50.0)))
+    if family == "S":
+        rect = _num(props.get("rectangularity"))
+        slope_rim = _num(props.get("slope_rim_p90"))
+        if rect is None and slope_rim is None:
+            return None
+        return max(_clip01(rect), _clip01((slope_rim or 0.0) / 25.0))
+    if family == "L":
+        road = _num(props.get("dist_road_km"))
+        if road is None:
+            return None
+        return _clip01(1.0 - road / 5.0)
+    if family == "D":
+        dvv = abs(_num(props.get("dvv_db")) or 0.0)
+        vel = abs(_num(props.get("vel_mm_yr"))
+                  or _num(props.get("insar_vel_mm_yr")) or 0.0)
+        if dvv <= 0 and vel <= 0 and props.get("insar") is None:
+            return None
+        coherence = _num(props.get("insar_coherence"))
+        # 失相干不是位移证据：按红线不抬高分。
+        if coherence is not None and coherence < 0.35 and dvv <= 0 and vel <= 0:
+            return None
+        return max(0.6 * _clip01(dvv / 6.0), 0.4 * _clip01(vel / 20.0))
+    if family == "T":
+        viirs = props.get("viirs")
+        if isinstance(viirs, dict):
+            if viirs.get("valid") is False:
+                return None
+            return _clip01(abs(_num(viirs.get("yoy_delta")) or 0.0) / 20.0)
+        return None
+    if family == "C":
+        permit = props.get("permit")
+        years = _num(props.get("hist_bare_years"))
+        if permit is None and years is None:
+            return None
+        return _clip01((years or 0.0) / 10.0)
+    if family == "H":
+        return None
+    return None
+
+
+def _continuous_rank(scenario: dict, family_scores: dict[str, float],
+                     factor_entries: list[dict], props: dict,
+                     cfg: dict) -> dict:
+    """同情景连续物理细排分与证据覆盖度；不改变 tier/priority 门禁。"""
+    weights = {fam: float((scenario.get("weights") or {}).get(fam, 0.0) or 0.0)
+               for fam in FAMILY_ORDER}
+    total_weight = sum(weights.values())
+    modality: dict[str, float] = {}
+    observed: list[str] = []
+    for family in FAMILY_ORDER:
+        if weights.get(family, 0.0) <= 0:
+            continue
+        adjusted = [float(entry.get("adjusted") or 0.0)
+                    for entry in factor_entries if entry.get("family") == family]
+        raw = _family_raw_signal(family, props)
+        if raw is not None:
+            # 有原始物理量时按连续映射打分；离散因子值只作无原始量时的回退。
+            value = raw
+        else:
+            value = max(adjusted) if adjusted else 0.0
+        if value > 0 or raw is not None or adjusted:
+            modality[family] = round(min(1.0, max(0.0, value)), 4)
+            observed.append(family)
+    observed_weight = sum(weights[fam] for fam in observed)
+    if total_weight <= 0 or not observed:
+        return {
+            "rank_score_continuous": 0.0,
+            "evidence_coverage": 0.0,
+            "coverage_label": "覆盖度 0% · 无有效证据族",
+            "observed_families": [],
+            "missing_families": [fam for fam in FAMILY_ORDER if weights.get(fam)],
+        }
+    rank = 100.0 * sum(weights[fam] * modality[fam] for fam in observed) / observed_weight
+    coverage = observed_weight / total_weight
+    missing = [fam for fam in FAMILY_ORDER
+               if weights.get(fam, 0.0) > 0 and fam not in observed]
+    labels = cfg.get("families") or {}
+    if set(observed) == {"O"}:
+        label = (f"覆盖度 {round(coverage * 100)}% · 仅光学，"
+                 "建议优先调高分/SAR 补充结构与形变证据")
+    elif missing:
+        label = (f"覆盖度 {round(coverage * 100)}% · 缺 "
+                 + "、".join((labels.get(fam) or {}).get("label", fam)
+                            for fam in missing))
+    else:
+        label = f"覆盖度 {round(coverage * 100)}% · 多源齐全"
+    return {
+        "rank_score_continuous": round(max(0.0, min(100.0, rank)), 1),
+        "evidence_coverage": round(max(0.0, min(1.0, coverage)), 3),
+        "coverage_label": label,
+        "observed_families": observed,
+        "missing_families": missing,
+        "rank_score_note": "同情景物理信号连续细排分（0–100，未校准），不是违法概率。",
+    }
+
+
 def _tier(score: float, family_scores: dict[str, float], required_ok: bool,
           has_veto: bool, f17: float, direct67: int, cfg: dict) -> str:
     count50 = sum(1 for v in family_scores.values() if v >= 0.5)
@@ -210,7 +344,8 @@ def evaluate(scenario_id: str, factors: list[dict], *,
              negatives: list[dict] | None = None,
              quality: list[dict] | None = None,
              config: dict | None = None,
-             as_of: str | date | None = None) -> dict:
+             as_of: str | date | None = None,
+             raw_props: dict | None = None) -> dict:
     cfg = config or load_config()
     scenario = cfg["scenarios"].get(scenario_id)
     if not scenario:
@@ -220,7 +355,15 @@ def evaluate(scenario_id: str, factors: list[dict], *,
     else:
         as_of_date = _as_date(as_of) or date.today()
 
-    factor_entries = [_factor_entry(f, cfg, as_of_date) for f in factors if f.get("strength") is not None]
+    factor_entries = []
+    skipped_factors: list[str] = []
+    for raw_factor in factors:
+        if raw_factor.get("strength") is None:
+            continue
+        try:
+            factor_entries.append(_factor_entry(raw_factor, cfg, as_of_date))
+        except FactorNotEvaluable as exc:
+            skipped_factors.append(str(exc))
     negative_entries = [_negative_entry(n, cfg) for n in (negatives or [])]
     quality_entries = [_quality_entry(q, cfg) for q in (quality or [])]
 
@@ -295,6 +438,9 @@ def evaluate(scenario_id: str, factors: list[dict], *,
     if farmland_observation:
         note += " N02 强农田负因子成立且无直接结构证据，按农田管理负样本处理，不派单。"
 
+    rank = _continuous_rank(scenario, family_scores, factor_entries,
+                            raw_props or {}, cfg)
+
     return {
         "scenario": {
             "primary": scenario_id,
@@ -307,6 +453,7 @@ def evaluate(scenario_id: str, factors: list[dict], *,
             "score": score,
             "evidence_tier": tier,
             "priority": priority,
+            **rank,
             "family_scores": family_scores,
             "required_family_any": required_any,
             "required_family_ok": required_ok,
@@ -319,6 +466,7 @@ def evaluate(scenario_id: str, factors: list[dict], *,
             "missing_notes": missing_notes,
             "top_support": support[:5],
             "top_counter": counter[:5],
+            "skipped_factors": skipped_factors,
             "note": note,
             "as_of": as_of_date.isoformat(),
         },
@@ -415,132 +563,23 @@ def _num(value: Any) -> float | None:
 
 
 def derive_candidate_factors(props: dict, as_of: Any = None) -> dict:
-    """把候选 GeoJSON 属性翻成因子/负因子/质量门（方案 §8.1）。
+    """把候选 GeoJSON 属性翻成因子/负因子/双级质量门（统一走 factor_mapper）。
 
     只用候选里已测量的字段：缺字段就不写该因子，不补 0、不猜结论；F02 形态
     与 F14/F15 许可关系一律不派生（10 m 判不了台阶/坑口，邻近也不等于许可）。
     """
-    layer = props.get("layer")
-    area = _num(props.get("area_ha"))
-    dbsi = _num(props.get("delta_bsi"))
-    bare_years = _num(props.get("bare_years")) or 0.0
-    persistent = bool(props.get("persistent_bare")) or bare_years >= DERIVE_PERSISTENT_BARE_YEARS
-    summer_frac = _num(props.get("summer_bare_frac"))
-    observed_at = props.get("last_alarm") or props.get("last_clear") or props.get("t1")
-    if observed_at is None and as_of is not None:
-        # 持续裸/规则补全对象由目标年夏季合成定义，本身不带报警日期；
-        # 按分析期末日计，避免把“当年观测”误判成“日期未知”而衰减一半。
-        observed_at = str(as_of)
-    factors: list[dict] = []
-    negatives: list[dict] = []
-    quality: list[dict] = []
-    notes: list[str] = []
+    from . import factor_mapper, scenario_router
 
-    # F01 光学变化：ΔBSI（幅度）与持续性（多年裸）是两条输入，合并成一个强度
-    changed = dbsi is not None and dbsi >= DERIVE_DELTA_BSI
-    weak_change = dbsi is not None and dbsi > 0
-    summer_bare = bool(props.get("summer_bare")) and (summer_frac or 0.0) >= 0.5
-    if dbsi is None and not persistent:
-        strength = None
-        notes.append("无 ΔBSI 且非持续裸：F01 不写")
-    elif persistent or changed:
-        strength = 0.67
-    elif weak_change or summer_bare:
-        strength = 0.33
-    else:
-        strength = None
-    if strength is not None:
-        parts = [f"ΔBSI={dbsi:.3f}" if dbsi is not None else "ΔBSI 缺失"]
-        if area is not None:
-            parts.append(f"图斑 {area:.2f} ha")
-        if persistent:
-            parts.append(f"持续裸 {bare_years:.0f} 年")
-        if summer_frac is not None:
-            parts.append(f"夏季裸 {summer_frac:.0%}")
-        if area is not None and area < DERIVE_MIN_AREA_HA:
-            strength = min(strength, 0.33)
-            parts.append("面积<0.5 ha，强度封顶 0.33")
-        parts.append("单源光学，强度上限 0.67")
-        factors.append({
-            "id": "F01",
-            "strength": strength,
-            "observed_at": observed_at,
-            "source": "Sentinel-2 L2A（候选属性）",
-            "note": "；".join(parts),
-            "derived": True,
-        })
-
-    # F13 邻近已知矿点：只是上下文，不是许可范围
-    if props.get("near_known"):
-        dist = _num(props.get("distance_known_m"))
-        kind = props.get("nearest_known_kind") or ""
-        factors.append({
-            "id": "F13",
-            "strength": 0.33,
-            "observed_at": None,
-            "source": "候选字段 near_known/distance_known_m",
-            "note": (
-                f"距 {props.get('nearest_known') or '已知矿点'}"
-                + (f" {dist:.0f} m" if dist is not None else "")
-                + (f"（{kind}）" if kind else "")
-                + "；邻近不是许可范围，也不是违法证据"
-            ),
-            "derived": True,
-        })
-
-    # N01 物候：夏季返绿优先按物候解释
-    if str(props.get("phenology_class") or "") == "green_summer":
-        ndvi = _num(props.get("summer_ndvi"))
-        negatives.append({
-            "id": "N01",
-            "strength": 0.67,
-            "note": "夏季返绿（phenology_class=green_summer"
-            + (f"，summer_ndvi={ndvi:.2f}" if ndvi is not None else "")
-            + "）：物候/农事解释优先，不能排除季节性裸化",
-        })
-
-    # N02 农田：WorldCover 耕地占比
-    crop = _num(props.get("cropland_frac"))
-    if crop is not None and crop >= DERIVE_CROPLAND_HARD:
-        negatives.append({
-            "id": "N02",
-            "strength": 1.0,
-            "note": f"WorldCover 2021 耕地占比 {crop:.0%}：按农田管理负样本处理，不硬删除",
-        })
-    elif crop is not None and crop >= DERIVE_CROPLAND_SOFT:
-        negatives.append({
-            "id": "N02",
-            "strength": 0.33,
-            "note": f"WorldCover 2021 耕地占比 {crop:.0%}：需排除农田整治/翻耕",
-        })
-
-    # 质量门：观测质量与基线
-    valid = _num(props.get("valid_frac"))
-    if valid is not None and valid < DERIVE_VALID_FRAC_MIN:
-        quality.append({
-            "id": "Q01",
-            "strength": 1.0,
-            "note": f"对象有效观测比例 {valid:.2f} < {DERIVE_VALID_FRAC_MIN:.2f}；q<0.8 的日期不自动判读",
-        })
-    if props.get("baseline_insufficient") is True:
-        quality.append({
-            "id": "Q03",
-            "strength": 1.0,
-            "note": "基线有效月数不足 8 个月；先补基线，不参与结论",
-        })
-
+    mapped = factor_mapper.map_candidate_factors(props, as_of=as_of)
+    routed = scenario_router.route(props)
     return {
-        "scenario": {
-            "primary": scenario_prior(layer),
-            "secondary": list(SCENARIO_SECONDARY.get(str(layer or ""), [])),
-            "rationale": f"layer={layer or 'unknown'}；按方案 §8.1 由候选属性派生，未使用高分/许可/现场证据",
-        },
-        "factors": factors,
-        "negatives": negatives,
-        "quality": quality,
-        "notes": notes,
+        "scenario": routed.as_dict(),
+        "factors": mapped["factors"],
+        "negatives": mapped["negatives"],
+        "quality": mapped["quality"],
+        "sensor_quality": mapped["sensor_quality"],
+        "notes": mapped["notes"],
     }
-
 
 def next_checks_for(corroboration: dict) -> list[str]:
     """按缺口给下一步：先档案、后高分、再现场。"""
@@ -571,6 +610,7 @@ def score_candidate(props: dict, *, config: dict | None = None,
         quality=raw["quality"],
         config=cfg,
         as_of=as_of,
+        raw_props=props,
     )
     result["scenario"].update({
         "secondary": raw["scenario"]["secondary"],
@@ -578,6 +618,8 @@ def score_candidate(props: dict, *, config: dict | None = None,
     })
     result["next_checks"] = next_checks_for(result["corroboration"])
     result["corroboration"]["next_checks"] = result["next_checks"]
+    result["corroboration"]["sensor_quality"] = raw.get("sensor_quality") or {}
+    result["sensor_quality"] = result["corroboration"]["sensor_quality"]
     result["derivation"] = {
         "method": "candidate_attributes",
         "config_version": cfg.get("version"),
@@ -596,8 +638,12 @@ def attach_candidate_evidence(props: dict, *, config: dict | None = None,
     props["evidence_chain"] = result["evidence_chain"]
     props["factor_summary"] = result["factor_summary"]
     props["next_checks"] = result["next_checks"]
+    props["sensor_quality"] = result["sensor_quality"]
     props["derivation"] = result["derivation"]
     props["evidence_tier"] = result["corroboration"]["evidence_tier"]
     props["evidence_priority"] = result["corroboration"]["priority"]
     props["evidence_score"] = result["corroboration"]["score"]
+    props["rank_score_continuous"] = result["corroboration"]["rank_score_continuous"]
+    props["evidence_coverage"] = result["corroboration"]["evidence_coverage"]
+    props["coverage_label"] = result["corroboration"]["coverage_label"]
     return result

@@ -6,7 +6,7 @@
 <title>烟台预警 · 遥感研判工作区</title>
 <link rel="icon" type="image/png" href="/assets/police-badge-160.png">
 <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="/static/yantai-workspace.css?v=20261119r2">
+<link rel="stylesheet" href="/static/yantai-workspace.css?v=20261203layers1">
 <link rel="stylesheet" href="/static/yantai-assessment.css?v=20261115f">
 <link rel="stylesheet" href="/static/yantai-climate.css?v=20261116c1">
 <link rel="stylesheet" href="/static/boot.css?v=20261116boot1">
@@ -30,6 +30,14 @@
     <span class="yw-chip">试点 / 资料待核</span>
     <span class="yw-chip">观测 <b id="yw-latest">—</b></span>
     <span class="yw-chip">覆盖 <b id="yw-covered">—</b></span>
+    <span class="yw-chip" title="准实时版本号与数据日期">版本 <b id="yw-release">—</b></span>
+    <label class="yw-run-pick" title="切换运行批次；不同运行不能相加">
+      运行
+      <select id="yw-run">
+        <option value="all">全部运行</option>
+        <option value="base">P07 / 2025 v2（原版事件）</option>
+      </select>
+    </label>
     <span class="yw-chip muted">F1 阶段 · 不是分数</span>
     <span class="yw-chip muted">非实时卫星推送</span>
   </div>
@@ -43,9 +51,17 @@
     <button type="button" id="yw-climate-open" class="yw-btn small">气候增强</button>
     <button type="button" id="yw-assessment-open" class="yw-btn small">2025 修订评估</button>
     <button type="button" id="yw-check" class="yw-btn small">检查本地数据</button>
+    <button type="button" id="yw-layers-open" class="yw-btn small">数据更新</button>
     <a href="/__gate/logout" class="yw-nav-exit">退出访问</a>
   </nav>
 </header>
+
+<div class="yw-nrt-notice" id="yw-nrt-notice" hidden role="status" aria-live="polite">
+  <span id="yw-nrt-text">发现新数据版本</span>
+  <button type="button" id="yw-nrt-diff" class="yw-btn small">查看本次变化对比</button>
+  <button type="button" id="yw-nrt-load" class="yw-btn small">加载最新版</button>
+  <button type="button" id="yw-nrt-dismiss" class="yw-btn small">稍后</button>
+</div>
 
 <div class="yw-mobile-tabs" role="tablist">
   <button type="button" data-view="queue" class="active">队列</button>
@@ -93,8 +109,20 @@
         <label><input type="checkbox" id="yw-layer-events" checked> 事件</label>
         <label><input type="checkbox" id="yw-layer-resources" checked> 矿区</label>
         <label><input type="checkbox" id="yw-layer-rivers" checked> 河段</label>
+        <label><input type="checkbox" id="yw-layer-river-targets" checked> 河道三目标</label>
         <label><input type="checkbox" id="yw-layer-sites" checked> 样区</label>
         <label class="disabled" title="正式采矿权/采砂许可台账未取得"><input type="checkbox" disabled> 许可（未取得）</label>
+        <span class="yw-layer-multi">
+          <button type="button" class="yw-btn small" id="yw-layer-menu-btn" aria-expanded="false">多源图层</button>
+          <span class="yw-layer-menu" id="yw-layer-menu" hidden>
+            <label data-slot="L2_dynamic_lulc" class="disabled" title="L2 数据未接入"><input type="checkbox" data-layer-slot="L2_dynamic_lulc"> 动态农田(DW)</label>
+            <label data-slot="L3_alphaearth_emb" class="disabled" title="L3 数据未接入"><input type="checkbox" data-layer-slot="L3_alphaearth_emb"> 多模态(AlphaEarth)</label>
+            <label data-slot="L4_sar_insar" class="disabled" title="L4 数据未接入"><input type="checkbox" data-layer-slot="L4_sar_insar"> SAR/InSAR</label>
+            <label data-slot="L5_terrain_dem" class="disabled" title="L5 数据未接入"><input type="checkbox" data-layer-slot="L5_terrain_dem"> 地形坡度(DEM)</label>
+            <label data-slot="L6_history_night" class="disabled" title="L6 数据未接入"><input type="checkbox" data-layer-slot="L6_history_night"> 历史老坑/夜光</label>
+            <label data-slot="L7_highres_verify" class="disabled" title="L7 数据未接入"><input type="checkbox" data-layer-slot="L7_highres_verify"> 高分复核点(GF)</label>
+          </span>
+        </span>
         <button type="button" class="yw-btn small" id="yw-fit">定位全部</button>
       </div>
     </div>
@@ -401,6 +429,90 @@
   </div>
 </div>
 
+<div class="ywl-overlay" id="ywl-overlay" hidden>
+  <div class="ywl-panel" role="dialog" aria-modal="true" aria-labelledby="ywl-title">
+    <header class="ywl-head">
+      <div>
+        <h2 id="ywl-title">数据更新与图层管理</h2>
+        <p>L1–L8 槽位独立版本；替换前先过 Pre-Gate，失败不移动线上版本。写操作需管理员/指挥员角色。</p>
+      </div>
+      <button type="button" id="ywl-close" class="yw-btn small">关闭</button>
+    </header>
+    <div class="ywl-body">
+      <section>
+        <div class="ywl-sec-head">
+          <h3>槽位状态</h3>
+          <button type="button" id="ywl-refresh-status" class="yw-btn small">刷新</button>
+        </div>
+        <div id="ywl-slots" class="ywl-slots"></div>
+        <p class="ywl-note">“已实数”表示有激活版本；“仅计划”表示平台侧只有计划目录；“未接入”表示无数据。</p>
+      </section>
+
+      <section class="ywl-grid">
+        <div class="ywl-card">
+          <h3>在线 / 收件箱更新</h3>
+          <label>平台
+            <select id="ywl-source">
+              <option value="cdse">CDSE（需 .env 凭据）</option>
+              <option value="gee">GEE 收件箱</option>
+              <option value="gscloud">高分收件箱</option>
+            </select>
+          </label>
+          <label>槽位（留空=全部）
+            <input id="ywl-refresh-slots" placeholder="如 L1_optical_change,L4_sar_insar">
+          </label>
+          <div class="ywl-row">
+            <label>起 <input type="date" id="ywl-date-from"></label>
+            <label>止 <input type="date" id="ywl-date-to"></label>
+          </div>
+          <button type="button" id="ywl-refresh-go" class="yw-btn">拉取并分析</button>
+          <p class="ywl-note" id="ywl-refresh-note">CDSE 无凭据会明确失败；GEE/高分请先导出到 data/*/inbox。</p>
+        </div>
+        <div class="ywl-card">
+          <h3>本地文件 / 导出包替换</h3>
+          <label>槽位
+            <select id="ywl-slot">
+              <option value="auto">auto（GEE 联合包，自动拆分）</option>
+              <option value="L1_optical_change">L1 光学变化</option>
+              <option value="L2_dynamic_lulc">L2 动态地类</option>
+              <option value="L3_alphaearth_emb">L3 多模态语义</option>
+              <option value="L4_sar_insar">L4 雷达/InSAR</option>
+              <option value="L5_terrain_dem">L5 地形</option>
+              <option value="L6_history_night">L6 历史/夜光</option>
+              <option value="L7_highres_verify">L7 高分复核</option>
+              <option value="L8_permits_boundary">L8 许可/蓝线</option>
+            </select>
+          </label>
+          <input type="file" id="ywl-files" multiple>
+          <label>或本机路径（工作区内）
+            <input id="ywl-local-dir" placeholder="如 data/yantai_gscloud/inbox/gf20261203">
+          </label>
+          <label>数据日期 <input type="date" id="ywl-data-date"></label>
+          <button type="button" id="ywl-upload-go" class="yw-btn">校验并替换分析</button>
+          <p class="ywl-note">支持 zip；GEE 联合包选 auto，会从候选属性拆分 L1–L6 并触发重算。</p>
+          <button type="button" id="ywl-procurement" class="yw-btn small">下载 gscloud 检索包</button>
+        </div>
+      </section>
+
+      <section>
+        <div class="ywl-sec-head">
+          <h3>任务进度</h3>
+          <span id="ywl-job-id" class="ywl-mono"></span>
+        </div>
+        <ol id="ywl-progress" class="ywl-progress"></ol>
+      </section>
+
+      <section id="ywl-diff-sec" hidden>
+        <div class="ywl-sec-head">
+          <h3>本次变化对比</h3>
+          <button type="button" id="ywl-rollback" class="yw-btn small danger">回滚到替换前版本</button>
+        </div>
+        <div id="ywl-diff"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
 <div class="ywa25-overlay" id="ywa25-overlay" hidden>
   <div class="ywa25-panel" role="dialog" aria-modal="true" aria-labelledby="ywa25-title">
     <header class="ywa25-head">
@@ -452,7 +564,7 @@
 <script src="/vendor/three.min.js?v=20261116H"></script>
 <script src="/vendor/OrbitControls.js?v=20261116Z"></script>
 <script src="/static/yantai-geo3d.js?v=20261122p07"></script>
-<script src="/static/yantai-workspace.js?v=20261122p07b"></script>
+<script src="/static/yantai-workspace.js?v=20261203layers1"></script>
 <script src="/static/yantai-assessment.js?v=20261116tile3"></script>
 <script src="/static/yantai-2025.js?v=20261116tile3"></script>
 <script src="/static/yantai-climate.js?v=20261116tile3"></script>

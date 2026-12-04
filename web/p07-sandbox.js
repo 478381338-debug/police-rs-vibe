@@ -81,11 +81,13 @@
     var d = state.data;
     var s = d.stats || {};
     var dates = (d.source && d.source.dates) || {};
+    var retainedCnt = s.retained_change_count != null ? s.retained_change_count : (s.change_count || 0);
+    var suppressedCnt = s.suppressed_change_count || 0;
+    var suppressRate = s.suppression_rate_area != null ? "（抑制 " + Math.round(s.suppression_rate_area * 100) + "%）" : "";
     el.sub.textContent = [
       "AOI " + num(d.aoi.window_km2, 1) + " km²",
-      "变化图斑 " + (s.change_count || 0),
+      "保留变化 " + retainedCnt + " / 已抑制农田大棚 " + suppressedCnt + suppressRate,
       "采动候选 " + (s.mining_count || 0),
-      "优先 " + (s.priority_count || 0),
       dates.base && dates.now ? "影像 " + fmtDate(dates.base) + " → " + fmtDate(dates.now) : ""
     ].filter(Boolean).join(" · ");
 
@@ -93,10 +95,10 @@
       (dates.now ? " · " + fmtDate(dates.base) + "→" + fmtDate(dates.now) : "");
 
     el.stats.innerHTML = [
-      statHtml("is-change", s.change_count || 0, "变化图斑 · " + num(s.change_area_ha, 2) + " ha"),
-      statHtml("is-mining", s.mining_count || 0, "采动候选 · " + num(s.mining_area_ha, 2) + " ha"),
-      statHtml("", s.priority_count || 0, "优先复核候选"),
-      statHtml("", d.source && d.source.resolution_m ? d.source.resolution_m + " m" : "—", "识别分辨率")
+      statHtml("is-change", retainedCnt + " / " + (s.change_count || 0), "保留候选 · " + num(s.retained_change_area_ha != null ? s.retained_change_area_ha : s.change_area_ha, 2) + " ha"),
+      statHtml("", suppressedCnt, "已抑制农田/大棚 · " + num(s.suppressed_change_area_ha || 0, 2) + " ha"),
+      statHtml("is-mining", s.mining_count || 0, "v2.1 采动候选 · " + num(s.mining_area_ha, 2) + " ha"),
+      statHtml("", d.source && d.source.resolution_m ? d.source.resolution_m + " m" : "—", d.source && d.source.worldcover_applied ? "WorldCover+大棚抑制" : "识别分辨率")
     ].join("");
 
     el.miningCount.textContent = (s.mining_count || 0) + " 处";
@@ -131,14 +133,18 @@
     }).join("") || '<p class="p07-note">当前运行没有落在 P07 范围内的采动候选。</p>';
 
     var changes = (d.changes || []).slice().sort(function (a, b) {
+      if (!!a.suppressed !== !!b.suppressed) return a.suppressed ? 1 : -1;
       return (b.area_ha || 0) - (a.area_ha || 0);
     });
 
     el.changeList.innerHTML = changes.map(function (c) {
       var on = sel && sel.kind === "change" && sel.id === c.id;
+      var badge = c.suppressed
+        ? '<span class="p07-badge" style="background:rgba(148,163,184,.18);color:#cbd5e1">已抑制</span>'
+        : '<span class="p07-badge is-amber">保留</span>';
       return '<button type="button" class="p07-item is-chg' + (on ? " is-on" : "") + '" data-kind="change" data-id="' + esc(c.id) + '">' +
         '<span class="p07-item-h"><b>' + esc(c.id) + '</b><em>' + num(c.area_ha, 2) + " ha</em></span>" +
-        '<span class="p07-item-m"><span>dBSI ' + num(c.d_bsi, 2) + "</span><span>dNDVI " + num(c.d_ndvi, 2) + "</span></span>" +
+        '<span class="p07-item-m">' + badge + "<span>" + esc(c.label || "变化图斑") + "</span><span>dBSI " + num(c.d_bsi, 2) + "</span></span>" +
         "</button>";
     }).join("") || '<p class="p07-note">当前运行没有变化图斑。</p>';
 
@@ -183,16 +189,16 @@
 
     el.detail.innerHTML =
       "<h3>" + esc(item.id) + " · 变化图斑</h3>" +
-      '<p class="p07-sub">跨时相裸土/清表变化 · 农田与待排除为主</p>' +
+      '<p class="p07-sub">' + esc(item.label || "跨时相裸土/清表变化") + "</p>" +
       "<dl>" +
       "<dt>面积</dt><dd>" + num(item.area_ha, 2) + " ha</dd>" +
       "<dt>中心</dt><dd>" + item.center_lonlat.map(function (v) { return num(v, 5); }).join(", ") + "</dd>" +
-      "<dt>ΔBSI</dt><dd>" + num(item.d_bsi, 3) + "</dd>" +
-      "<dt>ΔNDVI</dt><dd>" + num(item.d_ndvi, 3) + "</dd>" +
-      "<dt>规则分</dt><dd>" + num(item.rule_score, 2) + "</dd>" +
-      "<dt>判定</dt><dd>" + esc(item.label || "待复核") + "</dd>" +
+      "<dt>ΔBSI / ΔNDVI</dt><dd>" + num(item.d_bsi, 3) + " / " + num(item.d_ndvi, 3) + "</dd>" +
+      "<dt>耕地先验</dt><dd>" + (item.cropland_frac != null ? pct(item.cropland_frac) : "—") + "</dd>" +
+      "<dt>大棚形态</dt><dd>矩形度 " + num(item.rectangularity, 2) + " · 大棚分 " + num(item.greenhouse_score, 2) + "</dd>" +
+      "<dt>分层判定</dt><dd>" + esc(item.layer_reason || item.label || "待复核") + "</dd>" +
       "</dl>" +
-      '<span class="p07-flag">此类图斑不按采动结论展示</span>';
+      '<span class="p07-flag">' + (item.suppressed ? "已由 WorldCover+大棚抑制规则剔除" : "保留待人工复核") + "</span>";
   }
 
   function renderRuns() {
@@ -228,8 +234,9 @@
   function renderLegend() {
     el.legend.innerHTML =
       '<span><i style="background:#ff4b2e"></i>采动候选 · 优先</span>' +
-      '<span><i style="background:#ff8a45"></i>采动候选</span>' +
-      '<span><i style="background:#ffb020"></i>变化图斑（农田/待复核）</span>' +
+      '<span><i style="background:#ff8a45"></i>v2.1 采动候选</span>' +
+      '<span><i style="background:#ffb020"></i>保留变化候选</span>' +
+      '<span><i style="background:#94a3b8"></i>已抑制农田/大棚</span>' +
       '<span><i style="background:#eafcff"></i>采石场作业面</span>';
   }
 

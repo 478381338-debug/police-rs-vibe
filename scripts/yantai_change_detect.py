@@ -1,8 +1,17 @@
 """烟台试点：Sentinel-2 L2A 双时相 10 m 裸土/地表扰动检测（演示/筛查，不下执法结论）。"""
 from __future__ import annotations
-import argparse, json, os, re, time
+import argparse, json, os, re, sys, time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mining_watch import indices as mw_indices  # noqa: E402
+from mining_watch.landcover import (  # noqa: E402
+    classify_disturbance_patch,
+    landcover_fractions,
+    load_worldcover_grid,
+    patch_morphology,
+)
 
 # Windows 中文路径下 GDAL 的 CA 路径无法解码；必须在 import rasterio 前指定 ASCII 证书。
 _CA = r"C:\Users\lenovo\cacert.pem"
@@ -123,7 +132,7 @@ def stretch(rgb: np.ndarray) -> np.ndarray:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bbox", default="120.355,37.195,120.415,37.245")
+    ap.add_argument("--bbox", default=None)
     ap.add_argument("--now-item", default="latest",
                     help="latest/auto 自动取最新景，或填写完整 S2 产品 ID")
     ap.add_argument("--base-item", default=None, help="基线景 ID；缺省用内置基线")
@@ -135,60 +144,106 @@ def main() -> None:
                     help="当前地物 BSI 下限；0 表示只用变化量，避免把已恢复的农田误排")
     ap.add_argument("--dl", type=float, default=0.02)
     ap.add_argument("--out", default="data/yantai_rs")
+    ap.add_argument("--worldcover-dir", default="data/landcover")
+    ap.add_argument("--reprocess-npz", default=None,
+                    help="可选：直接基于已有 analysis.npz（及同目录 before.png/after.png）重算图斑与地类/大棚抑制")
     args = ap.parse_args()
-    bbox = [float(x) for x in args.bbox.split(",")]
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     started = time.time()
 
-    now_cloud = None
-    if args.now_item.lower() in ("latest", "auto"):
-        best = latest_item(bbox, args.max_cloud)
-        ITEMS["now"] = best["id"]
-        now_cloud = best["properties"].get("eo:cloud_cover")
+    src_summary = {}
+    if args.reprocess_npz:
+        npz_path = Path(args.reprocess_npz)
+        if not npz_path.is_file():
+            raise SystemExit(f"找不到 analysis.npz：{npz_path}")
+        try:
+            src_summary = json.loads((npz_path.parent / "summary.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            src_summary = {}
+
+    if args.bbox:
+        bbox = [float(x) for x in args.bbox.split(",")]
+    elif src_summary.get("bbox_wgs84"):
+        bbox = [float(x) for x in src_summary["bbox_wgs84"]]
     else:
-        ITEMS["now"] = args.now_item
-    ITEMS["base"] = args.base_item or ITEMS["base"]
-    dates = {"now": item_date(ITEMS["now"]), "base": item_date(ITEMS["base"])}
-    print(f"now={ITEMS['now']} ({dates['now']}) base={ITEMS['base']} ({dates['base']})", flush=True)
+        bbox = [120.355, 37.195, 120.415, 37.245]
+
     ub = transform_bounds("EPSG:4326", "EPSG:32651", *bbox)
     width = max(1, round((ub[2] - ub[0]) / 10))
     height = max(1, round((ub[3] - ub[1]) / 10))
     tr = from_bounds(*ub, width, height)
-    print(f"AOI {bbox} -> {width}x{height} @10m", flush=True)
 
-    data = {}
-    for tag, item in ITEMS.items():
-        urls = signed_urls(item)
-        data[tag] = {}
-        for b in BANDS:
-            t = time.time()
-            arr = read_band(urls[b], bbox, width, height, tr,
-                            Resampling.nearest if b == "SCL" else Resampling.bilinear)
-            data[tag][b] = arr
-            print(f"{tag} {b} {arr.shape} {time.time()-t:.1f}s", flush=True)
+    now_cloud = None
+    refl = None
+    if args.reprocess_npz:
+        z = np.load(npz_path)
+        valid = z["valid"]
+        height, width = valid.shape
+        tr = from_bounds(*ub, width, height)
+        bsi_now, bsi_base = z["bsi_now"], z["bsi_base"]
+        ndvi_now, ndvi_base = z["ndvi_now"], z["ndvi_base"]
+        d_bsi, d_ndvi = z["d_bsi"], z["d_ndvi"]
+        lum_now, lum_base = z["lum_now"], z["lum_base"]
+        d_pgi = (z["pgi_now"] - z["pgi_base"]) if ("pgi_now" in z and "pgi_base" in z) else None
+        d_ngi = (z["ngi_now"] - z["ngi_base"]) if ("ngi_now" in z and "ngi_base" in z) else None
+        if src_summary.get("items"):
+            ITEMS.update(src_summary["items"])
+        dates = src_summary.get("dates") or {"now": item_date(ITEMS["now"]), "base": item_date(ITEMS["base"])}
+        now_cloud = src_summary.get("now_cloud_pct")
+        print(f"reprocess npz={npz_path} ({width}x{height} @10m)", flush=True)
+    else:
+        if args.now_item.lower() in ("latest", "auto"):
+            best = latest_item(bbox, args.max_cloud)
+            ITEMS["now"] = best["id"]
+            now_cloud = best["properties"].get("eo:cloud_cover")
+        else:
+            ITEMS["now"] = args.now_item
+        ITEMS["base"] = args.base_item or ITEMS["base"]
+        dates = {"now": item_date(ITEMS["now"]), "base": item_date(ITEMS["base"])}
+        print(f"now={ITEMS['now']} ({dates['now']}) base={ITEMS['base']} ({dates['base']})", flush=True)
+        print(f"AOI {bbox} -> {width}x{height} @10m", flush=True)
 
-    refl = {}
-    for tag in ITEMS:
-        refl[tag] = {}
-        for b in ["B02", "B03", "B04", "B08", "B11"]:
-            # Sentinel-2 L2A BOA: DN*0.0001 - 0.1；负值截到 0。
-            refl[tag][b] = np.clip(data[tag][b] * 0.0001 - 0.1, 0, 1)
+        data = {}
+        for tag, item in ITEMS.items():
+            urls = signed_urls(item)
+            data[tag] = {}
+            for b in BANDS:
+                t = time.time()
+                arr = read_band(urls[b], bbox, width, height, tr,
+                                Resampling.nearest if b == "SCL" else Resampling.bilinear)
+                data[tag][b] = arr
+                print(f"{tag} {b} {arr.shape} {time.time()-t:.1f}s", flush=True)
 
-    def indices(t):
-        b2, b4, b8, b11 = (refl[t]["B02"], refl[t]["B04"], refl[t]["B08"], refl[t]["B11"])
-        bsi = ((b11 + b4) - (b8 + b2)) / np.maximum((b11 + b4) + (b8 + b2), 1e-6)
-        ndvi = (b8 - b4) / np.maximum(b8 + b4, 1e-6)
-        return bsi, ndvi
+        refl = {}
+        for tag in ITEMS:
+            refl[tag] = {}
+            for b in ["B02", "B03", "B04", "B08", "B11"]:
+                # Sentinel-2 L2A BOA: DN*0.0001 - 0.1；负值截到 0。
+                refl[tag][b] = np.clip(data[tag][b] * 0.0001 - 0.1, 0, 1)
 
-    bsi_now, ndvi_now = indices("now")
-    bsi_base, ndvi_base = indices("base")
-    scl_now, scl_base = data["now"]["SCL"], data["base"]["SCL"]
-    valid = (np.isin(scl_now, list(VALID_SCL)) & np.isin(scl_base, list(VALID_SCL))
-             & (scl_now != 6) & (scl_base != 6))
-    d_bsi = bsi_now - bsi_base
-    d_ndvi = ndvi_now - ndvi_base
-    lum_now = 0.2126 * refl["now"]["B04"] + 0.7152 * refl["now"]["B03"] + 0.0722 * refl["now"]["B02"]
-    lum_base = 0.2126 * refl["base"]["B04"] + 0.7152 * refl["base"]["B03"] + 0.0722 * refl["base"]["B02"]
+        def indices(t):
+            b2, b3, b4, b8, b11 = (refl[t]["B02"], refl[t]["B03"], refl[t]["B04"], refl[t]["B08"], refl[t]["B11"])
+            bsi = ((b11 + b4) - (b8 + b2)) / np.maximum((b11 + b4) + (b8 + b2), 1e-6)
+            ndvi = (b8 - b4) / np.maximum(b8 + b4, 1e-6)
+            band_dict = {"blue": b2, "green": b3, "red": b4, "nir": b8, "swir16": b11}
+            pgi_val = mw_indices.pgi(band_dict)
+            ngi_val = mw_indices.ngi(band_dict)
+            return bsi, ndvi, pgi_val, ngi_val
+
+        bsi_now, ndvi_now, pgi_now, ngi_now = indices("now")
+        bsi_base, ndvi_base, pgi_base, ngi_base = indices("base")
+        scl_now, scl_base = data["now"]["SCL"], data["base"]["SCL"]
+        valid = (np.isin(scl_now, list(VALID_SCL)) & np.isin(scl_base, list(VALID_SCL))
+                 & (scl_now != 6) & (scl_base != 6))
+        d_bsi = bsi_now - bsi_base
+        d_ndvi = ndvi_now - ndvi_base
+        d_pgi = pgi_now - pgi_base
+        d_ngi = ngi_now - ngi_base
+        lum_now = 0.2126 * refl["now"]["B04"] + 0.7152 * refl["now"]["B03"] + 0.0722 * refl["now"]["B02"]
+        lum_base = 0.2126 * refl["base"]["B04"] + 0.7152 * refl["base"]["B03"] + 0.0722 * refl["base"]["B02"]
+
+    landcover = load_worldcover_grid(bbox, width, height, tr, root=Path(args.worldcover_dir))
+    print(f"worldcover={'yes' if landcover is not None else 'no'}", flush=True)
 
     mask = valid & (d_bsi > args.dbsi) & (d_ndvi < args.dndvi) & (bsi_now > args.min_bsi) & (lum_now - lum_base > args.dl)
     condition_counts = {
@@ -203,11 +258,13 @@ def main() -> None:
     mask = np.asarray(m) > 128
     condition_counts["mask_clean"] = int(mask.sum())
     print("COND", json.dumps(condition_counts, ensure_ascii=False), flush=True)
-    np.savez_compressed(
-        out / "analysis.npz", valid=valid, bsi_now=bsi_now, bsi_base=bsi_base,
-        ndvi_now=ndvi_now, ndvi_base=ndvi_base, d_bsi=d_bsi, d_ndvi=d_ndvi,
-        lum_now=lum_now, lum_base=lum_base,
-    )
+    if not args.reprocess_npz:
+        np.savez_compressed(
+            out / "analysis.npz", valid=valid, bsi_now=bsi_now, bsi_base=bsi_base,
+            ndvi_now=ndvi_now, ndvi_base=ndvi_base, d_bsi=d_bsi, d_ndvi=d_ndvi,
+            lum_now=lum_now, lum_base=lum_base, pgi_now=pgi_now, pgi_base=pgi_base,
+            ngi_now=ngi_now, ngi_base=ngi_base,
+        )
 
     patches = []
     for geom, value in shapes(mask.astype("uint8"), transform=tr):
@@ -235,6 +292,23 @@ def main() -> None:
         lat_w = [float(min(lat0[0], lat0[1])), float(max(lat0[0], lat0[1]))]
         d_bsi_px = float(np.nanmean(d_bsi[inside]))
         d_ndvi_px = float(np.nanmean(d_ndvi[inside]))
+        d_lum_px = float(np.nanmean((lum_now - lum_base)[inside]))
+        d_pgi_px = float(np.nanmean(d_pgi[inside])) if d_pgi is not None and np.isfinite(d_pgi[inside]).any() else None
+        d_ngi_px = float(np.nanmean(d_ngi[inside])) if d_ngi is not None and np.isfinite(d_ngi[inside]).any() else None
+        morph = patch_morphology(g)
+        lc_fracs = (
+            landcover_fractions(landcover, inside)
+            if landcover is not None
+            else {"cropland_frac": None, "vegetated_frac": None, "bare_landcover_frac": None,
+                  "built_frac": None, "water_frac": None, "landcover_n": 0}
+        )
+        cls_info = classify_disturbance_patch(
+            lc_fracs=lc_fracs,
+            morph=morph,
+            d_pgi=d_pgi_px,
+            d_ngi=d_ngi_px,
+            d_lum=d_lum_px,
+        )
         patches.append({
             "area_ha": round(area_ha, 2),
             "area_ha_geom": round(geom_area / 10000.0, 2),
@@ -243,6 +317,12 @@ def main() -> None:
             "bbox_wgs84": [round(lon_w[0], 5), round(lat_w[0], 5), round(lon_w[1], 5), round(lat_w[1], 5)],
             "d_bsi": round(d_bsi_px, 3),
             "d_ndvi": round(d_ndvi_px, 3),
+            "d_lum": round(d_lum_px, 3),
+            "d_pgi": round(d_pgi_px, 3) if d_pgi_px is not None else None,
+            "d_ngi": round(d_ngi_px, 3) if d_ngi_px is not None else None,
+            **lc_fracs,
+            **morph,
+            **cls_info,
             # 这是规则评分，不是概率；未做样本校准，页面不得称“置信度”。
             "rule_score": round(min(0.96, 0.6 + min(0.2, area_ha / 50000) + max(0, d_bsi_px) * 0.4), 2),
             "geometry": disp,
@@ -255,34 +335,63 @@ def main() -> None:
         p["id"] = f"YT-{i:03d}"
 
     # RGB 与叠加图
-    rgb_now = stretch(np.dstack([refl["now"]["B04"], refl["now"]["B03"], refl["now"]["B02"]]))
-    rgb_base = stretch(np.dstack([refl["base"]["B04"], refl["base"]["B03"], refl["base"]["B02"]]))
-    Image.fromarray((rgb_now * 255).astype("uint8")).save(out / "after.png")
-    Image.fromarray((rgb_base * 255).astype("uint8")).save(out / "before.png")
+    if refl is not None:
+        rgb_now = stretch(np.dstack([refl["now"]["B04"], refl["now"]["B03"], refl["now"]["B02"]]))
+        rgb_base = stretch(np.dstack([refl["base"]["B04"], refl["base"]["B03"], refl["base"]["B02"]]))
+        Image.fromarray((rgb_now * 255).astype("uint8")).save(out / "after.png")
+        Image.fromarray((rgb_base * 255).astype("uint8")).save(out / "before.png")
+        ov = Image.fromarray((rgb_now * 255).astype("uint8"))
+    else:
+        src_dir = Path(args.reprocess_npz).parent
+        for fn in ("before.png", "after.png"):
+            src_img = src_dir / fn
+            dst_img = out / fn
+            if src_img.is_file() and src_img.resolve() != dst_img.resolve():
+                dst_img.write_bytes(src_img.read_bytes())
+        after_img = out / "after.png"
+        ov = Image.open(after_img).convert("RGB") if after_img.is_file() else Image.new("RGB", (width, height), (24, 30, 38))
 
     try:
         font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 18)
     except Exception:
         font = ImageFont.load_default()
-    ov = Image.fromarray((rgb_now * 255).astype("uint8")); d = ImageDraw.Draw(ov)
-    for i, p in enumerate(patches[:12], 1):
-        lon0, lat0, lon1, lat1 = p["bbox_wgs84"]
-        # WGS84 bbox 近似映射到像元：用多边形 bounds 的 UTM 坐标更准
+    d = ImageDraw.Draw(ov)
+    for p in patches[:20]:
         g = shape(p["geometry_utm"]); minx, miny, maxx, maxy = g.bounds
         px0 = (minx - ub[0]) / (ub[2] - ub[0]) * width; px1 = (maxx - ub[0]) / (ub[2] - ub[0]) * width
         py0 = (ub[3] - maxy) / (ub[3] - ub[1]) * height; py1 = (ub[3] - miny) / (ub[3] - ub[1]) * height
-        d.rectangle([px0, py0, px1, py1], outline=(255, 45, 45), width=3)
-        d.text((px0 + 3, py0 + 1), p["id"], fill=(255, 255, 0), font=font)
+        color = (148, 163, 184) if p.get("suppressed") else (255, 45, 45)
+        text_color = (203, 213, 225) if p.get("suppressed") else (255, 255, 0)
+        d.rectangle([px0, py0, px1, py1], outline=color, width=2 if p.get("suppressed") else 3)
+        d.text((px0 + 3, py0 + 1), p["id"], fill=text_color, font=font)
     ov.save(out / "overlay.png")
 
     heat = np.clip((d_bsi + 0.1) / 0.5, 0, 1)
     Image.fromarray((heat * 255).astype("uint8")).save(out / "diff_bsi.png")
 
-    geojson = {"type": "FeatureCollection", "features": [
-        {"type": "Feature", "properties": {k: v for k, v in p.items() if k != "geometry"}, "geometry": p["geometry"]}
-        for p in patches
-    ]}
-    (out / "patches.geojson").write_text(json.dumps(geojson, ensure_ascii=False, indent=2), encoding="utf-8")
+    def _write_fc(path: Path, subset: list[dict]) -> None:
+        fc = {"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {k: v for k, v in p.items() if k != "geometry"}, "geometry": p["geometry"]}
+            for p in subset
+        ]}
+        path.write_text(json.dumps(fc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    _write_fc(out / "patches.geojson", patches)
+    retained = [p for p in patches if not p.get("suppressed")]
+    suppressed = [p for p in patches if p.get("suppressed")]
+    _write_fc(out / "mine_patches.geojson", retained)
+    _write_fc(out / "suppressed_patches.geojson", suppressed)
+
+    layer_counts: dict[str, dict[str, float | int]] = {}
+    for p in patches:
+        lyr = str(p.get("layer") or "uncertain")
+        bucket = layer_counts.setdefault(lyr, {"count": 0, "area_ha": 0.0})
+        bucket["count"] += 1
+        bucket["area_ha"] = round(float(bucket["area_ha"]) + float(p["area_ha"]), 2)
+    raw_area_ha = round(sum(float(p["area_ha"]) for p in patches), 2)
+    suppressed_area_ha = round(sum(float(p["area_ha"]) for p in suppressed), 2)
+    retained_area_ha = round(sum(float(p["area_ha"]) for p in retained), 2)
+
     summary = {
         "region": "烟台莱州—招远矿山集中区试点",
         "bbox_wgs84": bbox,
@@ -297,13 +406,20 @@ def main() -> None:
             "max_cloud": args.max_cloud,
         },
         "resolution_m": 10,
-        "algorithm": f"BSI/NDVI 双时相变化 + SCL 云/水掩膜；dBSI>{args.dbsi} 且 dNDVI<{args.dndvi}",
+        "algorithm": f"BSI/NDVI 双时相变化 + SCL 云/水掩膜 + WorldCover/大棚形态抑制作业；dBSI>{args.dbsi} 且 dNDVI<{args.dndvi}",
+        "worldcover_applied": landcover is not None,
         "valid_pixels": int(valid.sum()),
         "condition_counts": condition_counts,
         "anomaly_pixels": int(mask.sum()),
         "anomaly_area_ha": round(float(mask.sum()) * 100 / 10000, 1),
         "rule_score_note": "规则评分未做概率校准，仅用于排序，不代表违法概率。",
         "patch_count": len(patches),
+        "retained_patch_count": len(retained),
+        "retained_area_ha": retained_area_ha,
+        "suppressed_patch_count": len(suppressed),
+        "suppressed_area_ha": suppressed_area_ha,
+        "suppression_rate_area": round(suppressed_area_ha / raw_area_ha, 4) if raw_area_ha else 0.0,
+        "layer_counts": layer_counts,
         "patches": patches[:20],
         "disclaimer": "仅为公开卫星影像的疑似地表扰动筛查，不能据此认定违法采矿；需人工复核和现场核查。",
         "elapsed_s": round(time.time() - started, 1),

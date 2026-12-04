@@ -10,9 +10,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -25,6 +27,8 @@ from rasterio.transform import Affine
 from rasterio.warp import transform_bounds
 from rasterio.windows import from_bounds
 
+from . import multisource
+
 # 逻辑波段 -> 数据源里可能的 asset key（兼容 Earth Search 与 Planetary Computer）
 BAND_KEYS: dict[str, tuple[str, ...]] = {
     "blue": ("blue", "B02"),
@@ -35,6 +39,7 @@ BAND_KEYS: dict[str, tuple[str, ...]] = {
     "swir22": ("swir22", "B12"),
     "scl": ("scl", "SCL"),
 }
+
 
 GDAL_ENV = dict(
     GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
@@ -199,7 +204,32 @@ def search_items(
             f"该区域在 {datetime_range} 无符合云量<{max_cloud}% 的影像，"
             "可放宽 max_cloud 或更换时段"
         )
+    for item in feats:
+        attach_scale_metadata(item)
     return feats
+
+
+def attach_scale_metadata(item: dict[str, Any]) -> dict[str, Any]:
+    """按产品元数据确定反射率口径，不写死 `DN*0.0001-0.1`。
+
+    - PB >= 04.00：`(DN - 1000) / 10000`；
+    - PB < 04.00 或 harmonized：`DN / 10000`；
+    - 解析不到 PB 且无显式 offset：保留 unknown，读取端走兼容判断并告警。
+    """
+    props = item.get("properties") or {}
+    pb = (props.get("s2:processing_baseline")
+          or props.get("processing:version")
+          or props.get("eoproduct:processing_baseline"))
+    explicit = props.get("s2:boa_add_offset")
+    if explicit is None:
+        explicit = props.get("boa_add_offset")
+    scale = multisource.boa_add_offset(pb, explicit)
+    multisource.attach_scale(item, scale)
+    props["_processing_baseline"] = None if pb is None else str(pb)
+    props["_scale_verified"] = bool(scale.get("verified"))
+    if not scale.get("verified"):
+        props["_scale_source"] = scale.get("source")
+    return item
 
 
 def tile_of(item: dict[str, Any]) -> str:
@@ -288,13 +318,20 @@ def _read_band(
     跨洋链路上偶发连接中断/分片截断，重开数据集重试比整批失败划算。
     """
     _, _, H, W = grid
-    resampling = Resampling.nearest if band == "scl" else Resampling.bilinear
     last: Exception | None = None
     for attempt in range(attempts):
         try:
             with rasterio.Env(**_env()):
                 with rasterio.open(_href(asset_href(item, band))) as src:
                     win = _window_for(src, bbox)
+                    # 离散分类码只允许 nearest；10 m→20 m 降尺度用 average
+                    # 做面积加权，避免 bilinear 混叠；升尺度才用 bilinear。
+                    if band == "scl":
+                        resampling = Resampling.nearest
+                    elif win.height > H or win.width > W:
+                        resampling = Resampling.average
+                    else:
+                        resampling = Resampling.bilinear
                     arr = src.read(
                         1, window=win, out_shape=(H, W), resampling=resampling
                     ).astype("float32")
@@ -311,11 +348,34 @@ def _read_band(
     if nodata is not None:
         arr[arr == nodata] = np.nan
     if band != "scl":
-        # L2A 反射率放大 10000 倍；自适应判断，兼容已归一化数据
-        finite = arr[np.isfinite(arr)]
-        if finite.size and np.nanpercentile(finite, 99) > 1.5:
-            arr = arr / 10000.0
+        arr = _apply_reflectance_scale(arr, item)
     return arr
+
+
+def _apply_reflectance_scale(arr: np.ndarray, item: dict[str, Any]) -> np.ndarray:
+    """按 item 元数据换算反射率。
+
+    CDSE/MPC/Earth Search 的非对齐基线必须先减 BOA_ADD_OFFSET（PB>=04.00
+    时为 -1000），不能统一写成 `DN * 0.0001 - 0.1`；后者会把水体反射率
+    整体压成负值。元数据缺失时保留“是否像 DN”的兼容判断，并由调用方记录
+    scale_source=unknown。
+    """
+    props = item.get("properties") or {}
+    mode = props.get("_scale_mode")
+    offset = props.get("_boa_add_offset")
+    scale = float(props.get("_reflectance_scale") or 0.0001)
+    finite = arr[np.isfinite(arr)]
+    if not finite.size:
+        return arr
+    looks_dn = np.nanpercentile(finite, 99) > 1.5
+    if not looks_dn:
+        return arr
+    if mode in ("boa_offset", "harmonized") and offset is not None:
+        return ((arr + float(offset)) * scale).astype("float32")
+    # 旧数据/未知产品：保持历史行为，只做 /10000，并在属性里标注未核实。
+    props["_scale_source"] = props.get("_scale_source") or "unknown_legacy_div10000"
+    props["_scale_verified"] = False
+    return (arr / 10000.0).astype("float32")
 
 
 def read_stack(
@@ -375,3 +435,11 @@ def read_stack(
         "shape": (H, W),
         "resolution": resolution,
     }
+
+
+# 放在文件末尾：CDSE 取数器复用本模块的 STAC/读取函数，延迟导入避免循环。
+from .cdse_fetch import (  # noqa: E402
+    CDSEFetcher,
+    cdse_fetcher_from_env,
+    group_s1_orbits,
+)

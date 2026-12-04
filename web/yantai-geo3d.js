@@ -1411,10 +1411,15 @@
         stroke = p.priority ? "rgba(255,110,82,0.98)" : "rgba(255,170,96,0.95)";
         glow = p.priority ? "rgba(255,70,40,0.95)" : "rgba(255,140,60,0.8)";
         dot = p.priority ? "rgba(255,210,190,0.98)" : "rgba(255,200,150,0.98)";
+      } else if (p.suppressed) {
+        fill = focus ? "rgba(88,236,255,0.20)" : "rgba(148,163,184,0.10)";
+        stroke = focus ? "rgba(150,250,255,0.95)" : "rgba(148,163,184,0.55)";
+        glow = focus ? "rgba(90,240,255,0.9)" : "rgba(148,163,184,0.35)";
+        dot = focus ? "rgba(190,253,255,0.98)" : "rgba(148,163,184,0.75)";
       } else {
-        fill = focus ? "rgba(88,236,255,0.20)" : "rgba(255,182,52,0.16)";
-        stroke = focus ? "rgba(150,250,255,0.95)" : "rgba(255,202,104,0.95)";
-        glow = focus ? "rgba(90,240,255,0.9)" : "rgba(255,170,40,0.7)";
+        fill = focus ? "rgba(88,236,255,0.20)" : "rgba(255,182,52,0.22)";
+        stroke = focus ? "rgba(150,250,255,0.95)" : "rgba(255,202,104,0.98)";
+        glow = focus ? "rgba(90,240,255,0.9)" : "rgba(255,170,40,0.8)";
         dot = focus ? "rgba(190,253,255,0.98)" : "rgba(255,204,104,0.98)";
       }
       g.save();

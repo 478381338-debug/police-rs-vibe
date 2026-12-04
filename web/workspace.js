@@ -142,7 +142,9 @@
   async function showApp() {
     $("#login-view").hidden = true;
     $("#app-view").hidden = false;
-    $("#user-chip").textContent = `${state.user.display_name} · ${roleLabel(state.user.role)}`;
+    const regionTag = state.user.region_code && state.user.region_code !== "*" ? ` · 辖区 ${state.user.region_code}` : "";
+    const mfaTag = state.user.totp_enabled ? " · MFA" : "";
+    $("#user-chip").textContent = `${state.user.display_name} · ${roleLabel(state.user.role)}${regionTag}${mfaTag}`;
     await loadAll().catch((err) => toast(err.message, true));
     loadImageryWatch().catch(() => {});
     const deepCase = new URLSearchParams(location.search).get("case");
@@ -716,19 +718,20 @@
       </section>
 
       <section class="section" id="chain-section">
-        <div class="section-head"><h3>证据链与现场核查结论</h3><span class="hint">链头锚定 + 文件重算；不是法定电子签章</span></div>
+        <div class="section-head"><h3>证据链与现场核查结论</h3><span class="hint">SHA-256 + 国密 SM3 双链 + SM2 签名</span></div>
         <div class="section-body">
           <div class="kv-grid">
-            <div class="kv"><span>链状态</span><b class="${chain.valid ? "ok-text" : "bad-text"}">${chain.empty ? "空链" : chain.valid ? "链头一致" : "链头不一致"}</b></div>
+            <div class="kv"><span>链状态</span><b class="${chain.valid ? "ok-text" : "bad-text"}">${chain.empty ? "空链" : chain.valid ? "链头与国密一致" : "链头不一致"}</b></div>
             <div class="kv"><span>证据数</span><b>${Number.isFinite(Number(chain.count)) ? Math.round(Number(chain.count)) : "—"}</b></div>
             <div class="kv"><span>链头</span><b class="mono hash">${esc((chain.head || "—").slice(0, 24))}${chain.head ? "…" : ""}</b></div>
+            <div class="kv"><span>SM2 签名</span><b class="${chain.sm2_valid === false ? "bad-text" : "ok-text"}">${chain.empty ? "空链" : chain.sm2_valid === true ? "验签通过" : chain.sm2_valid === false ? "验签失败" : "待补签"}</b></div>
             <div class="kv"><span>锚定方式</span><b>${chain.backfilled ? "历史补链（不能证明补链前未改动）" : "逐条写入时锚定"}</b></div>
             <div class="kv"><span>到场签到</span><b>${checkins.length} 次</b></div>
             <div class="kv"><span>评测标签</span><b>${verification ? esc(VERDICT_LABELS[verification.verdict] || verification.verdict) : "未录入"}</b></div>
           </div>
           <div class="note-line">${esc(chain.note || "尚无链信息。")}</div>
           <div class="item-actions" style="margin-top:8px">
-            <button class="btn btn-ghost btn-sm" data-action="verify-chain" type="button">深度校验文件 SHA-256</button>
+            <button class="btn btn-ghost btn-sm" data-action="verify-chain" type="button">深度校验 SHA-256 / SM3 / SM2</button>
           </div>
           <div id="chain-result" class="form-note" aria-live="polite"></div>
           ${checkins.length ? `<div class="checkin-list">${checkins.slice(0, 5).map((ch) => `
@@ -902,6 +905,7 @@
       </div>
       <div class="item-meta"><span>${fmtTime(e.captured_at || e.created_at)}</span>${e.lon != null ? `<span>${num(e.lon, 5)}°E, ${num(e.lat, 5)}°N</span>` : ""}<span>${esc(e.mime || "文件")}</span></div>
       <div class="item-note mono hash">SHA-256 ${esc(e.sha256)}</div>
+      ${e.sm3 ? `<div class="item-note mono hash">SM3 ${esc(e.sm3)}</div>` : ""}
       ${e.note ? `<div class="item-note">${esc(e.note)}</div>` : ""}
     </div>`;
   }
@@ -1453,13 +1457,15 @@
 
   async function verifyChain(caseId) {
     const box = $("#chain-result");
-    if (box) box.textContent = "正在重算每个证据文件的 SHA-256…";
+    if (box) box.textContent = "正在重算证据文件 SHA-256 / SM3 并校验 SM2 签名…";
     try {
       const r = await api(`/api/cases/${encodeURIComponent(caseId)}/evidence-chain?deep=1`);
       const bad = (r.items || []).filter((i) => i.file_ok === false);
       if (!box) return;
+      const sm2Txt = r.chain && r.chain.sm2_valid === true ? "SM2 验签通过" : (r.chain && r.chain.sm2_valid === false ? "SM2 验签失败" : "无 SM2 签名");
+      const tsaTxt = r.tsa ? (r.tsa.configured ? `TSA: ${r.tsa.status}` : "TSA 未配置（已生成 RFC3161 请求摘要）") : "";
       box.innerHTML = r.valid
-        ? `<span class="ok-text">校验通过</span>：${r.items.length} 份证据链头一致，文件字节与登记哈希一致。`
+        ? `<span class="ok-text">校验通过</span>：${r.items.length} 份证据 SHA-256 + SM3 双轨一致，${sm2Txt}${tsaTxt ? `（${esc(tsaTxt)}）` : ""}。`
         : `<span class="bad-text">校验未通过</span>：${bad.length ? bad.map((i) => `${esc(i.filename)}（${esc(i.file_error || "哈希不一致")}）`).join("；") : esc(r.chain.note || "链头不一致")}`;
     } catch (err) {
       if (box) box.innerHTML = `<span class="bad-text">${esc(err.message)}</span>`;
@@ -1698,6 +1704,24 @@
     }
   }
 
+  function openMfaModal() {
+    if (!state.user) return;
+    $("#mfa-enroll-box").hidden = true;
+    const enabled = Boolean(state.user.totp_enabled);
+    $("#mfa-status").innerHTML = `账号 <b>${esc(state.user.username)}</b> · 角色 ${esc(roleLabel(state.user.role))} · 辖区 <b>${esc(state.user.region_code || "*")}</b><br/>TOTP 双因素认证：<b>${enabled ? "已启用" : "未启用"}</b>`;
+    $("#mfa-disable-form").hidden = !enabled;
+    $("#mfa-start-btn").hidden = enabled;
+    $("#modal-backdrop").hidden = false;
+    $("#mfa-modal").hidden = false;
+  }
+
+  function closeMfaModal() {
+    $("#mfa-modal").hidden = true;
+    if ($("#case-modal").hidden && $("#imagery-modal").hidden) {
+      $("#modal-backdrop").hidden = true;
+    }
+  }
+
   /* ---------- 登录与启动 ---------- */
   function bindLogin() {
     $("#login-form").addEventListener("submit", async (ev) => {
@@ -1705,17 +1729,25 @@
       $("#login-error").textContent = "";
       const username = $("#login-username").value.trim();
       const password = $("#login-password").value;
+      const totpCode = ($("#login-totp") && $("#login-totp").value.trim()) || null;
       if (!username || !password) return;
       const btn = ev.target.querySelector("button[type=submit]");
       btn.disabled = true;
       btn.textContent = "正在验证…";
       try {
+        const payload = totpCode ? { username, password, totp_code: totpCode } : { username, password };
         const result = await api("/api/auth/login", {
-          method: "POST", body: JSON.stringify({ username, password }), authRedirect: false,
+          method: "POST", body: JSON.stringify(payload), authRedirect: false,
         });
         state.user = result.user;
+        if ($("#login-totp-wrap")) $("#login-totp-wrap").hidden = true;
+        if ($("#login-totp")) $("#login-totp").value = "";
         showApp();
       } catch (err) {
+        if (/TOTP|双因素|动态码/i.test(err.message) && $("#login-totp-wrap")) {
+          $("#login-totp-wrap").hidden = false;
+          setTimeout(() => $("#login-totp").focus(), 30);
+        }
         $("#login-error").textContent = err.message;
       } finally {
         btn.disabled = false;
@@ -1746,6 +1778,57 @@
       try { await api("/api/auth/logout", { method: "POST", body: JSON.stringify({}) }); } catch (_) {}
       showLogin();
     });
+    if ($("#mfa-btn")) $("#mfa-btn").addEventListener("click", openMfaModal);
+    if ($("#mfa-close")) $("#mfa-close").addEventListener("click", closeMfaModal);
+    if ($("#mfa-start-btn")) {
+      $("#mfa-start-btn").addEventListener("click", async () => {
+        try {
+          const d = await api("/api/auth/mfa/enroll", { method: "POST", body: "{}" });
+          $("#mfa-qr-wrap").innerHTML = `<img src="${esc(d.qr_data_url)}" alt="TOTP 二维码" style="width:150px;height:150px;border-radius:8px;background:#fff;padding:4px">`;
+          $("#mfa-secret-line").textContent = `密钥：${d.secret}`;
+          $("#mfa-enroll-box").hidden = false;
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    }
+    if ($("#mfa-confirm-form")) {
+      $("#mfa-confirm-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        try {
+          await api("/api/auth/mfa/confirm", {
+            method: "POST",
+            body: JSON.stringify({ code: $("#mfa-confirm-code").value.trim() }),
+          });
+          state.user.totp_enabled = true;
+          closeMfaModal();
+          showApp();
+          toast("TOTP 双因素认证已启用");
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    }
+    if ($("#mfa-disable-form")) {
+      $("#mfa-disable-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        try {
+          await api("/api/auth/mfa/disable", {
+            method: "POST",
+            body: JSON.stringify({
+              password: $("#mfa-disable-password").value,
+              code: $("#mfa-disable-code").value.trim(),
+            }),
+          });
+          state.user.totp_enabled = false;
+          closeMfaModal();
+          showApp();
+          toast("TOTP 双因素认证已停用");
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    }
     $("#new-case-btn").addEventListener("click", () => openCaseModal());
     $("#imagery-btn").addEventListener("click", openImageryModal);
     $("#imagery-close").addEventListener("click", closeImageryModal);
@@ -1755,11 +1838,13 @@
     $("#modal-backdrop").addEventListener("click", () => {
       closeCaseModal();
       closeImageryModal();
+      closeMfaModal();
     });
     document.addEventListener("keydown", (ev) => {
       if (ev.key !== "Escape") return;
       if (!$("#case-modal").hidden) closeCaseModal();
       if (!$("#imagery-modal").hidden) closeImageryModal();
+      if ($("#mfa-modal") && !$("#mfa-modal").hidden) closeMfaModal();
     });
     $("#case-form").addEventListener("submit", submitCase);
     $("#case-source-type").addEventListener("change", populateSources);

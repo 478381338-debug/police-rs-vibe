@@ -19,6 +19,7 @@ from rasterio import features
 from scipy import ndimage
 from shapely.geometry import shape as shp_shape
 
+from .landcover import classify_disturbance_patch, landcover_fractions, patch_morphology
 from .settings import Thresholds
 
 
@@ -54,6 +55,22 @@ class Patch:
     mean_iron: float
     centroid_lon: float | None = None
     centroid_lat: float | None = None
+    layer: str = "mine_candidate"
+    layer_reason: str = ""
+    suppressed: bool = False
+    greenhouse_score: float = 0.0
+    cropland_frac: float | None = None
+    rectangularity: float = 0.0
+    aspect_ratio: float = 1.0
+    crop_prior_source: str | None = None
+    terrain_class: str | None = None
+    semantic_note: str | None = None
+    dyn_crops_p50: float | None = None
+    slope_deg: float | None = None
+    tpi: float | None = None
+    ae_cosine_dist: float | None = None
+    hist_bare_years: float | None = None
+    temporal_confirm: bool = True
 
     def as_properties(self) -> dict[str, Any]:
         return {
@@ -67,6 +84,22 @@ class Patch:
             "mean_iron": round(float(self.mean_iron), 3),
             "centroid_lon": self.centroid_lon,
             "centroid_lat": self.centroid_lat,
+            "layer": self.layer,
+            "layer_reason": self.layer_reason,
+            "suppressed": self.suppressed,
+            "greenhouse_score": self.greenhouse_score,
+            "cropland_frac": self.cropland_frac,
+            "rectangularity": self.rectangularity,
+            "aspect_ratio": self.aspect_ratio,
+            "crop_prior_source": self.crop_prior_source,
+            "terrain_class": self.terrain_class,
+            "semantic_note": self.semantic_note,
+            "dw_crops_p50": self.dyn_crops_p50,
+            "slope_deg": self.slope_deg,
+            "tpi": self.tpi,
+            "ae_cosine_dist": self.ae_cosine_dist,
+            "hist_bare_years": self.hist_bare_years,
+            "temporal_confirm": self.temporal_confirm,
         }
 
 
@@ -76,8 +109,22 @@ def detect_patches(
     transform,
     crs,
     thr: Thresholds,
+    landcover: np.ndarray | None = None,
+    dyn_crops: np.ndarray | None = None,
+    slope_deg: np.ndarray | None = None,
+    tpi: np.ndarray | None = None,
+    ae_cosine_dist: np.ndarray | None = None,
+    hist_bare_years: np.ndarray | None = None,
+    z_override: np.ndarray | None = None,
+    confirm_mask: np.ndarray | None = None,
 ) -> list[Patch]:
-    """对单期“当期指数”与“基线指数”做变化检测。"""
+    """对单期“当期指数”与“基线指数”做变化检测。
+
+    dyn_crops/slope_deg/tpi/ae_cosine_dist/hist_bare_years 为可选 L2/L3/L5/L6
+    槽位栅格，缺失时传 None，判定退回静态 WorldCover 口径。
+    z_override 为谐波基线给出的分层残差 z（替代整幅图 robust_z）；
+    confirm_mask 为增量 CUSUM 的跨景确认掩膜，仅作“单期观察/持续确认”标注。
+    """
     bsi_now, bsi_base = idx_now["bsi"], idx_base["bsi"]
     ndvi_now, ndvi_base = idx_now["ndvi"], idx_base["ndvi"]
     valid = (
@@ -91,7 +138,10 @@ def detect_patches(
 
     delta = bsi_now - bsi_base
     drop = ndvi_base - ndvi_now
-    z = robust_z(delta, valid)
+    if z_override is not None and np.shape(z_override) == np.shape(delta):
+        z = np.asarray(z_override, dtype="float32")
+    else:
+        z = robust_z(delta, valid)
 
     cand = (
         valid
@@ -154,6 +204,58 @@ def detect_patches(
         except Exception:
             pass
 
+        d_pgi = None
+        if "pgi" in idx_now and "pgi" in idx_base:
+            diff_pgi = idx_now["pgi"][mask_i] - idx_base["pgi"][mask_i]
+            fin = diff_pgi[np.isfinite(diff_pgi)]
+            if fin.size:
+                d_pgi = float(np.mean(fin))
+        d_ngi = None
+        if "ngi" in idx_now and "ngi" in idx_base:
+            diff_ngi = idx_now["ngi"][mask_i] - idx_base["ngi"][mask_i]
+            fin = diff_ngi[np.isfinite(diff_ngi)]
+            if fin.size:
+                d_ngi = float(np.mean(fin))
+        morph = patch_morphology(geom)
+        lc_fracs = (
+            landcover_fractions(landcover, mask_i)
+            if landcover is not None
+            else {"cropland_frac": None, "bare_landcover_frac": None, "built_frac": None}
+        )
+
+        def _layer_mean(layer) -> float | None:
+            if layer is None:
+                return None
+            values = np.asarray(layer)[mask_i]
+            values = values[np.isfinite(values)]
+            return float(np.mean(values)) if values.size else None
+
+        dyn_crops_p50 = _layer_mean(dyn_crops)
+        slope_mean = _layer_mean(slope_deg)
+        tpi_mean = _layer_mean(tpi)
+        ae_mean = _layer_mean(ae_cosine_dist)
+        hist_values = None
+        if hist_bare_years is not None:
+            values = np.asarray(hist_bare_years)[mask_i]
+            values = values[np.isfinite(values)]
+            hist_values = float(np.max(values)) if values.size else None
+        cls_info = classify_disturbance_patch(
+            lc_fracs=lc_fracs,
+            morph=morph,
+            d_pgi=d_pgi,
+            d_ngi=d_ngi,
+            dyn_crops_p50=dyn_crops_p50,
+            ae_cosine_dist=ae_mean,
+            slope_deg=slope_mean,
+            tpi=tpi_mean,
+            hist_bare_years=hist_values,
+        )
+        if (confirm_mask is not None
+                and np.shape(confirm_mask) == mask_i.shape):
+            temporal = float(np.mean(np.asarray(confirm_mask)[mask_i])) >= 0.5
+        else:
+            temporal = True
+
         patches.append(
             Patch(
                 patch_id=pid,
@@ -166,6 +268,22 @@ def detect_patches(
                 mean_iron=sum_iron[label_id] / c,
                 centroid_lon=lon,
                 centroid_lat=lat,
+                layer=cls_info["layer"],
+                layer_reason=cls_info["layer_reason"],
+                suppressed=cls_info["suppressed"],
+                temporal_confirm=temporal,
+                greenhouse_score=cls_info["greenhouse_score"],
+                cropland_frac=lc_fracs.get("cropland_frac"),
+                rectangularity=morph["rectangularity"],
+                aspect_ratio=morph["aspect_ratio"],
+                crop_prior_source=cls_info.get("crop_prior_source"),
+                terrain_class=cls_info.get("terrain_class"),
+                semantic_note=cls_info.get("semantic_note"),
+                dyn_crops_p50=dyn_crops_p50,
+                slope_deg=slope_mean,
+                tpi=tpi_mean,
+                ae_cosine_dist=ae_mean,
+                hist_bare_years=hist_values,
             )
         )
 

@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import uuid
@@ -187,6 +188,19 @@ CREATE INDEX IF NOT EXISTS idx_episodic_memory_active
 # 不能放进上面的 SCHEMA，否则旧库还没有该列时会先失败。
 
 
+def _invalidate_agent_cache() -> None:
+    """事件/研判写库后清掉 Agent 工具缓存，避免 30 秒陈旧事件。"""
+    try:
+        from app import cache
+
+        for key in ("agent:yantai:events:yantai", "agent:yantai:events:hengzhou",
+                    "agent:yantai:events:all", "agent:yantai:overview",
+                    "agent:yantai:assessment"):
+            cache.delete(key)
+    except Exception:
+        pass
+
+
 def now_iso() -> str:
     return case_store.now_iso()
 
@@ -223,8 +237,8 @@ def _ensure_agent_columns(conn: db.Connection) -> None:
 
 def init_db() -> None:
     """建表 + 幂等迁移；在 case_store.init_db() 之后调用。"""
-    with case_store.write_conn() as conn:
-        conn.executescript(SCHEMA)
+    with case_store.write_conn(lock_key=db.PG_LOCK_KEY + 2) as conn:
+        conn.executescript(db.postgres_schema(SCHEMA) if db.is_postgres() else SCHEMA)
         _ensure_case_columns(conn)
         _ensure_agent_columns(conn)
         conn.execute(
@@ -326,7 +340,71 @@ def upsert_warning_run(
 def get_warning_run(run_id: str) -> dict | None:
     with case_store.read_conn() as conn:
         row = conn.execute("SELECT * FROM warning_runs WHERE run_id=?", (run_id,)).fetchone()
-    return dict(row) if row else None
+    return _run_row(row) if row else None
+
+
+def list_warning_runs(limit: int = 50) -> list[dict]:
+    limit = max(1, min(int(limit or 50), 200))
+    with case_store.read_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM warning_runs ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [_run_row(row) for row in rows]
+
+
+def _run_row(row: db.Row) -> dict:
+    item = dict(row)
+    raw = item.get("input_manifest")
+    try:
+        item["input_manifest"] = json.loads(raw) if raw else {}
+    except ValueError:
+        item["input_manifest"] = {}
+    return item
+
+
+def load_verified_labels(path: str | Path | None = None) -> dict:
+    """读取高分复核样本表；只统计带 capture_date 与 reviewer 的行。
+
+    明确区分真值来源：`高分目视复核（非现场核查）` 与 `现场核查`。
+    """
+    target = Path(path) if path else Path(case_store.INSTANCE).parent / "data" / "yantai_samples" / "verified_labels.csv"
+    if not target.exists():
+        return {"status": "missing", "path": str(target), "total": 0,
+                "items": [], "by_label": {}, "by_truth_source": {},
+                "note": "样本表不存在；不把 0 条样本写成 0 误报。"}
+    items = []
+    with target.open("r", encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh):
+            capture = (row.get("capture_date") or "").strip()
+            reviewer = (row.get("reviewer") or "").strip()
+            label = (row.get("label") or "").strip()
+            if not (capture and reviewer and label):
+                continue
+            items.append({
+                "event_id": (row.get("event_id") or "").strip() or None,
+                "sensor": (row.get("sensor") or "").strip() or None,
+                "sensor_gsd_m": (row.get("sensor_gsd_m") or "").strip() or None,
+                "capture_date": capture,
+                "label": label,
+                "reason_code": (row.get("reason_code") or "").strip() or None,
+                "reviewer": reviewer,
+                "truth_source": (row.get("truth_source") or "").strip()
+                                or "高分目视复核（非现场核查）",
+            })
+    by_label: dict[str, int] = {}
+    by_source: dict[str, int] = {}
+    for item in items:
+        by_label[item["label"]] = by_label.get(item["label"], 0) + 1
+        by_source[item["truth_source"]] = by_source.get(item["truth_source"], 0) + 1
+    return {
+        "status": "ok",
+        "path": str(target),
+        "total": len(items),
+        "items": items,
+        "by_label": by_label,
+        "by_truth_source": by_source,
+        "note": "仅统计带 capture_date 与 reviewer 的已核验样本；高分目视复核不等于现场核查。",
+    }
 
 
 def _review_rows(conn: db.Connection, event_id: str) -> list[dict]:
@@ -350,6 +428,7 @@ def sync_events(
     source_as_of: str = "2026-11-15",
     product: str = "yantai_curated_events",
     region: str = "烟台 P07 试点",
+    input_manifest: dict | None = None,
 ) -> dict:
     """把分析侧事件快照写入 warning_runs / warning_events。
 
@@ -362,7 +441,10 @@ def sync_events(
         region=region,
         source_as_of=source_as_of,
         model_version=model_version,
-        input_manifest={"events": [e.get("id") for e in events], "source": "app/yantai_api.py::_base_events"},
+        input_manifest=input_manifest or {
+            "events": [e.get("id") for e in events],
+            "source": "app/yantai_api.py::_base_events",
+        },
         status="succeeded",
         candidate_count=len(events),
     )
@@ -387,10 +469,27 @@ def sync_events(
                         "SELECT 1 FROM warning_reviews WHERE event_id=? LIMIT 1", (event_id,)
                     ).fetchone()
                 )
+            if existing and has_review:
+                try:
+                    old_area = float(existing["area_ha"] or 0)
+                    new_area = float(event.get("area_ha") or 0)
+                except (TypeError, ValueError):
+                    old_area = new_area = 0.0
+                farmland = bool((event.get("corroboration") or {}).get("farmland_observation"))
+                if (str(existing["disposition_status"]) == "已排除"
+                        and old_area > 0 and new_area >= old_area * 1.5 and not farmland):
+                    # 不自动改写人工状态，只在新快照里提示指挥员/审核员复看。
+                    snapshot["reopened_alert"] = True
+                    snapshot["reopened_run_id"] = run_id
+                    snapshot["reopened_note"] = (
+                        f"新版本扰动面积 {new_area:.2f} ha ≥ 原事件 {old_area:.2f} ha 的 1.5 倍，"
+                        "且非 N01/N02 农田波动；需人工复看，状态保持人工结论。"
+                    )
             is_hz = str(event_id).upper().startswith("HZ-")
             fields = {
                 "run_id": run_id,
-                "source_type": "hengzhou_benchmark" if is_hz else "yantai_curated",
+                "source_type": event.get("source_type")
+                or ("hengzhou_benchmark" if is_hz else "yantai_curated"),
                 "source_key": event.get("source") or ("横州郁江基准事件" if is_hz else "烟台试点事件台账"),
                 "title": event.get("title") or event_id,
                 "domain": event.get("domain"),
@@ -455,6 +554,7 @@ def sync_events(
                     ),
                 )
             written += 1
+    _invalidate_agent_cache()
     return {"run_id": run_id, "events": written}
 
 
@@ -551,6 +651,7 @@ def record_warning_review(
             {"review_id": review_id, "decision": decision, "lifecycle": lifecycle},
         )
         row = conn.execute("SELECT * FROM warning_reviews WHERE id=?", (review_id,)).fetchone()
+    _invalidate_agent_cache()
     item = dict(row)
     item["reviewer"] = item.get("reviewer_name")
     item["reviewed_at"] = item.get("created_at")

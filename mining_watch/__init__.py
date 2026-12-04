@@ -10,3 +10,10 @@
 """
 
 __version__ = "0.1.0"
+
+try:  # 脚本直接导入 mining_watch 时也读取仓库根 .env
+    from dotenv_lite import load_dotenv as _load_dotenv
+
+    _load_dotenv()
+except Exception:  # noqa: BLE001
+    pass

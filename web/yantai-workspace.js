@@ -19,9 +19,19 @@
     region: null,
     regionId: null,
     regionError: null,
+    riverTargets: [],
+    riverTargetError: null,
     focusPatches: [],
     selectedPatch: null,
     showAllLabels: false,
+    run: new URLSearchParams(window.location.search).get("run") || "",
+    release: null,
+    releasePoll: null,
+    updatingRuns: false,
+    layerStatus: null,
+    layerJobTimer: null,
+    layerPreviews: new Map(),
+    lastDiff: null,
   };
 
   const DECISIONS = ["需补许可", "需高分复核", "需现场核查", "非采掘变化"];
@@ -54,7 +64,8 @@
   function api(path, options) {
     const opt = Object.assign({ credentials: "same-origin", headers: {} }, options || {});
     opt.headers = Object.assign({ Accept: "application/json" }, opt.headers || {});
-    if (opt.body && typeof opt.body !== "string") {
+    if (opt.body && typeof opt.body !== "string" &&
+        !(typeof FormData !== "undefined" && opt.body instanceof FormData)) {
       opt.headers["Content-Type"] = "application/json";
       opt.body = JSON.stringify(opt.body);
     }
@@ -95,11 +106,16 @@
       events: L.layerGroup().addTo(map),
       resources: L.layerGroup().addTo(map),
       rivers: L.layerGroup().addTo(map),
+      riverTargets: L.layerGroup().addTo(map),
       sites: L.layerGroup().addTo(map),
     };
     $("yw-layer-events").addEventListener("change", (e) => toggleLayer("events", e.target.checked));
     $("yw-layer-resources").addEventListener("change", (e) => toggleLayer("resources", e.target.checked));
     $("yw-layer-rivers").addEventListener("change", (e) => toggleLayer("rivers", e.target.checked));
+    const riverTargetToggle = $("yw-layer-river-targets");
+    if (riverTargetToggle) {
+      riverTargetToggle.addEventListener("change", (e) => toggleLayer("riverTargets", e.target.checked));
+    }
     $("yw-layer-sites").addEventListener("change", (e) => toggleLayer("sites", e.target.checked));
     $("yw-fit").addEventListener("click", fitAll);
   }
@@ -123,6 +139,7 @@
     state.layers.events.clearLayers();
     state.layers.resources.clearLayers();
     state.layers.rivers.clearLayers();
+    state.layers.riverTargets.clearLayers();
     state.layers.sites.clearLayers();
     state.eventLayers.clear();
 
@@ -150,6 +167,25 @@
           .bindTooltip(river.name + " · " + num(river.length_km, 2) + " km · OSM 中心线", { sticky: true })
           .addTo(state.layers.rivers);
       }
+    });
+
+    (state.riverTargets || []).forEach((feature) => {
+      if (!feature || !feature.geometry) return;
+      const props = feature.properties || {};
+      const color = props.target === "sand" ? "#b42318"
+        : props.target === "encroach" ? "#b54708" : "#0e7090";
+      const label = props.target === "sand" ? "采砂"
+        : props.target === "encroach" ? "侵占" : "水体异常";
+      const compliance = (props.compliance || {}).status || "待核查合规性";
+      L.geoJSON(feature, {
+        style: { color: color, weight: 1.5, fillColor: color, fillOpacity: 0.22 },
+      }).bindPopup(
+        "<b>" + esc(props.id || "河道候选") + "</b><br>" +
+        esc(label) + " · " + esc(props.subtype || "") + " · " + esc(props.tier || "") + "<br>" +
+        "面积 " + num(props.area_ha, 3) + " ha · 排序分 " + num(props.rank_score, 1) + "<br>" +
+        "<span style='color:#667085'>" + esc(compliance) + "<br>" +
+        "排序分不是违法概率；需许可红线与现场核查。</span>"
+      ).addTo(state.layers.riverTargets);
     });
 
     (state.data.resources || []).forEach((res) => {
@@ -227,8 +263,17 @@
     renderDetail();
     if (event.region_id && state.regions.length) {
       setRegion(event.region_id, { focus: event.focus_patches || [] });
-    } else if (state.regions.length && !state.regionId) {
-      setRegion(state.regions[0].id);
+    } else if (!event.region_id) {
+      // 多源/河道事件没有本地 Sentinel-2 成对影像：不拿 P07 影像代替。
+      state.focusPatches = [];
+      state.region = null;
+      state.regionId = null;
+      ["yw-img-before", "yw-img-after"].forEach((id) => {
+        const img = $(id);
+        if (img) img.removeAttribute("src");
+      });
+      $("yw-patch-summary").textContent = "";
+      $("yw-img-meta").innerHTML = '<span class="yw-caveat">该事件没有本地 Sentinel-2 成对影像；高分切片见右侧“多源佐证与高分复核”，无切片则显示资料缺口。</span>';
     } else {
       state.focusPatches = [];
       if (state.region) renderRegionEvidence();
@@ -255,6 +300,9 @@
         stateTag(event.compliance_status || "—", /缺资料|暂不评估|许可待核/.test(event.compliance_status || "") ? "warn" : "gray"),
         stateTag(event.lifecycle || "—", event.lifecycle === "已排除" ? "ok" : "gray"),
         event.evidence_tier ? stateTag("证据 " + event.evidence_tier, evidenceTierKind(event.evidence_tier)) : "",
+        event.rank_score_continuous == null ? "" :
+          stateTag("细排 " + num(event.rank_score_continuous, 1) + " · 覆盖 " +
+            Math.round(Number(event.evidence_coverage || 0) * 100) + "%", "gray"),
       ].join("");
       return '<button type="button" class="yw-event-card ' + priorityClass(event.priority) + '" data-id="' + esc(event.id) + '">' +
         '<div class="yw-event-top"><span class="yw-priority ' + priorityClass(event.priority) + '">' + esc(event.priority) + '</span>' +
@@ -284,6 +332,24 @@
       "<p>最近有效观测 <b>" + esc(cov.latest_observation || "—") + "</b>，" + (cov.observation_age_days == null ? "年龄未知" : cov.observation_age_days + " 天前") + "；基线 " + esc(cov.baseline || "—") + "</p>" +
       "<p>数据台账 <b>" + ((state.data.catalog && state.data.catalog.scenes) || []).length + " 景</b> · 配准 " + esc(((state.data.catalog || {}).quality || {}).registration_error || "未评估") + " · 来源 STAC</p>" +
       "<p>规则候选 <b>" + (cov.rule_candidates || 43) + "</b> 个；异常像元面积 " + num(cov.rule_candidate_area_ha, 1) + " ha，图斑合计 " + (cov.patch_area_ha == null ? "—" : num(cov.patch_area_ha, 1)) + " ha；仅 2 条进入事件队列，未独立验证</p>" +
+      ((() => {
+        const ms = cov.multisource || {};
+        const parts = [];
+        const wide = ms.wide_10m;
+        const insar = ms.insar_coherent;
+        const hr = ms.hr_review;
+        if (wide) parts.push("GEE 广域 10 m 初筛 <b>" + esc(wide.run_id || "") + "</b>：" +
+          (wide.candidate_count == null ? "—" : wide.candidate_count) + " 个候选 / " +
+          num(wide.candidate_area_km2, 3) + " km² 候选面积");
+        if (insar) parts.push("CDSE InSAR 相干覆盖 <b>" + esc(insar.run_id || "") + "</b>：" +
+          num(insar.coherent_area_km2, 2) + " km²（相干比 " + pct(insar.coherent_ratio) + "）");
+        if (hr) parts.push("高分复核 <b>" + esc(hr.run_id || "") + "</b>：" +
+          (hr.patch_events || 0) + " 个图斑 / 已判读 " + (hr.reviewed_events || 0) + " 个 / 样本 " +
+          (hr.verified_labels || 0) + " 条");
+        return parts.length ? '<div class="yw-ms-kv" style="margin-top:6px">' +
+          parts.map((x) => "<div>· " + x + "</div>").join("") +
+          '<span style="color:#b54708">三类覆盖口径不同，禁止相加。</span></div>' : "";
+      })()) +
       (cov.scope_note ? '<p style="color:#b54708">' + esc(cov.scope_note) + "</p>" : "") +
       (cov.threshold_note ? '<p style="color:#b54708">' + esc(cov.threshold_note) + "</p>" : "") +
       (bcov ? "<p>行为类别覆盖 <b>" + bcov.runnable + " / " + bcov.total + "</b> 类可运行；其余未建模或无数据 <button type=\"button\" id=\"yw-plan-inline\" style=\"border:0;background:none;padding:0;color:#157f74;font:inherit;text-decoration:underline;cursor:pointer\">看分类型方法</button></p>" : "") +
@@ -336,6 +402,46 @@
     el.innerHTML = parts.join("");
   }
 
+  function renderRiverMatrix(segments) {
+    const allDates = [];
+    segments.forEach((seg) => (seg.observations || []).forEach((obs) => {
+      if (obs && obs.date && allDates.indexOf(obs.date) < 0) allDates.push(obs.date);
+    }));
+    allDates.sort();
+    const shown = allDates.slice(-24);
+    const omitted = allDates.length - shown.length;
+    if (!shown.length) {
+      $("yw-matrix-body").innerHTML = '<p class="yw-note">GEE 河道观测文件存在，但没有逐景日期；不补日期、不补 0。</p>';
+      return;
+    }
+    const head = shown.map((d) => '<th title="' + esc(d) + '">' + esc(d.slice(5)) + "</th>").join("");
+    const rows = segments.map((seg) => {
+      const byDate = {};
+      (seg.observations || []).forEach((obs) => { if (obs && obs.date) byDate[obs.date] = obs; });
+      const cells = shown.map((d) => {
+        const obs = byDate[d];
+        if (!obs) return '<td class="gap" title="' + esc(d + " 缺测") + '">缺测</td>';
+        const status = obs.status || "gap";
+        const text = status === "valid" ? "有效" : (status === "degraded" ? "降级" : "缺测");
+        const title = d + " · " + text +
+          (obs.valid_ratio == null ? "" : " · 有效比 " + num(obs.valid_ratio, 2)) +
+          (obs.cloud_pct == null ? "" : " · 云 " + num(obs.cloud_pct, 1) + "%") +
+          (obs.scene_id ? " · " + obs.scene_id : "") + "；只表达观测有无";
+        return '<td class="' + esc(status) + '" title="' + esc(title) + '">' + text + "</td>";
+      }).join("");
+      return "<tr><th>" + esc(seg.name || seg.id) + "</th>" + cells + "</tr>";
+    }).join("");
+    const summary = segments.map((seg) => esc(seg.name || seg.id) + " 有效 " +
+      (seg.valid_days || 0) + " / 降级 " + (seg.degraded_days || 0) + " / 缺测 " +
+      (seg.gap_days || 0) + (seg.max_gap_days == null ? "" : "，最长空窗 " + seg.max_gap_days + " 天")).join("；");
+    $("yw-matrix-body").innerHTML =
+      '<table class="yw-matrix-table"><thead><tr><th>河段</th>' + head + "</tr></thead><tbody>" +
+      rows + "</tbody></table>" +
+      '<p class="yw-matrix-note">绿=有效（有效像元比≥0.80）、黄=降级（0.30–0.80）、灰=缺测（<0.30 或无过境）。' +
+      (omitted > 0 ? "仅显示最近 24 个日期，另有 " + omitted + " 个更早日期未展开。" : "") +
+      summary + "。观测有无不等于存在/不存在采砂。</p>";
+  }
+
   function renderObservations() {
     const track = $("yw-obs-track");
     const matrix = $("yw-matrix");
@@ -344,18 +450,29 @@
     matrix.hidden = !isRiver;
     if (isRiver) {
       if (span) span.innerHTML = "";
-      const dates = ["2023-11-02", "2025-11-21", "2026-11-11"];
-      const rows = (state.data.rivers || []).map((river) =>
-        "<tr><th>" + esc(river.name) + "</th>" +
-        dates.map(() => '<td class="gap" title="未接入逐景观测">缺测</td>').join("") + "</tr>").join("");
-      $("yw-matrix-body").innerHTML =
-        '<table class="yw-matrix-table"><thead><tr><th>河段</th>' +
-        dates.map((d) => "<th>" + esc(d) + "</th>").join("") + "</tr></thead><tbody>" + rows + "</tbody></table>" +
-        '<p class="yw-note">矩阵只表达观测有无；大沽夹河尚未接入许可、水位与逐景影像，因此全部为缺测，不作为“无采砂”。</p>';
-      track.innerHTML = '<div class="yw-obs gap"><b>未建立有效观测</b><span>大沽夹河试点段</span><em>缺许可、水文与逐景影像；不计入采砂告警</em></div>' +
-        '<div class="yw-obs gap"><b>缺水位/流量</b><span>无法排除洪水冲淤</span><em>资料待核</em></div>' +
-        '<div class="yw-obs gap"><b>缺管理范围</b><span>OSM 中心线非法定边界</span><em>不生成违法结论</em></div>' +
-        '<div class="yw-obs gap"><b>能力边界</b><span>10 m 光学</span><em>窄河段/小船不可靠</em></div>';
+      const segments = state.data.river_observations || [];
+      if (segments.length) {
+        renderRiverMatrix(segments);
+        track.innerHTML = segments.map((seg) =>
+          '<div class="yw-obs ' + (seg.valid_days ? "valid" : "gap") + '"><b>' +
+          esc(seg.name || seg.id) + '</b><span>有效 ' + (seg.valid_days || 0) +
+          " 期 · 降级 " + (seg.degraded_days || 0) + " 期 · 缺测 " + (seg.gap_days || 0) +
+          '</span><em>最长空窗 ' + (seg.max_gap_days == null ? "未知" : seg.max_gap_days + " 天") +
+          " · 观测有无不等于是否有采砂</em></div>").join("");
+      } else {
+        const dates = ["2023-11-02", "2025-11-21", "2026-11-11"];
+        const rows = (state.data.rivers || []).map((river) =>
+          "<tr><th>" + esc(river.name) + "</th>" +
+          dates.map(() => '<td class="gap" title="未接入逐景观测">缺测</td>').join("") + "</tr>").join("");
+        $("yw-matrix-body").innerHTML =
+          '<table class="yw-matrix-table"><thead><tr><th>河段</th>' +
+          dates.map((d) => "<th>" + esc(d) + "</th>").join("") + "</tr></thead><tbody>" + rows + "</tbody></table>" +
+          '<p class="yw-note">矩阵只表达观测有无；尚未接入已验收的逐景观测，因此全部为缺测，不作为“无采砂”。</p>';
+        track.innerHTML = '<div class="yw-obs gap"><b>未建立有效观测</b><span>大沽夹河试点段</span><em>缺许可、水文与逐景影像；不计入采砂告警</em></div>' +
+          '<div class="yw-obs gap"><b>缺水位/流量</b><span>无法排除洪水冲淤</span><em>资料待核</em></div>' +
+          '<div class="yw-obs gap"><b>缺管理范围</b><span>OSM 中心线非法定边界</span><em>不生成违法结论</em></div>' +
+          '<div class="yw-obs gap"><b>能力边界</b><span>10 m 光学</span><em>窄河段/小船不可靠</em></div>';
+      }
       return;
     }
     const items = state.data.observations || [];
@@ -418,6 +535,84 @@
       const el = $(id);
       if (el) el.innerHTML = "";
     });
+  }
+
+  function renderRelease(status) {
+    const chip = $("yw-release");
+    if (!chip) return;
+    const active = status && status.active_run_id;
+    const manifest = (status && status.active_manifest) || {};
+    chip.textContent = active
+      ? active + (manifest.source_as_of ? " · " + manifest.source_as_of : "")
+      : "—";
+    chip.title = manifest.trigger ? ("触发：" + manifest.trigger) : "准实时版本";
+  }
+
+  function hideNrtNotice() {
+    const el = $("yw-nrt-notice");
+    if (el) el.hidden = true;
+  }
+
+  function showNrtNotice(status, previous) {
+    const el = $("yw-nrt-notice");
+    if (!el) return;
+    const manifest = (status && status.active_manifest) || {};
+    $("yw-nrt-text").textContent = "发现新数据版本 " +
+      (status.active_run_id || "") +
+      (manifest.source_as_of ? "（影像 " + manifest.source_as_of + "）" : "") +
+      (previous && previous.active_run_id ? "；当前查看的是 " + previous.active_run_id : "");
+    el.hidden = false;
+  }
+
+  async function fetchRelease(initial) {
+    try {
+      const status = await api("/api/yantai/releases");
+      const previous = state.release;
+      state.release = status;
+      renderRelease(status);
+      if (initial && !state.run && status.active_run_id) {
+        // 默认展示当前准实时版本，而不是把历史所有运行混在“全部运行”里。
+        state.run = status.active_run_id;
+        const url = new URL(window.location.href);
+        url.searchParams.set("run", state.run);
+        window.history.replaceState({}, "", url);
+        await load();
+        return;
+      }
+      if (!initial && previous && status.active_run_id &&
+          status.active_run_id !== previous.active_run_id) {
+        showNrtNotice(status, previous);
+      }
+    } catch (_) {
+      // 版本接口失败不阻断主页面；不显示“最新”。
+    }
+  }
+
+  function renderRuns() {
+    const sel = $("yw-run");
+    if (!sel) return;
+    const pack = state.data.runs || {};
+    const runs = pack.items || [];
+    const bases = new Set(pack.base_runs || []);
+    const seen = new Set(["all", "base"]);
+    const opts = ['<option value="all">全部运行</option>',
+      '<option value="base">P07 / 2025 v2（原版事件）</option>'];
+    runs.forEach((run) => {
+      const id = run.run_id;
+      if (!id || seen.has(id) || bases.has(id)) return;
+      if (run.kind !== "warning_events") return;
+      seen.add(id);
+      const bits = [id];
+      if (run.source_as_of) bits.push(run.source_as_of);
+      if (run.candidate_count != null) bits.push(run.candidate_count + " 条");
+      opts.push('<option value="' + esc(id) + '">' + esc(bits.join(" · ")) + "</option>");
+    });
+    state.updatingRuns = true;
+    sel.innerHTML = opts.join("");
+    sel.value = state.run || "all";
+    if (sel.value !== (state.run || "all")) sel.value = "all";
+    sel.dataset.appliedRun = state.run || "all";
+    setTimeout(() => { state.updatingRuns = false; }, 0);
   }
 
   function renderRegionOptions() {
@@ -1016,6 +1211,65 @@
       '<ol class="yw-next">' + actions.map((x) => "<li>" + esc(x) + "</li>").join("") + "</ol>";
   }
 
+  function renderMultisource(event) {
+    const sources = event.evidence_family_sources || {};
+    const hr = event.hr_review;
+    const insar = event.insar;
+    const dw = event.dynamic_world;
+    if (!Object.keys(sources).length && !hr && !insar && !dw) return "";
+    const famChips = Object.keys(sources).map((fam) => {
+      const label = (EVIDENCE_FAMILIES.find(([id]) => id === fam) || [fam, fam])[1];
+      return "<span><b>" + esc(fam) + " " + esc(label) + "</b> · " + esc(sources[fam]) + "</span>";
+    }).join("");
+    let hrHtml = "";
+    if (hr) {
+      const patches = hr.patches || {};
+      const figs = [];
+      if (patches["before_hr.png"]) {
+        figs.push('<figure><img src="' + esc(patches["before_hr.png"]) + '" alt="高分变化前切片" loading="lazy">' +
+          "<figcaption>变化前 · " + esc(hr.capture_date || "日期未知") + "</figcaption></figure>");
+      }
+      if (patches["after_hr.png"]) {
+        figs.push('<figure><img src="' + esc(patches["after_hr.png"]) + '" alt="高分变化后切片" loading="lazy">' +
+          "<figcaption>变化后 · " + esc(hr.capture_date || "日期未知") + "</figcaption></figure>");
+      }
+      if (!figs.length && patches["side_by_side.png"]) {
+        figs.push('<figure style="grid-column:1/-1"><img src="' + esc(patches["side_by_side.png"]) +
+          '" alt="高分前后对比" loading="lazy"><figcaption>高分前后对比</figcaption></figure>');
+      }
+      hrHtml = "<h4 class=\"yw-sub\">高分复核</h4>" +
+        '<div class="yw-ms-kv"><b>' + esc(hr.sensor || "高分影像") + "</b> · " +
+        (hr.sensor_gsd_m == null ? "分辨率未知" : esc(hr.sensor_gsd_m) + " m") +
+        " · 拍摄 " + esc(hr.capture_date || "日期未知") +
+        (hr.registration_error_px == null ? " · 配准未评估" :
+          " · 配准误差 " + esc(hr.registration_error_px) + " px") + "</div>" +
+        '<p class="yw-note">' + esc(hr.note || "高分目视复核，不是现场核查。") + "</p>" +
+        (figs.length ? '<div class="yw-ms-hr">' + figs.join("") + "</div>" : "") +
+        (!figs.length ? '<p class="yw-note">已生成因子但切片未就绪；证据链不引用无日期底图。</p>' : "");
+    }
+    let insarHtml = "";
+    if (insar) {
+      insarHtml = "<h4 class=\"yw-sub\">InSAR 形变</h4>" +
+        '<div class="yw-ms-kv">LOS <b>' + esc(insar.vel_mm_yr == null ? "null" : insar.vel_mm_yr) + "</b> " +
+        esc(insar.unit || "mm/yr") + " · 相干性 <b>" + esc(insar.coherence == null ? "null" : insar.coherence) +
+        "</b> · " + esc(insar.orbit_direction || "轨道未知") + " R" + esc(insar.relative_orbit == null ? "?" : insar.relative_orbit) +
+        " · 参考日 " + esc(insar.reference_date || "未知") + "</div>" +
+        '<p class="yw-note">' + esc(insar.caveat || "单轨 LOS 位移，非垂直沉降，不能单独证明地下开采。") + "</p>";
+    }
+    let dwHtml = "";
+    if (dw) {
+      dwHtml = "<h4 class=\"yw-sub\">Dynamic World 负样本</h4>" +
+        '<div class="yw-ms-kv">耕地概率 p50 <b>' + esc(dw.crops_p50 == null ? "—" : num(dw.crops_p50, 2)) +
+        "</b> · max <b>" + esc(dw.crops_max == null ? "—" : num(dw.crops_max, 2)) + "</b></div>" +
+        '<p class="yw-note">' + esc(dw.note || "只做 N01/N02 软降权，不硬删除候选。") + "</p>";
+    }
+    return '<div class="yw-block yw-ms"><h3>多源佐证与高分复核</h3>' +
+      (famChips ? '<div class="yw-ms-src">' + famChips + "</div>" : "") +
+      hrHtml + insarHtml + dwHtml +
+      '<p class="yw-note">不同平台覆盖口径不同：GEE 广域候选、CDSE InSAR 相干、高分复核不可相加；缺失写 null，不补 0。</p>' +
+      "</div>";
+  }
+
   function renderGeoBlock(event) {
     const isRiver = event.domain === "river";
     const region = isRiver ? "大沽夹河试点段" : (event.region_id === "p07_2023b" ? "P07 样区" : "样区");
@@ -1091,12 +1345,17 @@
     return '<div class="yw-block yw-corro">' +
       '<div class="yw-corro-head"><div><h3>多维佐证</h3>' +
       '<p>' + esc((event.scenario && event.scenario.primary) || "") + " " + esc((event.scenario && event.scenario.label) || "") + "</p></div>" +
-      '<div class="yw-corro-score"><b>' + (corr.score == null ? "—" : num(corr.score, 1)) + "</b><span>核查排序分 · 未校准</span></div></div>" +
+      '<div class="yw-corro-score"><b>' + (corr.score == null ? "—" : num(corr.score, 1)) + "</b><span>核查排序分 · 未校准</span>" +
+      (corr.rank_score_continuous == null ? "" :
+        "<span>细排 " + num(corr.rank_score_continuous, 1) +
+        " · 覆盖 " + Math.round(Number(corr.evidence_coverage || 0) * 100) + "%</span>") +
+      "</div></div>" +
       metricHtml +
       '<div class="yw-corro-stats">' +
       '<span>证据族 <b>' + active + "/7</b></span>" +
       '<span>直接族 ≥0.67 <b>' + direct + "/5</b></span>" +
       '<span>缺口 <b>' + missingCount + "</b> 项</span>" +
+      (corr.coverage_label ? '<span>覆盖 <b>' + esc(corr.coverage_label) + "</b></span>" : "") +
       '<span class="' + evidenceTierKind(corr.evidence_tier) + '">等级 <b>' + esc(corr.evidence_tier || "—") + "</b></span>" +
       "</div>" +
       renderFamilyMatrix(corr) +
@@ -1339,6 +1598,7 @@
       '</div><p class="yw-state-note">不适用=该合规问题不成立；缺资料/暂不评估=资料未取得，尚不能判断。</p></div>' +
       renderGeoBlock(event) +
       renderCorroboration(event) +
+      renderMultisource(event) +
       '<div class="yw-block"><h3>事实</h3><div class="yw-facts">' + facts + "</div></div>" +
       '<div class="yw-block"><h3>统计口径</h3><ul class="yw-list">' +
       "<li>面积为变化像元聚类面积，不是现场测绘面积，也不是违法认定面积。</li>" +
@@ -1414,6 +1674,40 @@
     let resizeTimer = null;
     $("yw-filter-domain").addEventListener("change", (e) => { state.filter.domain = e.target.value; renderQueue(); });
     $("yw-filter-priority").addEventListener("change", (e) => { state.filter.priority = e.target.value; renderQueue(); });
+    const nrtLoad = $("yw-nrt-load");
+    if (nrtLoad) {
+      nrtLoad.addEventListener("click", async () => {
+        const active = state.release && state.release.active_run_id;
+        if (!active) { hideNrtNotice(); return; }
+        state.run = active;
+        state.event = null;
+        state.selectedPatch = null;
+        hideNrtNotice();
+        const url = new URL(window.location.href);
+        url.searchParams.set("run", active);
+        window.history.replaceState({}, "", url);
+        try { await load(); } catch (err) { toast(err.message); }
+      });
+    }
+    const nrtDismiss = $("yw-nrt-dismiss");
+    if (nrtDismiss) nrtDismiss.addEventListener("click", hideNrtNotice);
+    const runSel = $("yw-run");
+    if (runSel) {
+      runSel.addEventListener("change", async (e) => {
+        const applied = e.target.dataset.appliedRun || "all";
+        if (state.updatingRuns || e.target.value === applied) return;
+        const next = e.target.value === "all" ? "" : e.target.value;
+        if (next === (state.run || "")) return;
+        state.run = next;
+        state.event = null;
+        state.selectedPatch = null;
+        const url = new URL(window.location.href);
+        if (state.run) url.searchParams.set("run", state.run);
+        else url.searchParams.delete("run");
+        window.history.replaceState({}, "", url);
+        try { await load(); } catch (err) { toast(err.message); }
+      });
+    }
     $("yw-split").addEventListener("input", (e) => setSplit(e.target.value));
     const regionSel = $("yw-region");
     if (regionSel) regionSel.addEventListener("change", (e) => setRegion(e.target.value));
@@ -1447,6 +1741,47 @@
       btn.addEventListener("click", () => setCompareMode(btn.dataset.cmode));
     });
     $("yw-check").addEventListener("click", checkLocal);
+    const layersOpen = $("yw-layers-open");
+    if (layersOpen) layersOpen.addEventListener("click", openLayerDrawer);
+    const layersClose = $("ywl-close");
+    if (layersClose) layersClose.addEventListener("click", () => { $("ywl-overlay").hidden = true; });
+    const layersOverlay = $("ywl-overlay");
+    if (layersOverlay) layersOverlay.addEventListener("click", (e) => {
+      if (e.target === layersOverlay) layersOverlay.hidden = true;
+    });
+    const layerStatusBtn = $("ywl-refresh-status");
+    if (layerStatusBtn) layerStatusBtn.addEventListener("click", () => {
+      loadLayerStatus().catch((err) => toast(err.message));
+    });
+    const layerRefreshBtn = $("ywl-refresh-go");
+    if (layerRefreshBtn) layerRefreshBtn.addEventListener("click", startLayerRefresh);
+    const layerUploadBtn = $("ywl-upload-go");
+    if (layerUploadBtn) layerUploadBtn.addEventListener("click", startLayerUpload);
+    const procurementBtn = $("ywl-procurement");
+    if (procurementBtn) procurementBtn.addEventListener("click", () => {
+      window.location.href = "/api/yantai/layers/procurement.zip";
+    });
+    const rollbackBtn = $("ywl-rollback");
+    if (rollbackBtn) rollbackBtn.addEventListener("click", rollbackLayerDiff);
+    const menuBtn = $("yw-layer-menu-btn");
+    const menu = $("yw-layer-menu");
+    if (menuBtn && menu) {
+      menuBtn.addEventListener("click", () => {
+        menu.hidden = !menu.hidden;
+        menuBtn.setAttribute("aria-expanded", String(!menu.hidden));
+      });
+      document.addEventListener("click", (e) => {
+        if (!menu.hidden && e.target && e.target.closest &&
+            !e.target.closest(".yw-layer-multi")) menu.hidden = true;
+      });
+    }
+    const nrtDiff = $("yw-nrt-diff");
+    if (nrtDiff) nrtDiff.addEventListener("click", openActiveDiff);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && layersOverlay && !layersOverlay.hidden) {
+        layersOverlay.hidden = true;
+      }
+    });
     const planOpen = $("yw-plan-open");
     const planEl = $("ywp-overlay");
     if (planOpen && planEl) {
@@ -1476,19 +1811,30 @@
   }
 
   async function load() {
-    const [data, me, regionData] = await Promise.all([
-      api("/api/yantai/workspace"),
+    const qs = state.run ? "?run=" + encodeURIComponent(state.run) : "";
+    const [data, me, regionData, riverData] = await Promise.all([
+      api("/api/yantai/workspace" + qs),
       api("/api/auth/me").catch(() => ({ authenticated: false, user: null })),
       api("/api/yantai/regions").catch((err) => ({ items: [], error: err.message })),
+      api("/api/river/candidates?limit=200").catch((err) => ({ items: [], error: err.message })),
     ]);
     state.data = data;
     state.user = me.authenticated ? me.user : null;
     state.regions = (regionData && regionData.items) || [];
     state.regionError = (regionData && regionData.error) || null;
+    state.riverTargets = (riverData && riverData.items) || [];
+    state.riverTargetError = (riverData && riverData.error) || null;
+    renderRuns();
+    if (state.data.layers) {
+      state.layerStatus = state.data.layers;
+      renderLayerCards(state.data.layers.layers || []);
+      renderMultiLayerToggles(state.data.layers.layers || []);
+    }
     renderRegionOptions();
     renderQueue();
     renderMap();
     renderCoverage();
+    fetchRelease(!state.release);
     if (!state.regions.length) {
       $("yw-patch-summary").textContent = "";
       $("yw-toggle-list").disabled = true;
@@ -1503,6 +1849,275 @@
     else fitAll();
   }
 
+  // ---------------------------------------------------- 数据更新与图层管理
+  const SLOT_COLORS = {
+    L2_dynamic_lulc: "#12b76a",
+    L3_alphaearth_emb: "#7a5af8",
+    L4_sar_insar: "#0e9384",
+    L5_terrain_dem: "#b54708",
+    L6_history_night: "#eaaa08",
+    L7_highres_verify: "#d92d20",
+  };
+
+  function slotsFromInput(value) {
+    return String(value || "").split(",").map((s) => s.trim()).filter(Boolean);
+  }
+
+  function openLayerDrawer() {
+    const el = $("ywl-overlay");
+    if (!el) return;
+    el.hidden = false;
+    const canWrite = !!state.user && ["admin", "commander"].includes(state.user.role);
+    ["ywl-refresh-go", "ywl-upload-go", "ywl-rollback"].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.disabled = !canWrite;
+    });
+    if (!canWrite) toast("当前角色只读；数据替换需要管理员/指挥员");
+    loadLayerStatus().catch((err) => toast(err.message));
+  }
+
+  async function loadLayerStatus() {
+    const data = await api("/api/yantai/layers");
+    state.layerStatus = data;
+    renderLayerCards(data.layers || []);
+    renderMultiLayerToggles(data.layers || []);
+  }
+
+  function renderLayerCards(items) {
+    const box = $("ywl-slots");
+    if (!box) return;
+    box.innerHTML = items.map((item) => {
+      const status = item.status || "missing";
+      return '<div class="ywl-slot">' +
+        '<div style="display:flex;justify-content:space-between;gap:6px;align-items:center">' +
+        "<b>" + esc(item.slot_id) + "</b>" +
+        '<span class="st ' + esc(status) + '">' + esc(item.status_label || "未接入") + "</span></div>" +
+        "<span>" + esc(item.label || "") + "</span>" +
+        "<span>版本：" + esc(item.active_version || "—") + " · 日期：" + esc(item.data_date || "—") + "</span>" +
+        "<span>来源：" + esc(item.source || "—") + " · 分辨率：" + esc(item.resolution || "—") + "</span>" +
+        "<span>文件：" + esc((item.files || []).length) + "</span>" +
+        "</div>";
+    }).join("") || '<p class="ywl-note">暂无槽位信息。</p>';
+  }
+
+  function renderMultiLayerToggles(items) {
+    document.querySelectorAll("[data-layer-slot]").forEach((input) => {
+      const slot = input.dataset.layerSlot;
+      const item = items.find((x) => x.slot_id === slot);
+      const label = input.closest("label");
+      const enabled = !!(item && item.status === "active" && item.has_preview);
+      input.disabled = !enabled;
+      if (label) {
+        label.classList.toggle("disabled", !enabled);
+        label.title = !item || item.status !== "active"
+          ? "数据未接入"
+          : ("来源 " + (item.source || "—") + "；分辨率 " + (item.resolution || "—") +
+             "；版本 " + (item.active_version || "—") +
+             "；数据日期 " + (item.data_date || "—") +
+             (item.has_preview ? "；预览为 L1 候选叠加该槽位属性" : "；无可预览矢量"));
+      }
+      if (!enabled && input.checked) {
+        input.checked = false;
+        removeMultiLayer(slot);
+      }
+      if (!input.dataset.bound) {
+        input.dataset.bound = "1";
+        input.addEventListener("change", () => toggleMultiLayer(slot, input));
+      }
+    });
+  }
+
+  function removeMultiLayer(slot) {
+    const layer = state.layerPreviews.get(slot);
+    if (layer && state.map) state.map.removeLayer(layer);
+    state.layerPreviews.delete(slot);
+  }
+
+  async function toggleMultiLayer(slot, input) {
+    if (!input.checked) { removeMultiLayer(slot); return; }
+    if (!state.map) return;
+    try {
+      const data = await api("/api/yantai/layers/" + encodeURIComponent(slot) + "/preview");
+      const color = SLOT_COLORS[slot] || "#7a5af8";
+      const layer = L.geoJSON(data, {
+        style: () => ({ color: color, weight: 1, fillColor: color, fillOpacity: 0.16 }),
+        pointToLayer: (feature, latlng) => L.circleMarker(latlng, {
+          radius: 5, color: color, fillColor: color, fillOpacity: 0.75, weight: 1,
+        }),
+        onEachFeature: (feature, target) => {
+          const props = feature.properties || {};
+          const attr = props._preview_attribute;
+          target.bindPopup("<b>" + esc(props.id || props.event_id || "") + "</b><br>" +
+            esc(attr || "属性") + "：" + esc(attr ? props[attr] : "—") +
+            "<br><span style='color:#667085'>" + esc(data.preview_note || "") + "</span>");
+        },
+      }).addTo(state.map);
+      state.layerPreviews.set(slot, layer);
+    } catch (err) {
+      input.checked = false;
+      toast("图层预览失败：" + err.message);
+    }
+  }
+
+  function renderJobProgress(job) {
+    const box = $("ywl-progress");
+    if (!box) return;
+    const lines = (job.progress || []).map((item) =>
+      "<li>" + esc(item.message || item.stage || "") +
+      ' <span class="ywl-mono">' + esc(String(item.at || "").slice(11, 19)) + "</span></li>");
+    const error = job.result && job.result.error;
+    if (error) lines.push('<li class="failed">' + esc(error) + "</li>");
+    box.innerHTML = lines.join("") || "<li>等待开始…</li>";
+    const jobId = $("ywl-job-id");
+    if (jobId) jobId.textContent = job.job_id || "";
+  }
+
+  function startLayerJobPolling(jobId) {
+    if (!jobId) return;
+    if (state.layerJobTimer) clearInterval(state.layerJobTimer);
+    const tick = async () => {
+      try {
+        const job = await api("/api/yantai/layers/jobs/" + encodeURIComponent(jobId));
+        renderJobProgress(job);
+        if (job.status === "running") return;
+        clearInterval(state.layerJobTimer);
+        state.layerJobTimer = null;
+        if (job.status === "succeeded") {
+          toast("图层任务完成");
+          await loadLayerStatus();
+          if (job.result && job.result.diff) showLayerDiff(job.result.diff);
+          await fetchRelease(false);
+          try { await load(); } catch (_) { /* 主页面刷新失败不阻断 */ }
+        } else {
+          toast("图层任务失败：" + ((job.result || {}).error || "未知错误"));
+        }
+      } catch (err) {
+        clearInterval(state.layerJobTimer);
+        state.layerJobTimer = null;
+        toast(err.message);
+      }
+    };
+    $("ywl-progress").innerHTML = "<li>任务已提交，等待进度…</li>";
+    tick();
+    state.layerJobTimer = setInterval(tick, 1500);
+  }
+
+  async function startLayerRefresh() {
+    const source = $("ywl-source").value;
+    const slots = slotsFromInput($("ywl-refresh-slots").value);
+    const body = { source: source };
+    if (slots.length) body.slots = slots;
+    if ($("ywl-date-from").value) body.date_from = $("ywl-date-from").value;
+    if ($("ywl-date-to").value) body.date_to = $("ywl-date-to").value;
+    try {
+      const res = await api("/api/yantai/layers/refresh", { method: "POST", body: body });
+      startLayerJobPolling(res.job && res.job.job_id);
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  async function startLayerUpload() {
+    const input = $("ywl-files");
+    const localDir = ($("ywl-local-dir") || {}).value || "";
+    const hasFiles = input && input.files && input.files.length;
+    if (!hasFiles && !localDir) { toast("请选择文件/zip，或填写工作区内的本机路径"); return; }
+    const slot = $("ywl-slot").value || "auto";
+    const form = new FormData();
+    if (hasFiles) {
+      Array.prototype.forEach.call(input.files, (file) => form.append("files", file));
+    } else {
+      form.append("local_dir", localDir.trim());
+    }
+    form.append("source", hasFiles ? "upload" : "local");
+    form.append("reanalyze", "true");
+    if ($("ywl-data-date").value) form.append("data_date", $("ywl-data-date").value);
+    try {
+      const res = await fetch("/api/yantai/layers/" + encodeURIComponent(slot) + "/replace", {
+        method: "POST", body: form, credentials: "same-origin",
+      });
+      let data = null;
+      try { data = await res.json(); } catch (_) { /* ignore */ }
+      if (!res.ok) {
+        throw new Error((data && (data.detail || data.message)) || ("上传失败 " + res.status));
+      }
+      startLayerJobPolling(data.job && data.job.job_id);
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  function releaseAvailable(runId) {
+    if (!runId) return false;
+    const history = (state.release && state.release.history) || [];
+    const item = history.find((entry) => entry.run_id === runId);
+    return !item || item.available !== false;
+  }
+
+  function showLayerDiff(diff) {
+    if (!diff) return;
+    state.lastDiff = diff;
+    const sec = $("ywl-diff-sec");
+    if (!sec) return;
+    sec.hidden = false;
+    const counts = diff.counts || {};
+    const cards = [
+      ["上一版本事件", counts.prev_events],
+      ["本版本事件", counts.events],
+      ["新增", counts.added],
+      ["移除", counts.removed],
+      ["等级上升", counts.tier_up],
+      ["等级下降", counts.tier_down],
+      ["农田压制", counts.farmland_suppressed],
+      ["质量门", counts.quality_gated_total],
+    ].map(([label, value]) =>
+      "<div><span>" + esc(label) + "</span><b>" + esc(value == null ? "—" : value) + "</b></div>").join("");
+    const changes = (diff.tier_changes || []).slice(0, 8).map((item) =>
+      "<li>" + esc(item.id) + "：" + esc(item.from) + " → " + esc(item.to) + "</li>").join("");
+    $("ywl-diff").innerHTML =
+      '<div class="ywl-diff-grid">' + cards + "</div>" +
+      (changes ? '<ul class="ywl-list"><b>等级变化（前 8 条）</b>' + changes + "</ul>" : "") +
+      '<p class="ywl-note">' + esc(diff.note || "diff 只描述版本差异，不是精度验证。") + "</p>";
+    const rollback = $("ywl-rollback");
+    if (rollback) {
+      const canWrite = !!state.user && ["admin", "commander"].includes(state.user.role);
+      const prevOk = releaseAvailable(diff.prev_run_id);
+      rollback.disabled = !prevOk || !canWrite;
+      rollback.title = !diff.prev_run_id ? "没有可回滚的上一版本"
+        : (prevOk ? ("回滚到 " + diff.prev_run_id) : "上一版本已清理，不能回滚");
+    }
+  }
+
+  async function rollbackLayerDiff() {
+    const diff = state.lastDiff;
+    if (!diff || !diff.prev_run_id) { toast("没有可回滚的上一版本"); return; }
+    if (!releaseAvailable(diff.prev_run_id)) { toast("上一版本已清理，不能回滚"); return; }
+    if (!window.confirm("确认回滚到 " + diff.prev_run_id + "？只切换展示版本，不改数据库历史。")) return;
+    try {
+      await api("/api/yantai/releases/" + encodeURIComponent(diff.prev_run_id) + "/rollback",
+        { method: "POST" });
+      toast("已回滚到 " + diff.prev_run_id);
+      await fetchRelease(false);
+      await loadLayerStatus();
+      try { await load(); } catch (_) { /* ignore */ }
+      $("ywl-diff-sec").hidden = true;
+    } catch (err) {
+      toast(err.message + (err.status === 403 ? "（需要管理员角色）" : ""));
+    }
+  }
+
+  async function openActiveDiff() {
+    const active = state.release && state.release.active_run_id;
+    if (!active) { toast("暂无激活版本"); return; }
+    openLayerDrawer();
+    try {
+      const diff = await api("/api/yantai/releases/" + encodeURIComponent(active) + "/diff");
+      showLayerDiff(diff);
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
   async function boot() {
     const bootGuard = setTimeout(() => {
       hideBoot();
@@ -1512,6 +2127,9 @@
     setSplit(50);
     try {
       await load();
+      if (!state.releasePoll) {
+        state.releasePoll = setInterval(() => fetchRelease(false), 300000);
+      }
     } catch (err) {
       $("yw-event-list").innerHTML = '<p style="padding:12px;color:#b42318;font-size:11px">加载失败：' + esc(err.message) + "。加载失败不显示“零异常”。</p>";
       $("yw-coverage").innerHTML = '<p style="color:#b42318">覆盖数据加载失败。</p>';

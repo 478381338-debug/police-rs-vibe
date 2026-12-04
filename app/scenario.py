@@ -73,7 +73,7 @@ HAZARD_META = {
     "flood_risk": {"static": False, "unit": "洪涝危险系数", "source": "累计降雨 + 低洼/平坦 + 土壤饱和度"},
     "drought_risk": {"static": False, "unit": "干旱危险系数", "source": "高温低湿 + 降水亏缺 + 土壤/NDVI"},
     "geohazard_risk": {"static": False, "unit": "地灾危险系数", "source": "坡度 + 降雨 + 土壤 + 历史灾害"},
-    "mining": {"static": True, "unit": "盗采/矿山风险", "source": "平坦地形 + 道路可达 + 历史盗采密度"},
+    "mining": {"static": True, "unit": "盗采/矿山风险", "source": "丘陵坡度适生 + 道路可达 + 历史盗采密度（河道滩涂另计）"},
 }
 
 FACTOR_LABELS = {
@@ -81,6 +81,7 @@ FACTOR_LABELS = {
     "rain3": "3 天累计降雨", "rain7": "7 天累计降雨", "intensity": "短时雨强",
     "soil": "土壤湿度", "slope": "坡度", "elev": "高程", "ndvi": "植被/可燃物",
     "road": "道路可达", "hist": "历史异常密度", "valley": "沟谷/低洼", "flat": "平坦地形",
+    "slope_band": "丘陵坡度适生", "floodplain": "河道滩涂邻近",
     "lowland": "低洼", "dry": "干燥度",
 }
 
@@ -124,6 +125,16 @@ def safe_float(v, default: float) -> float:
         return float(v)
     except Exception:
         return default
+
+
+def optional_float(v) -> float | None:
+    try:
+        if v is None or v == "":
+            return None
+        number = float(v)
+        return number if number == number else None
+    except (TypeError, ValueError):
+        return None
 
 
 def sigmoid(x: float, k: float, x0: float) -> float:
@@ -261,6 +272,9 @@ def normalize_inputs(payload: dict | None) -> dict:
         "elev_m": pick("elev_m", safe_float((cell or {}).get("elev_m"), safe_float((weather or {}).get("elevation"), DEFAULT_INPUTS["elev_m"]))),
         "ndvi": pick("ndvi", DEFAULT_INPUTS["ndvi"]),
         "dist_road_km": pick("dist_road_km", safe_float((cell or {}).get("dist_road_km"), DEFAULT_INPUTS["dist_road_km"])),
+        "dist_river_km": optional_float(
+            p.get("dist_river_km",
+                  (cell or {}).get("dist_river_km"))),
         "hist_count": pick("hist_count", safe_float((hotspot or {}).get("incident_count"), DEFAULT_INPUTS["hist_count"])),
         "rain_3d": pick("rain_3d", 0.0),
         "rain_7d": pick("rain_7d", 0.0),
@@ -495,6 +509,13 @@ def _apply_scenario(daily: list[dict], inp: dict) -> list[dict]:
     return out
 
 
+def _mining_slope_membership(slope: float) -> float:
+    """丘陵矿带坡度适生度：5°–35° 升高，>40° 陡崖略降，近平原只保留低权重。"""
+    rise = sigmoid(slope, 0.12, 12.0)
+    steep = clamp((slope - 40.0) / 25.0)
+    return clamp(rise * (1.0 - 0.35 * steep))
+
+
 def _score(hazard: str, ctx: dict) -> dict:
     """返回 score / level / factors / memberships。"""
     temp = ctx["temperature"]
@@ -583,12 +604,17 @@ def _score(hazard: str, ctx: dict) -> dict:
         }
     else:  # mining：静态风险
         f = {
-            "flat": (1 - clamp(slope / 20), 0.25),
+            "slope_band": (_mining_slope_membership(slope), 0.20),
             "road": (clamp(1 - dist_road / 10), 0.25),
             "dry": (1 - clamp(soil / 0.30), 0.15),
             "hist": (clamp(hist / 5), 0.20),
             "ndvi": (1 - clamp(ndvi / 0.60), 0.15),
         }
+        dist_river = ctx.get("dist_river_km")
+        if dist_river is not None:
+            # 河道滩涂型盗采：低坡 + 近河道时升高；有该输入才纳入，缺失不补 0。
+            f["floodplain"] = (
+                (1 - clamp(slope / 10)) * (1 - clamp(float(dist_river) / 5)), 0.15)
 
     if not rain3_ok:
         f.pop("rain3", None)
@@ -645,6 +671,10 @@ def _reasons(hazard: str, factors: list[dict]) -> list[str]:
             out.append(f"沟谷/低洼因子 {val * 100:.0f}/100")
         elif key == "flat":
             out.append(f"平坦地形因子 {val * 100:.0f}/100")
+        elif key == "slope_band":
+            out.append(f"丘陵坡度适生因子 {val * 100:.0f}/100（5°–35° 露天开采适宜）")
+        elif key == "floodplain":
+            out.append(f"河道滩涂邻近因子 {val * 100:.0f}/100（低坡且近河道）")
         elif key == "lowland":
             out.append(f"低洼地形因子 {val * 100:.0f}/100")
         elif key == "dry":

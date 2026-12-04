@@ -41,6 +41,7 @@ from app import mcp_http
 from app import mobile_api
 from app import operations_api
 from app import risk as risk_model
+from app import river_api
 from app import scenario
 from app import security
 from app import sixg_api
@@ -571,6 +572,7 @@ app.include_router(legal_api.router)
 app.include_router(operations_api.router)
 app.include_router(sixg_api.router)
 app.include_router(yantai_api.router)
+app.include_router(river_api.router)
 app.include_router(aircase_api.router)
 
 
@@ -1145,6 +1147,43 @@ def data_status():
         "detail": f"综合筛查指数 {_fmt_local(cs.get('updated_at'))} · {_age_text(age_model)}（阈值 24/72 小时）",
     }
 
+    # 烟台准实时版本：只读 LATEST 指针，不触发任何后台任务
+    try:
+        from app import yantai_release
+
+        rel = yantai_release.status()
+        manifest = rel.get("active_manifest") or {}
+        nrt_at = manifest.get("source_as_of") or rel.get("updated_at")
+        nrt_age = _age_hours(nrt_at)
+        nrt_status = _grade_status(nrt_age, 24, 72)
+        yantai_nrt_status = {
+            "status": nrt_status,
+            "label": f"烟台准实时{_STATUS_TEXT[nrt_status]}",
+            "active_run_id": rel.get("active_run_id"),
+            "as_of": nrt_at,
+            "age_hours": nrt_age,
+            "trigger": manifest.get("trigger"),
+            "model_version": manifest.get("model_version"),
+            "scene_count": manifest.get("scene_count"),
+            "event_count": (manifest.get("counts") or {}).get("events"),
+            "synced_event_count": (manifest.get("counts") or {}).get("synced_events"),
+            "detail": (f"版本 {rel.get('active_run_id') or '无'} · "
+                       f"{_age_text(nrt_age)}（阈值 24/72 小时）"),
+            "note": "准实时版本只处理新景；不自动派单、不自动立案。",
+        }
+    except Exception as exc:  # noqa: BLE001
+        yantai_nrt_status = {"status": "missing", "label": "烟台准实时缺失",
+                             "active_run_id": None, "as_of": None,
+                             "age_hours": None, "error": str(exc)}
+
+    # 数据保留：只读最近一次清理摘要，不在此触发删除
+    try:
+        from app import yantai_retention
+
+        retention_summary = yantai_retention.last_summary()
+    except Exception as exc:  # noqa: BLE001
+        retention_summary = {"status": "unavailable", "error": str(exc)}
+
     # 服务：能返回本响应即在线；数据库/存储只做附注
     service_status = {
         "status": "ok",
@@ -1163,6 +1202,8 @@ def data_status():
         "imagery": imagery,
         "weather": weather_status,
         "model": model_status,
+        "yantai_nrt": yantai_nrt_status,
+        "retention": retention_summary,
         "thresholds": {
             "imagery_days": {"ok": 3, "warn": 14},
             "weather_hours": {"ok": 6, "warn": 24},

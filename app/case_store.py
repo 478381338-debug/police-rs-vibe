@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from app import config, db, storage
+from app import config, crypto_gm, db, storage
 
 INSTANCE = Path(os.getenv("POLICE_INSTANCE_DIR", str(config.ROOT / "instance")))
 DB_PATH = db.DB_PATH
@@ -96,9 +96,9 @@ def read_conn() -> Iterator[db.Connection]:
 
 
 @contextmanager
-def write_conn() -> Iterator[db.Connection]:
+def write_conn(lock_key: int | None = None) -> Iterator[db.Connection]:
     _ensure_dirs()
-    with db.write_conn() as conn:
+    with db.write_conn(lock_key=lock_key) as conn:
         yield conn
 
 
@@ -111,6 +111,10 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     salt TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
+    region_code TEXT NOT NULL DEFAULT '*',
+    department TEXT NOT NULL DEFAULT '生态警务支队',
+    totp_enabled INTEGER NOT NULL DEFAULT 0,
+    totp_secret_enc TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -119,6 +123,16 @@ CREATE TABLE IF NOT EXISTS sessions (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
+    user_agent TEXT
+);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    token_hash TEXT PRIMARY KEY,
+    family_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0,
     user_agent TEXT
 );
 
@@ -148,7 +162,10 @@ CREATE TABLE IF NOT EXISTS cases (
     due_at TEXT,
     closed_at TEXT,
     source TEXT NOT NULL,
-    data_snapshot TEXT NOT NULL
+    data_snapshot TEXT NOT NULL,
+    region_code TEXT NOT NULL DEFAULT '370600',
+    department TEXT NOT NULL DEFAULT '生态警务支队',
+    is_demo INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
@@ -172,6 +189,7 @@ CREATE TABLE IF NOT EXISTS evidence (
     filename TEXT NOT NULL,
     stored_path TEXT NOT NULL,
     sha256 TEXT NOT NULL,
+    sm3 TEXT,
     size INTEGER NOT NULL,
     mime TEXT,
     captured_at TEXT,
@@ -238,6 +256,9 @@ CREATE TABLE IF NOT EXISTS checkins (
 CREATE TABLE IF NOT EXISTS case_chains (
     case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
     head TEXT NOT NULL,
+    head_sm3 TEXT,
+    sm2_sig TEXT,
+    sm2_pub TEXT,
     count INTEGER NOT NULL,
     updated_at TEXT NOT NULL,
     sealed_at TEXT,
@@ -282,6 +303,8 @@ CREATE TABLE IF NOT EXISTS case_referrals (
 
 CREATE INDEX IF NOT EXISTS idx_referrals_case ON case_referrals(case_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_referrals_status ON case_referrals(status);
+CREATE INDEX IF NOT EXISTS idx_refresh_family ON refresh_tokens(family_id);
+CREATE INDEX IF NOT EXISTS idx_refresh_user ON refresh_tokens(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_evidence_hash ON evidence(case_id, sha256);
 """
 
@@ -347,48 +370,76 @@ def _init_warning_store() -> None:
         print(f"[warning] 预警数据表初始化失败：{exc}", flush=True)
 
 
+def _ensure_schema_columns(conn: db.Connection) -> None:
+    """为既有数据库平滑补齐 ABAC、MFA 与国密存证列。"""
+    alterations = (
+        ("users", "region_code", "TEXT NOT NULL DEFAULT '*'"),
+        ("users", "department", "TEXT NOT NULL DEFAULT '生态警务支队'"),
+        ("users", "totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+        ("users", "totp_secret_enc", "TEXT"),
+        ("cases", "region_code", "TEXT NOT NULL DEFAULT '370600'"),
+        ("cases", "department", "TEXT NOT NULL DEFAULT '生态警务支队'"),
+        ("cases", "is_demo", "INTEGER NOT NULL DEFAULT 0"),
+        ("evidence", "sm3", "TEXT"),
+        ("case_chains", "head_sm3", "TEXT"),
+        ("case_chains", "sm2_sig", "TEXT"),
+        ("case_chains", "sm2_pub", "TEXT"),
+    )
+    if db.is_postgres():
+        for table, col, ddl in alterations:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl}")
+        return
+    cache_cols: dict[str, set[str]] = {}
+    for table, col, ddl in alterations:
+        if table not in cache_cols:
+            cache_cols[table] = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if col not in cache_cols[table]:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+            cache_cols[table].add(col)
+
+
 def init_db() -> None:
     _ensure_dirs()
-    with write_conn() as conn:
+    with write_conn(lock_key=db.PG_LOCK_KEY + 1) as conn:
         if db.is_postgres():
             conn.executescript(db.postgres_schema(SCHEMA))
         else:
             conn.executescript(SCHEMA)
             _migrate_arrival_tokens_id(conn)
+        _ensure_schema_columns(conn)
+        db.ensure_postgis(conn)
         _backfill_chains(conn)
         count = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
-        if count:
-            _init_warning_store()
-            return
-        demo_mode = os.getenv("POLICE_DEMO_MODE", "1") != "0"
-        if demo_mode:
-            demo_users = [
-                ("admin", "系统管理员", "admin", "Admin@12345"),
-                ("commander", "指挥员", "commander", "Commander@12345"),
-                ("officer", "现场民警", "officer", "Officer@12345"),
-                ("reviewer", "审核员", "reviewer", "Reviewer@12345"),
-            ]
-            for username, display_name, role, password in demo_users:
+        if not count:
+            demo_mode = os.getenv("POLICE_DEMO_MODE", "1") != "0"
+            if demo_mode:
+                demo_users = [
+                    ("admin", "系统管理员", "admin", "Admin@12345"),
+                    ("commander", "指挥员", "commander", "Commander@12345"),
+                    ("officer", "现场民警", "officer", "Officer@12345"),
+                    ("reviewer", "审核员", "reviewer", "Reviewer@12345"),
+                ]
+                for username, display_name, role, password in demo_users:
+                    pw_hash, salt = hash_password(password)
+                    conn.execute(
+                        "INSERT INTO users(username, display_name, role, password_hash, salt, created_at) VALUES(?,?,?,?,?,?)",
+                        (username, display_name, role, pw_hash, salt, now_iso()),
+                    )
+                print(
+                    "[auth] 已创建演示账号（admin/commander/officer/reviewer）。"
+                    "公网部署前请设置 POLICE_DEMO_MODE=0 并修改密码。",
+                    flush=True,
+                )
+            else:
+                password = os.getenv("POLICE_ADMIN_PASSWORD")
+                if not password:
+                    password = secrets.token_urlsafe(12)
+                    print(f"[auth] 未设置 POLICE_ADMIN_PASSWORD，临时管理员密码：{password}", flush=True)
                 pw_hash, salt = hash_password(password)
                 conn.execute(
                     "INSERT INTO users(username, display_name, role, password_hash, salt, created_at) VALUES(?,?,?,?,?,?)",
-                    (username, display_name, role, pw_hash, salt, now_iso()),
+                    ("admin", "系统管理员", "admin", pw_hash, salt, now_iso()),
                 )
-            print(
-                "[auth] 已创建演示账号（admin/commander/officer/reviewer）。"
-                "公网部署前请设置 POLICE_DEMO_MODE=0 并修改密码。",
-                flush=True,
-            )
-        else:
-            password = os.getenv("POLICE_ADMIN_PASSWORD")
-            if not password:
-                password = secrets.token_urlsafe(12)
-                print(f"[auth] 未设置 POLICE_ADMIN_PASSWORD，临时管理员密码：{password}", flush=True)
-            pw_hash, salt = hash_password(password)
-            conn.execute(
-                "INSERT INTO users(username, display_name, role, password_hash, salt, created_at) VALUES(?,?,?,?,?,?)",
-                ("admin", "系统管理员", "admin", pw_hash, salt, now_iso()),
-            )
     _init_warning_store()
 
 
@@ -401,6 +452,9 @@ def public_user(row: db.Row | dict) -> dict:
         "role": d["role"],
         "role_label": ROLE_LABELS.get(d["role"], d["role"]),
         "active": bool(d.get("active", 1)),
+        "region_code": d.get("region_code") or "*",
+        "department": d.get("department") or "生态警务支队",
+        "totp_enabled": bool(d.get("totp_enabled", 0)),
     }
 
 
@@ -461,25 +515,93 @@ def change_password(user_id: int, old_password: str, new_password: str) -> bool:
     return True
 
 
-def create_user(username: str, display_name: str, role: str, password: str) -> dict:
+def create_user(
+    username: str,
+    display_name: str,
+    role: str,
+    password: str,
+    *,
+    region_code: str = "*",
+    department: str = "生态警务支队",
+) -> dict:
     if role not in ROLE_LABELS:
         raise ValueError("角色不合法")
     if len(password) < 8:
         raise ValueError("密码至少 8 位")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", username):
         raise ValueError("用户名只允许 3-32 位字母、数字、下划线、点或短横线")
+    region_code = (region_code or "*").strip()[:24] or "*"
+    department = (department or "生态警务支队").strip()[:64] or "生态警务支队"
     pw_hash, salt = hash_password(password)
     with write_conn() as conn:
         try:
             user_id = db.insert_id(
                 conn,
-                "INSERT INTO users(username, display_name, role, password_hash, salt, created_at) VALUES(?,?,?,?,?,?)",
-                (username, display_name or username, role, pw_hash, salt, now_iso()),
+                "INSERT INTO users(username, display_name, role, password_hash, salt, region_code, department, created_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (username, display_name or username, role, pw_hash, salt, region_code, department, now_iso()),
             )
         except db.IntegrityError as exc:
             raise ValueError("用户名已存在") from exc
         row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
     return public_user(row)
+
+
+def enroll_totp(user_id: int) -> dict:
+    from app import auth_tokens
+
+    with read_conn() as conn:
+        row = conn.execute("SELECT id, username FROM users WHERE id=? AND active=1", (user_id,)).fetchone()
+    if not row:
+        raise LookupError("用户不存在")
+    secret = auth_tokens.generate_totp_secret()
+    enc = auth_tokens.encrypt_totp_secret(secret, _evidence_key())
+    with write_conn() as conn:
+        conn.execute(
+            "UPDATE users SET totp_secret_enc=?, totp_enabled=0 WHERE id=?",
+            (enc, user_id),
+        )
+    return {
+        "secret": secret,
+        "otpauth_uri": auth_tokens.totp_uri(secret, row["username"]),
+        "enabled": False,
+    }
+
+
+def confirm_totp(user_id: int, code: str) -> bool:
+    from app import auth_tokens
+
+    with read_conn() as conn:
+        row = conn.execute("SELECT totp_secret_enc FROM users WHERE id=? AND active=1", (user_id,)).fetchone()
+    if not row or not row["totp_secret_enc"]:
+        raise ValueError("尚未初始化 TOTP 绑定")
+    secret = auth_tokens.decrypt_totp_secret(row["totp_secret_enc"], _evidence_key())
+    if not auth_tokens.verify_totp(secret, code):
+        return False
+    with write_conn() as conn:
+        conn.execute("UPDATE users SET totp_enabled=1 WHERE id=?", (user_id,))
+    return True
+
+
+def disable_totp(user_id: int) -> None:
+    with write_conn() as conn:
+        conn.execute("UPDATE users SET totp_enabled=0, totp_secret_enc=NULL WHERE id=?", (user_id,))
+
+
+def verify_user_totp(user_id: int, code: str | None) -> bool:
+    from app import auth_tokens
+
+    with read_conn() as conn:
+        row = conn.execute(
+            "SELECT totp_enabled, totp_secret_enc FROM users WHERE id=? AND active=1",
+            (user_id,),
+        ).fetchone()
+    if not row or not row["totp_enabled"]:
+        return True
+    if not code or not row["totp_secret_enc"]:
+        return False
+    secret = auth_tokens.decrypt_totp_secret(row["totp_secret_enc"], _evidence_key())
+    return auth_tokens.verify_totp(secret, code)
 
 
 def list_users(role: str | None = None) -> list[dict]:
@@ -639,6 +761,7 @@ def _source_record(source_type: str, source_id: str) -> dict:
 
 
 def _next_case_no(conn: db.Connection) -> str:
+    db.advisory_lock(conn, db.PG_LOCK_KEY)
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
     prefix = f"CASE-{day}-"
     row = conn.execute(
@@ -649,6 +772,14 @@ def _next_case_no(conn: db.Connection) -> str:
     return f"{prefix}{seq:03d}"
 
 
+def _case_region_for_actor(actor: dict, region_code: str | None = None) -> str:
+    rc = (region_code or "").strip()
+    if rc and rc != "*":
+        return rc[:24]
+    arc = str(actor.get("region_code") or "*").strip()
+    return arc[:24] if arc and arc != "*" else "370600"
+
+
 def create_case(
     actor: dict,
     source_type: str,
@@ -657,6 +788,10 @@ def create_case(
     summary: str | None,
     assignee_id: int | None,
     due_at: str | None,
+    *,
+    region_code: str | None = None,
+    department: str | None = None,
+    is_demo: int = 0,
 ) -> dict:
     rec = _source_record(source_type, source_id)
     assignee = None
@@ -668,6 +803,8 @@ def create_case(
         if assignee_id and int(assignee_id) != actor["id"]:
             raise PermissionError("民警只能把案件指派给自己")
         assignee = actor
+    rc = _case_region_for_actor(actor, region_code)
+    dept = (department or actor.get("department") or "生态警务支队").strip()[:64]
     with write_conn() as conn:
         case_no = _next_case_no(conn)
         case_id = f"CASE-{uuid.uuid4().hex[:10].upper()}"
@@ -689,8 +826,8 @@ def create_case(
                 id, case_no, source_type, source_id, hotspot_id, hotspot_name, title, summary,
                 priority_score, priority_level, priority_label, current_danger, current_danger_level,
                 current_danger_label, lon, lat, status, assignee_id, assignee_name, created_by,
-                created_at, updated_at, due_at, source, data_snapshot
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                created_at, updated_at, due_at, source, data_snapshot, region_code, department, is_demo
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 case_id, case_no, source_type, source_id, source_id, rec["name"], title, summary,
                 rec["priority_score"], rec["priority_level"], rec["priority_label"],
@@ -698,12 +835,12 @@ def create_case(
                 rec["lon"], rec["lat"], "待派单", assignee["id"] if assignee else None,
                 assignee["display_name"] if assignee else None, actor["id"], now_iso(), now_iso(),
                 due_at, "data/hotspots.geojson / data/risk_grid.geojson / data/mpc_scenes.json + 公开遥感/气象数据",
-                json.dumps(snapshot, ensure_ascii=False),
+                json.dumps(snapshot, ensure_ascii=False), rc, dept, int(bool(is_demo)),
             ),
         )
         audit(
             conn, actor, "create_case", "case", case_id,
-            {"case_no": case_no, "source_type": source_type, "source_id": source_id},
+            {"case_no": case_no, "source_type": source_type, "source_id": source_id, "region_code": rc},
         )
     return get_case(case_id, actor)
 
@@ -743,10 +880,11 @@ def _add_bytes_evidence(
     note: str, lon: float | None, lat: float | None,
 ) -> dict:
     digest = hashlib.sha256(data).hexdigest()
+    sm3_digest = crypto_gm.sm3_hex(data)
     stored_path = storage.put_bytes(case_id, filename, data)
     return add_evidence(
         actor, case_id, None, filename, stored_path, digest, len(data), mime,
-        now_iso(), lon, lat, note,
+        now_iso(), lon, lat, note, sm3=sm3_digest,
     )
 
 
@@ -758,10 +896,11 @@ def _add_file_evidence(
         return None
     data = source.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
+    sm3_digest = crypto_gm.sm3_hex(data)
     stored_path = storage.put_file(case_id, filename, source, digest)
     return add_evidence(
         actor, case_id, None, filename, stored_path, digest, len(data), mime,
-        now_iso(), lon, lat, note,
+        now_iso(), lon, lat, note, sm3=sm3_digest,
     )
 
 
@@ -850,8 +989,8 @@ def import_sixg_lead(
                 id, case_no, source_type, source_id, hotspot_id, hotspot_name, title, summary,
                 priority_score, priority_level, priority_label, current_danger, current_danger_level,
                 current_danger_label, lon, lat, status, assignee_id, assignee_name, created_by,
-                created_at, updated_at, due_at, source, data_snapshot
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                created_at, updated_at, due_at, source, data_snapshot, region_code, department, is_demo
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 case_id, case_no, "sixg", sixg_no, sixg_no, f"6G 线索 {sixg_no}",
                 str(case_data.get("title") or f"{hazard}核查")[:120], summary,
@@ -860,6 +999,7 @@ def import_sixg_lead(
                 target["display_name"] if target else None, actor["id"], now, now,
                 due_at, "天枢·6G 空天地一体 / Sentinel-2 / 边缘 AI",
                 json.dumps(snapshot, ensure_ascii=False, default=str),
+                _case_region_for_actor(actor), actor.get("department") or "生态警务支队", 1,
             ),
         )
         audit(
@@ -917,14 +1057,15 @@ def _case_row(conn: db.Connection, case_id: str) -> db.Row | None:
 
 
 def _chain_links(conn: db.Connection, case_id: str) -> list[dict]:
-    """按上传顺序重算证据链；字段全部参与 HMAC，改任一字段都会断链。"""
+    """按上传顺序重算证据链；字段全部参与 HMAC-SHA256 与 HMAC-SM3，改任一字段都会断链。"""
     rows = conn.execute(
-        "SELECT id, filename, sha256, size, task_id, captured_at, lon, lat, note, created_at "
+        "SELECT id, filename, sha256, sm3, size, task_id, captured_at, lon, lat, note, created_at "
         "FROM evidence WHERE case_id=? ORDER BY created_at, id",
         (case_id,),
     ).fetchall()
     key = _evidence_key()
     prev = "GENESIS"
+    prev_sm3 = "GENESIS"
     links: list[dict] = []
     for seq, ev in enumerate(rows, 1):
         payload = json.dumps(
@@ -937,21 +1078,34 @@ def _chain_links(conn: db.Connection, case_id: str) -> list[dict]:
             separators=(",", ":"),
         )
         link = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        sm3_payload = json.dumps(
+            [prev_sm3, ev["id"], ev["sha256"], ev["sm3"] or "", ev["size"], ev["created_at"]],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        link_sm3 = crypto_gm.hmac_sm3_hex(key, sm3_payload.encode("utf-8"))
         links.append(
             {
                 "seq": seq,
                 "evidence_id": ev["id"],
                 "filename": ev["filename"],
                 "sha256": ev["sha256"],
+                "sm3": ev["sm3"],
                 "size": ev["size"],
                 "captured_at": ev["captured_at"],
                 "created_at": ev["created_at"],
                 "prev_hash": prev,
                 "chain_hash": link,
+                "chain_sm3": link_sm3,
             }
         )
         prev = link
+        prev_sm3 = link_sm3
     return links
+
+
+def _sm2_sign_message(case_id: str, head: str, head_sm3: str, count: int) -> bytes:
+    return f"police-chain-v2|{case_id}|{head}|{head_sm3}|{count}".encode("utf-8")
 
 
 def _update_chain(conn: db.Connection, case_id: str, *, backfilled: int = 0) -> dict | None:
@@ -960,6 +1114,9 @@ def _update_chain(conn: db.Connection, case_id: str, *, backfilled: int = 0) -> 
         conn.execute("DELETE FROM case_chains WHERE case_id=?", (case_id,))
         return None
     head = links[-1]["chain_hash"]
+    head_sm3 = links[-1]["chain_sm3"]
+    priv_hex, pub_hex = crypto_gm.load_or_create_sm2_keys()
+    sm2_sig = crypto_gm.sm2_sign(priv_hex, _sm2_sign_message(case_id, head, head_sm3, len(links)))
     existing = conn.execute(
         "SELECT backfilled, sealed_at FROM case_chains WHERE case_id=?", (case_id,)
     ).fetchone()
@@ -968,14 +1125,23 @@ def _update_chain(conn: db.Connection, case_id: str, *, backfilled: int = 0) -> 
         now_iso() if flag else None
     )
     conn.execute(
-        """INSERT INTO case_chains(case_id, head, count, updated_at, sealed_at, backfilled)
-           VALUES(?,?,?,?,?,?)
+        """INSERT INTO case_chains(case_id, head, head_sm3, sm2_sig, sm2_pub, count, updated_at, sealed_at, backfilled)
+           VALUES(?,?,?,?,?,?,?,?,?)
            ON CONFLICT(case_id) DO UPDATE SET
-             head=excluded.head, count=excluded.count, updated_at=excluded.updated_at,
+             head=excluded.head, head_sm3=excluded.head_sm3, sm2_sig=excluded.sm2_sig,
+             sm2_pub=excluded.sm2_pub, count=excluded.count, updated_at=excluded.updated_at,
              sealed_at=excluded.sealed_at, backfilled=excluded.backfilled""",
-        (case_id, head, len(links), now_iso(), sealed, flag),
+        (case_id, head, head_sm3, sm2_sig, pub_hex, len(links), now_iso(), sealed, flag),
     )
-    return {"head": head, "count": len(links), "backfilled": flag, "sealed_at": sealed}
+    return {
+        "head": head,
+        "head_sm3": head_sm3,
+        "sm2_sig": sm2_sig,
+        "sm2_pub": pub_hex,
+        "count": len(links),
+        "backfilled": flag,
+        "sealed_at": sealed,
+    }
 
 
 def _backfill_chains(conn: db.Connection) -> None:
@@ -997,12 +1163,13 @@ def _backfill_chains(conn: db.Connection) -> None:
 def _chain_summary(conn: db.Connection, case_id: str) -> dict:
     links = _chain_links(conn, case_id)
     stored = conn.execute(
-        "SELECT head, count, updated_at, sealed_at, backfilled FROM case_chains WHERE case_id=?",
+        "SELECT head, head_sm3, sm2_sig, sm2_pub, count, updated_at, sealed_at, backfilled FROM case_chains WHERE case_id=?",
         (case_id,),
     ).fetchone()
     if not links:
         return {
-            "valid": True, "empty": True, "count": 0, "head": None,
+            "valid": True, "empty": True, "count": 0, "head": None, "head_sm3": None,
+            "sm2_valid": None, "sm2_pub": None,
             "stored_head": stored["head"] if stored else None,
             "stored_count": stored["count"] if stored else 0,
             "backfilled": bool(stored["backfilled"]) if stored else False,
@@ -1011,28 +1178,59 @@ def _chain_summary(conn: db.Connection, case_id: str) -> dict:
             "note": "尚无证据，链为空。",
         }
     head = links[-1]["chain_hash"]
-    valid = bool(stored) and stored["head"] == head and int(stored["count"]) == len(links)
+    head_sm3 = links[-1]["chain_sm3"]
+    stored_d = dict(stored) if stored else {}
+    hmac_ok = bool(stored) and stored_d.get("head") == head and int(stored_d.get("count") or 0) == len(links)
+    sm3_ok = (stored_d.get("head_sm3") == head_sm3) if stored_d.get("head_sm3") else True
+    sm2_sig = stored_d.get("sm2_sig")
+    sm2_pub = stored_d.get("sm2_pub")
+    if sm2_sig and sm2_pub:
+        sm2_valid: bool | None = crypto_gm.sm2_verify(
+            sm2_pub,
+            _sm2_sign_message(case_id, head, head_sm3, len(links)),
+            sm2_sig,
+        )
+    else:
+        sm2_valid = None
+    valid = hmac_ok and sm3_ok and (sm2_valid is not False)
     if not stored:
         note = "链头缺失，请检查数据库迁移或备份恢复。"
     elif not valid:
-        note = "链头与证据记录不一致：可能存在证据删除、替换或顺序变更。"
+        note = "链头、SM3 或 SM2 签名校验不一致：可能存在证据删除、替换、顺序变更或篡改。"
     else:
-        note = "链头与证据记录一致；深度校验会进一步重算文件字节。"
+        note = "链头（HMAC-SHA256 + SM3）及 SM2 签名与证据记录一致；深度校验会进一步重算文件字节。"
     return {
         "valid": valid,
         "empty": False,
         "count": len(links),
         "head": head,
-        "stored_head": stored["head"] if stored else None,
-        "stored_count": int(stored["count"]) if stored else 0,
-        "backfilled": bool(stored["backfilled"]) if stored else False,
-        "sealed_at": stored["sealed_at"] if stored else None,
-        "updated_at": stored["updated_at"] if stored else None,
+        "head_sm3": head_sm3,
+        "sm2_valid": sm2_valid,
+        "sm2_sig": sm2_sig,
+        "sm2_pub": sm2_pub,
+        "stored_head": stored_d.get("head"),
+        "stored_count": int(stored_d.get("count") or 0),
+        "backfilled": bool(stored_d.get("backfilled")),
+        "sealed_at": stored_d.get("sealed_at"),
+        "updated_at": stored_d.get("updated_at"),
         "note": note,
     }
 
 
+def abac_region_match(user: dict, case: db.Row | dict) -> bool:
+    """ABAC 辖区属性隔离：admin 或通配区划 '*' 可跨区；限定区划用户只能访问本辖区或子辖区案件。"""
+    if user.get("role") == "admin":
+        return True
+    u_reg = str(user.get("region_code") or "*").strip()
+    if not u_reg or u_reg == "*":
+        return True
+    c_reg = str((dict(case) if not isinstance(case, dict) else case).get("region_code") or "370600").strip()
+    return c_reg == u_reg or c_reg.startswith(u_reg.rstrip("0"))
+
+
 def can_view(user: dict, case: db.Row | dict) -> bool:
+    if not abac_region_match(user, case):
+        return False
     if user["role"] in ("admin", "commander", "reviewer"):
         return True
     return case["assignee_id"] == user["id"] or case["created_by"] == user["id"]
@@ -1043,6 +1241,8 @@ def can_manage(user: dict) -> bool:
 
 
 def can_upload(user: dict, case: db.Row | dict) -> bool:
+    if not abac_region_match(user, case):
+        return False
     if user["role"] in ("admin", "commander"):
         return True
     return user["role"] == "officer" and can_view(user, case)
@@ -1065,12 +1265,36 @@ def case_permission_error(user: dict, case: db.Row | dict, action: str) -> None:
         raise PermissionError("只有指挥员/管理员可以归档")
 
 
-def list_cases(user: dict, status: str | None = None, limit: int = 100, offset: int = 0) -> list[dict]:
+def _abac_sql_filter(user: dict, prefix: str = "c.") -> tuple[str | None, list[Any]]:
+    if user.get("role") == "admin":
+        return None, []
+    u_reg = str(user.get("region_code") or "*").strip()
+    if not u_reg or u_reg == "*":
+        return None, []
+    stem = u_reg.rstrip("0")
+    if stem and stem != u_reg:
+        return f"({prefix}region_code=? OR {prefix}region_code LIKE ?)", [u_reg, stem + "%"]
+    return f"{prefix}region_code=?", [u_reg]
+
+
+def list_cases(
+    user: dict,
+    status: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    include_demo: bool = True,
+) -> list[dict]:
     where = []
     args: list[Any] = []
+    abac_clause, abac_args = _abac_sql_filter(user, "c.")
+    if abac_clause:
+        where.append(abac_clause)
+        args.extend(abac_args)
     if user["role"] == "officer":
         where.append("(c.assignee_id=? OR c.created_by=?)")
         args.extend([user["id"], user["id"]])
+    if not include_demo:
+        where.append("c.is_demo=0")
     if status:
         where.append("c.status=?")
         args.append(status)
@@ -1106,7 +1330,7 @@ def get_case(case_id: str, user: dict) -> dict:
             "SELECT * FROM tasks WHERE case_id=? ORDER BY created_at", (case_id,)
         ).fetchall()]
         evidence = [dict(r) for r in conn.execute(
-            "SELECT id, case_id, task_id, filename, sha256, size, mime, captured_at, lon, lat, note, uploaded_by, created_at "
+            "SELECT id, case_id, task_id, filename, sha256, sm3, size, mime, captured_at, lon, lat, note, uploaded_by, created_at "
             "FROM evidence WHERE case_id=? ORDER BY created_at", (case_id,)
         ).fetchall()]
         reviews = [dict(r) for r in conn.execute(
@@ -1254,7 +1478,13 @@ def add_evidence(
     lon: float | None,
     lat: float | None,
     note: str | None,
+    sm3: str | None = None,
 ) -> dict:
+    if not sm3:
+        try:
+            sm3 = crypto_gm.sm3_file(storage.materialize(stored_path))
+        except Exception:
+            sm3 = None
     with write_conn() as conn:
         case = _case_row(conn, case_id)
         if not case:
@@ -1281,9 +1511,9 @@ def add_evidence(
             return result
         ev_id = f"EV-{uuid.uuid4().hex[:10].upper()}"
         conn.execute(
-            "INSERT INTO evidence(id, case_id, task_id, filename, stored_path, sha256, size, mime, captured_at, lon, lat, note, uploaded_by, created_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (ev_id, case_id, task_id, filename[:200], stored_path, sha256, size, mime,
+            "INSERT INTO evidence(id, case_id, task_id, filename, stored_path, sha256, sm3, size, mime, captured_at, lon, lat, note, uploaded_by, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (ev_id, case_id, task_id, filename[:200], stored_path, sha256, sm3, size, mime,
              captured_at, lon, lat, (note or "")[:1000], actor["id"], now_iso()),
         )
         if case["status"] == "待派单":
@@ -1292,7 +1522,7 @@ def add_evidence(
             conn.execute("UPDATE cases SET updated_at=? WHERE id=?", (now_iso(), case_id))
         _update_chain(conn, case_id)
         audit(conn, actor, "upload_evidence", "case", case_id,
-              {"evidence_id": ev_id, "filename": filename, "sha256": sha256, "size": size})
+              {"evidence_id": ev_id, "filename": filename, "sha256": sha256, "sm3": sm3, "size": size})
         result = dict(conn.execute("SELECT * FROM evidence WHERE id=?", (ev_id,)).fetchone())
     result.pop("stored_path", None)
     return result
@@ -1643,7 +1873,7 @@ def evidence_chain_report(case_id: str, user: dict, deep: bool = False) -> dict:
         summary = _chain_summary(conn, case_id)
         rows = {
             r["id"]: r for r in conn.execute(
-                "SELECT id, filename, stored_path, sha256 FROM evidence WHERE case_id=?",
+                "SELECT id, filename, stored_path, sha256, sm3 FROM evidence WHERE case_id=?",
                 (case_id,),
             ).fetchall()
         }
@@ -1655,11 +1885,13 @@ def evidence_chain_report(case_id: str, user: dict, deep: bool = False) -> dict:
             item["file_ok"] = False
             item["file_error"] = "证据元数据缺失"
             item["actual_sha256"] = None
+            item["actual_sm3"] = None
             items.append(item)
             continue
         if not deep:
             item["file_ok"] = None
             item["actual_sha256"] = None
+            item["actual_sm3"] = None
             item["file_error"] = None
             items.append(item)
             continue
@@ -1669,26 +1901,33 @@ def evidence_chain_report(case_id: str, user: dict, deep: bool = False) -> dict:
                 raise LookupError("证据文件缺失")
             with path.open("rb") as fh:
                 actual = hashlib.file_digest(fh, "sha256").hexdigest()
+            actual_sm3 = crypto_gm.sm3_file(path)
             item["actual_sha256"] = actual
-            item["file_ok"] = hmac.compare_digest(actual, row["sha256"])
-            item["file_error"] = None if item["file_ok"] else "文件字节与登记哈希不一致"
+            item["actual_sm3"] = actual_sm3
+            sha_ok = hmac.compare_digest(actual, row["sha256"])
+            sm3_ok = hmac.compare_digest(actual_sm3, row["sm3"]) if row["sm3"] else True
+            item["file_ok"] = sha_ok and sm3_ok
+            item["file_error"] = None if item["file_ok"] else "文件字节与登记 SHA-256/SM3 哈希不一致"
         except (LookupError, PermissionError, OSError) as exc:
             item["actual_sha256"] = None
+            item["actual_sm3"] = None
             item["file_ok"] = False
             item["file_error"] = str(exc)
         items.append(item)
     valid = bool(summary.get("valid")) and all(i.get("file_ok") is not False for i in items)
+    tsa = crypto_gm.request_trusted_timestamp(summary["head"]) if (deep and summary.get("head")) else None
     with write_conn() as conn:
         audit(conn, user, "verify_evidence_chain", "case", case_id,
-              {"deep": deep, "valid": valid, "count": len(items)})
+              {"deep": deep, "valid": valid, "count": len(items), "sm2_valid": summary.get("sm2_valid")})
     return {
         "case_id": case_id,
         "valid": valid,
         "deep": deep,
         "chain": summary,
         "items": items,
+        "tsa": tsa,
         "checked_at": now_iso(),
-        "note": "链头校验能发现删除/替换/重排；深度校验会重算文件 SHA-256。它不是法定电子签章。",
+        "note": "链头采用 HMAC-SHA256 + SM3 双轨校验并附服务端 SM2 签名；深度校验重算原文件字节。若未配置外部 TSA，不构成第三方司法时间戳。",
     }
 
 

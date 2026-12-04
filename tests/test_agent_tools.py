@@ -1,10 +1,13 @@
 """P0 只读工具与工作流的轻量测试；不发外部网络请求。"""
 from __future__ import annotations
 
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from app import agent_api, agent_tools
+from app import agent_api, agent_tools, cache, case_store, db, warning_store, yantai_api, yantai_release
 
 USER = {
     "id": 0,
@@ -16,6 +19,38 @@ USER = {
 
 
 class AgentToolTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = Path(tempfile.mkdtemp(prefix="agent-tools-"))
+        cls._orig_db = db.DB_PATH
+        cls._orig_inst = case_store.INSTANCE
+        cls._orig_evdir = case_store.EVIDENCE_DIR
+        cls._orig_latest = yantai_release.LATEST_PATH
+        db.DB_PATH = cls._tmp / "police.db"
+        case_store.INSTANCE = cls._tmp
+        case_store.EVIDENCE_DIR = cls._tmp / "evidence"
+        yantai_release.LATEST_PATH = cls._tmp / "yantai_releases" / "LATEST.json"
+        case_store.init_db()
+        warning_store.sync_events(yantai_api._base_events())
+
+    @classmethod
+    def tearDownClass(cls):
+        db.DB_PATH = cls._orig_db
+        case_store.INSTANCE = cls._orig_inst
+        case_store.EVIDENCE_DIR = cls._orig_evdir
+        yantai_release.LATEST_PATH = cls._orig_latest
+        with cache._MEM_LOCK:
+            cache._MEM.clear()
+        shutil.rmtree(cls._tmp, ignore_errors=True)
+
+    def setUp(self):
+        with cache._MEM_LOCK:
+            cache._MEM.clear()
+
+    def tearDown(self):
+        with cache._MEM_LOCK:
+            cache._MEM.clear()
+
     def test_registry_is_read_only(self):
         names = set(agent_tools.TOOL_SPECS)
         self.assertIn("list_yantai_events", names)

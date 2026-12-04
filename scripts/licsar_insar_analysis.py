@@ -1,16 +1,14 @@
-"""LiCSAR 开放 InSAR 产品分析：下载 sltd.geo.tif 并做 AOI 时序/差分。
+"""【已停用】LiCSAR sltd 分析脚本。
 
-背景：烟台 p07 采石场（120.185–120.245E, 37.125–37.175N）落在
-LiCSAR 帧 076D_05217_140715（降轨）内。该帧 epoch 覆盖 2016-10 至
-2021-12，之后未再更新；2023–2026 的 SLC 需走 ASF HyP3（见
-scripts/insar_hyp3_submit.py）。
+红线：LiCSAR 的 `*.sltd.geo.tif` 是斜距对流层延迟（弧度），不是地表
+位移；不得作为 F10 形变证据，也不得与 mm 级 LOS 产品混用。
 
-LiCSAR 的 sltd.geo.tif 是 LOS 向累积位移（mm），绝对值和参考点/解缠
-基准有关，跨 epoch 比较应看同一像素的差值，而不是绝对值本身。
+规范替代：
+  scripts/yantai_cdse_insar_ingest.py
+  —— 只接受 CDSE S1 IW SLC 同轨 SBAS/PSI 的 mm / mm/yr 产品，带相干性
+     掩膜、参考历元与轨道元数据；sltd 一律拒绝。
 
-用法：
-  python scripts/licsar_insar_analysis.py --dates 20161005,20171024,20181019,20191014,20201020,20211015
-  python scripts/licsar_insar_analysis.py --frame 069A_05428_181818 --aoi 119.8,37.1,119.95,37.25 --dates 20231030,20240526
+保留本文件只为记录历史方法；`main()` 会直接退出。
 """
 from __future__ import annotations
 
@@ -61,7 +59,12 @@ def read_aoi(path: Path, aoi: tuple[float, float, float, float]):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
+    raise SystemExit(
+        "已停用：LiCSAR sltd 是斜距对流层延迟（弧度），不是地表位移，"
+        "不能作为 F10 证据。请使用 scripts/yantai_cdse_insar_ingest.py "
+        "接入 CDSE S1 IW SLC 的 mm 级 LOS/SBAS 产品。"
+    )
+    ap = argparse.ArgumentParser()  # pragma: no cover
     ap.add_argument("--frame", default=DEFAULT_FRAME)
     ap.add_argument("--dates", default=DEFAULT_DATES)
     ap.add_argument("--aoi", default=DEFAULT_AOI, help="minx,miny,maxx,maxy (WGS84)")

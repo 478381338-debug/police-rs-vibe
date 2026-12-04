@@ -124,6 +124,13 @@ def _event_summary(event: dict, include_geometry: bool = False) -> dict:
         "recommended_actions": (event.get("recommended_actions") or [])[:8],
         "source": event.get("source"),
         "has_geometry": bool(event.get("geometry")),
+        "run_id": event.get("run_id"),
+        "source_type": event.get("source_type"),
+        "data_platforms": event.get("data_platforms") or [],
+        "evidence_family_sources": event.get("evidence_family_sources") or {},
+        "hr_review": event.get("hr_review"),
+        "insar": event.get("insar"),
+        "dynamic_world": event.get("dynamic_world"),
     }
     if include_geometry:
         data["geometry"] = event.get("geometry")
@@ -328,6 +335,14 @@ def score_evidence_sufficiency(event_id: str) -> dict:
         "checks": checks,
         "missing": event.get("missing") or [],
         "counter_evidence": event.get("counter_evidence") or [],
+        "multisource": {
+            "platforms": event.get("data_platforms") or [],
+            "family_sources": event.get("evidence_family_sources") or {},
+            "hr_review": event.get("hr_review"),
+            "insar": event.get("insar"),
+            "dynamic_world": event.get("dynamic_world"),
+            "note": "多源字段只透出证据来源与质量；缺失仍表示未取得，不是 0。",
+        },
         "note": "这是证据完整度评分，不是违法概率，也不是证据合法性意见；高分只表示资料较完整，不表示更可疑。",
     }
 
@@ -568,6 +583,9 @@ def get_yantai_overview() -> dict:
         "permit_status": raw.get("permit_status"),
         "permit_note": raw.get("permit_note"),
         "behavior_classes": behavior,
+        "platform_runs": raw.get("platform_runs"),
+        "multisource_coverage": (raw.get("coverage") or {}).get("multisource"),
+        "multisource_note": raw.get("multisource_note"),
     }
 
 
@@ -582,6 +600,14 @@ def list_yantai_events(
     if region not in ("yantai", "hengzhou", "all"):
         raise ToolError("bad_request", "region 只能是 yantai、hengzhou 或 all")
     events = _cached(f"yantai:events:{region}", 30, lambda: yantai_api._events(region))
+    # 原版三条 P07 事件始终排在前面；准实时批次追加在后，避免多源事件把
+    # 原版台账挤出 limit，导致“只看最新版本就看不到历史人工事件”。
+    base_runs = {spec["run_id"] for spec in yantai_api.REGION_RUNS.values()}
+    events = sorted(
+        events,
+        key=lambda event: (0 if event.get("run_id") in base_runs else 1,
+                           yantai_api._PRIORITY_ORDER.get(event.get("priority"), 9)),
+    )
     limit = max(1, min(int(limit or MAX_ITEMS), MAX_ITEMS))
     items = []
     for event in events:

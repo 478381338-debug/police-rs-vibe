@@ -58,7 +58,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from yantai_mvp_experiment import fetch_esri, save_png, search_items, signed  # noqa: E402
 from mining_watch import evidence as evidence_mod  # noqa: E402
-from mining_watch.landcover import landcover_fractions, load_worldcover_grid  # noqa: E402
+from mining_watch.landcover import (  # noqa: E402
+    greenhouse_likelihood,
+    landcover_fractions,
+    load_worldcover_grid,
+    patch_morphology,
+)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -573,10 +578,13 @@ def classify_layer(rec: dict) -> None:
         else:
             layer, reason = "other_bare", "夏季返绿；非矿区"
     elif crop >= CROPLAND_DOMINANT:
+        gh = float(rec.get("greenhouse_score") or 0.0)
         if bare and persistent:
             layer, reason = "farmland_destruction_suspect", "耕地内夏季持续裸，疑似毁田采矿"
         elif not bare:
             layer, reason = "farmland_management", "耕地且夏季返绿"
+        elif gh >= 0.68:
+            layer, reason = "farmland_management", "耕地内规则条块/大棚形态特征明显，抑制为温室/农田作业"
         else:
             layer, reason = "uncertain", "耕地内夏季裸，但持续性未确认"
     elif crop >= CROPLAND_MIXED:
@@ -777,6 +785,12 @@ def objects_from_mask(mask: np.ndarray, tr, state: dict, base_bsi: np.ndarray,
             lonlat = [round(float(lons[0]), 6), round(float(lats[0]), 6)]
         except Exception:  # noqa: BLE001
             lonlat = None
+        morph = patch_morphology(geom)
+        gh_score = greenhouse_likelihood(
+            cropland_frac=lc_stats.get("cropland_frac"),
+            rectangularity=morph["rectangularity"],
+            aspect_ratio=morph["aspect_ratio"],
+        )
         rec = {
             "geometry": mapping(geom),
             "source": "cusum",
@@ -785,6 +799,9 @@ def objects_from_mask(mask: np.ndarray, tr, state: dict, base_bsi: np.ndarray,
             "area_ha": round(area_ha, 3),
             "perimeter_m": round(perim, 1),
             "compactness": round(compact, 3),
+            "rectangularity": morph["rectangularity"],
+            "aspect_ratio": morph["aspect_ratio"],
+            "greenhouse_score": gh_score,
             "bbox_w_m": round(w_m, 1),
             "bbox_h_m": round(h_m, 1),
             "mean_max_cusum": round(float(maxg.mean()), 3) if maxg.size else None,

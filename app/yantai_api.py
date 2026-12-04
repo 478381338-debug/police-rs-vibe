@@ -23,19 +23,25 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from rasterio.warp import transform, transform_bounds, transform_geom
 from shapely.geometry import mapping, shape
 from shapely.ops import unary_union
 
-from app import case_api, config, warning_store
+from app import (case_api, config, warning_store, yantai_layer_pipeline,
+                 yantai_layers, yantai_nrt, yantai_release, yantai_watch)
 from mining_watch import evidence as evidence_mod
+from mining_watch import layer_features, multisource
 
 router = APIRouter(prefix="/api/yantai", tags=["yantai"])
 
 DATA_DIR = config.DATA / "yantai_rs"
+GEE_DIR = config.DATA / "yantai_gee"
+CDSE_DIR = config.DATA / "yantai_cdse"
+GSCLOUD_DIR = config.DATA / "yantai_gscloud"
+MULTISOURCE_DIR = config.DATA / "yantai_multisource"
 HENGZHOU_DIR = config.DATA / "hengzhou_rs"
 INSTANCE = Path(config.ROOT / "instance")
 REVIEW_PATH = INSTANCE / "yantai_reviews.json"
@@ -43,7 +49,8 @@ CHECK_PATH = INSTANCE / "yantai_check.json"
 P07_DIR = DATA_DIR / "p07_2023b"
 P07_RUNS = DATA_DIR / "p07_runs"
 P07_SCRIPT = config.ROOT / "scripts" / "yantai_change_detect.py"
-P07_MINING = config.DATA / "yantai_2025" / "candidates_mining_belt.geojson"
+P07_MINING_V2 = config.DATA / "yantai_2025_v2" / "mine_candidates_mining_belt.geojson"
+P07_MINING = P07_MINING_V2 if P07_MINING_V2.is_file() else (config.DATA / "yantai_2025" / "candidates_mining_belt.geojson")
 P07_BBOX = [120.185, 37.125, 120.245, 37.175]
 P07_REAL_DIRS = (config.ROOT / "web" / "assets" / "p07", config.ROOT / "out" / "p07_3d")
 
@@ -239,6 +246,203 @@ def _patch_map() -> dict[str, dict]:
 
 def _summary() -> dict:
     return _read_json(P07_DIR / "summary.json", {})
+
+
+def _latest_platform_run(platform: str) -> Path | None:
+    base = {"gee": GEE_DIR, "cdse": CDSE_DIR, "gscloud": GSCLOUD_DIR,
+            "multisource": MULTISOURCE_DIR}.get(platform)
+    if not base:
+        return None
+    return multisource.latest_run(base)
+
+
+def _platform_state() -> dict:
+    """三平台最新已验收运行；只暴露 accepted，planned/failed 不进入结论。"""
+    out = {}
+    for platform in ("gee", "cdse", "gscloud", "multisource"):
+        directory = _latest_platform_run(platform)
+        if not directory:
+            out[platform] = None
+            continue
+        manifest = multisource.manifest_of(directory)
+        out[platform] = {
+            "run_id": directory.name,
+            "as_of": manifest.get("as_of"),
+            "status": manifest.get("status"),
+            "counts": manifest.get("counts") or {},
+            "limitations": manifest.get("limitations") or [],
+            "directory": str(directory),
+        }
+    return out
+
+
+def _available_runs() -> dict:
+    items: list[dict] = []
+    try:
+        for row in warning_store.list_warning_runs(50):
+            items.append({
+                "run_id": row.get("run_id"),
+                "kind": "warning_events",
+                "product": row.get("product"),
+                "model_version": row.get("model_version"),
+                "source_as_of": row.get("source_as_of"),
+                "candidate_count": row.get("candidate_count"),
+                "status": row.get("status"),
+            })
+    except Exception as exc:
+        print(f"[yantai] 运行记录读取失败：{exc}", flush=True)
+    for platform in ("gee", "cdse", "gscloud", "multisource"):
+        directory = _latest_platform_run(platform)
+        if not directory:
+            continue
+        manifest = multisource.manifest_of(directory)
+        items.append({
+            "run_id": directory.name,
+            "kind": platform,
+            "product": f"{platform}_products",
+            "model_version": None,
+            "source_as_of": manifest.get("as_of"),
+            "candidate_count": (manifest.get("counts") or {}).get("candidates_land"),
+            "status": manifest.get("status"),
+        })
+    base_runs = [spec["run_id"] for spec in REGION_RUNS.values()]
+    return {
+        "items": items,
+        "base_runs": base_runs,
+        "note": ("切换运行只改变展示口径；不同运行的候选数不能相加。"
+                 "平台运行（gee/cdse/gscloud）是数据产品，不是预警事件批次。"),
+    }
+
+
+def _river_observations() -> tuple[list[dict], list[dict], dict]:
+    """合并 GEE 河道观测矩阵与 CDSE S2 增量场景；没有数据就返回空列表。"""
+    gee = _latest_platform_run("gee")
+    cdse = _latest_platform_run("cdse")
+    segments: list[dict] = []
+    if gee:
+        payload = multisource.normalize_river_observation(
+            _read_json(gee / "river_observations.json", {})
+        )
+        segments = payload.get("segments") or []
+    scenes = []
+    if cdse:
+        payload = _read_json(cdse / "s2_incremental_scenes.json", {})
+        scenes = payload.get("items") or []
+    runs = {
+        "gee": gee.name if gee else None,
+        "cdse": cdse.name if cdse else None,
+        "gee_as_of": multisource.manifest_of(gee).get("as_of") if gee else None,
+        "cdse_as_of": multisource.manifest_of(cdse).get("as_of") if cdse else None,
+    }
+    return segments, scenes, runs
+
+
+def _multisource_coverage() -> dict:
+    """三类覆盖必须分开：广域 10 m / InSAR 相干 / 高分复核。"""
+    state = _platform_state()
+    gee = _latest_platform_run("gee")
+    cdse = _latest_platform_run("cdse")
+    gscloud = _latest_platform_run("gscloud")
+    wide = None
+    if gee:
+        land = _read_json(gee / "candidates_land.geojson", {}).get("features") or []
+        river = _read_json(gee / "candidates_river.geojson", {}).get("features") or []
+        area_m2 = sum(float((f.get("properties") or {}).get("area_m2_utm32651") or 0)
+                      for f in land + river)
+        manifest = multisource.manifest_of(gee)
+        wide = {
+            "label": "广域 10 m 光学初筛（GEE）",
+            "run_id": gee.name,
+            "as_of": manifest.get("as_of"),
+            "aoi_count": len(
+                (_read_json(gee / "export_plan.json", {}).get("aois", {}).get("aois") or [])
+            ) or (manifest.get("counts") or {}).get("aoi_count"),
+            "candidate_count": len(land) + len(river),
+            "candidate_area_km2": round(area_m2 / 1_000_000, 4),
+            "note": "候选面积是变化像元聚类面积；不等同于逐日连续观测面积。",
+        }
+    insar = None
+    if cdse:
+        manifest = multisource.manifest_of(cdse)
+        stats = manifest.get("raster_stats") or {}
+        insar = {
+            "label": "InSAR 相干覆盖（CDSE S1 SLC）",
+            "run_id": cdse.name,
+            "as_of": manifest.get("as_of"),
+            "coherent_area_km2": stats.get("coherent_area_km2"),
+            "coherent_ratio": stats.get("coherent_ratio"),
+            "orbit_direction": (manifest.get("insar") or {}).get("orbit_direction"),
+            "relative_orbit": (manifest.get("insar") or {}).get("relative_orbit"),
+            "unit": (manifest.get("insar") or {}).get("unit"),
+            "note": "只统计相干像元；单轨 LOS，非垂直沉降。",
+        }
+    hr = None
+    if gscloud:
+        manifest = multisource.manifest_of(gscloud)
+        counts = manifest.get("counts") or {}
+        review = manifest.get("review_counts") or {}
+        hr = {
+            "label": "高分复核覆盖（地理空间数据云 GF-1/GF-2）",
+            "run_id": gscloud.name,
+            "as_of": manifest.get("as_of"),
+            "patch_events": counts.get("patches"),
+            "reviewed_events": review.get("items") or 0,
+            "verified_labels": review.get("labels") or 0,
+            "note": "高分目视复核覆盖；不等于全市连续覆盖，也不等于现场核查。",
+        }
+    return {"wide_10m": wide, "insar_coherent": insar, "hr_review": hr,
+            "runs": state,
+            "note": "三类覆盖口径不同，禁止相加或互相替代。"}
+
+
+def _coverage_gaps(ms: dict) -> list[dict]:
+    wide = ms.get("wide_10m") or {}
+    insar = ms.get("insar_coherent") or {}
+    hr = ms.get("hr_review") or {}
+    gaps = [
+        {"area": "烟台全市", "reason": "未接入逐景 Sentinel-2 目录与自动处理", "status": "观测缺口"},
+        {"area": "界河/王河/大沽夹河", "reason": "未取得管理范围、许可、水文与逐景影像", "status": "资料待核"},
+        {"area": "地下开采", "reason": "InSAR 旧结果语义问题未修正，不作为告警依据", "status": "不纳入一期"},
+    ]
+    if wide:
+        gaps[0] = {
+            "area": "烟台全市",
+            "reason": (f"GEE 广域初筛已接入（{wide.get('run_id')}，"
+                       f"{wide.get('candidate_count')} 个候选、"
+                       f"{wide.get('candidate_area_km2')} km² 候选面积）；"
+                       "仍是候选面积，不是逐日连续观测面积"),
+            "status": "初筛已接入",
+        }
+    if hr:
+        river_ready = "河道观测矩阵已接入 GEE（逐景 valid/degraded/gap）；" if wide else ""
+        gaps[1] = {
+            "area": "界河/王河/大沽夹河",
+            "reason": (river_ready +
+                       f"高分复核 {hr.get('patch_events') or 0} 个图斑、"
+                       f"已判读 {hr.get('reviewed_events') or 0} 个；"
+                       "许可/水位/流量仍未取得"),
+            "status": "观测已接入，资料待核",
+        }
+    if insar:
+        gaps[2] = {
+            "area": "地下开采",
+            "reason": (f"CDSE 同轨 InSAR 已接入（{insar.get('run_id')}，"
+                       f"相干覆盖 {insar.get('coherent_area_km2')} km²）；"
+                       "单轨 LOS 非垂直沉降，仍需许可与现场"),
+            "status": "形变已接入",
+        }
+    return gaps
+
+
+def _family_sources(event: dict) -> dict:
+    sources = dict(event.get("evidence_family_sources") or {})
+    if sources:
+        return sources
+    for item in event.get("evidence_factors") or []:
+        family = item.get("family")
+        if family and family not in sources and item.get("source"):
+            sources[family] = item["source"]
+    return sources
 
 
 def _bbox_of(features: list[dict]) -> list[float] | None:
@@ -734,11 +938,24 @@ def _base_events(region: str = "yantai") -> list[dict]:
     raise ValueError(f"未知区域：{region}")
 
 
-def _events(region: str = "yantai") -> list[dict]:
+def _filter_run(events: list[dict], run: str | None) -> list[dict]:
+    if not run or run == "all":
+        return events
+    if run == "base":
+        base_runs = {spec["run_id"] for spec in REGION_RUNS.values()}
+        return [e for e in events
+                if e.get("run_id") in base_runs or not e.get("run_id")]
+    if not multisource.RUN_ID_RE.fullmatch(str(run)):
+        return []
+    return [e for e in events if e.get("run_id") == run]
+
+
+def _events(region: str = "yantai", run: str | None = None) -> list[dict]:
     """事件来源：warning_events（快照 + 人工研判），分析常量只用于首次播种。
 
     事件号集合变化时自动同步新事件；已有事件的快照和研判保持冻结，
     避免页面每次刷新覆盖历史结论。region 默认 yantai，保持既有口径。
+    run: None/all 返回全部；base 只返回原版事件；其他按 warning_runs.run_id 过滤。
     """
     region = (region or "yantai").strip().lower()
     if region not in (*REGIONS, "all"):
@@ -750,16 +967,18 @@ def _events(region: str = "yantai") -> list[dict]:
             base = _base_events(scope)
             base_ids = {e.get("id") for e in base}
             stored_ids = {e.get("id") for e in stored if _region_of(e.get("id", "")) == scope}
-            if stored_ids != base_ids:
+            # 多源事件是额外的，不因“集合不等”反复触发基准事件同步。
+            if not base_ids.issubset(stored_ids):
                 warning_store.sync_events(base, **REGION_RUNS[scope])
                 stored = warning_store.list_warning_events()
         scoped = [e for e in stored if region == "all" or _region_of(e.get("id", "")) == region]
+        scoped = _filter_run(scoped, run)
         for event in scoped:
             event["case_ref"] = warning_store.get_case_by_warning_event(event["id"])
         return scoped
     except Exception as exc:  # 数据库不可用时保持只读可用，但显式报错
         print(f"[yantai] 预警事件库不可用，回退到分析常量：{exc}", flush=True)
-        return [_apply_review(e) for e in _base_events(region)]
+        return _filter_run([_apply_review(e) for e in _base_events(region)], run)
 
 
 def _counts(events: list[dict]) -> dict:
@@ -780,6 +999,7 @@ def _counts(events: list[dict]) -> dict:
 def _coverage(events: list[dict]) -> dict:
     summary = _summary()
     patches = _load_patches()
+    multisource_coverage = _multisource_coverage()
     valid = int(summary.get("valid_pixels") or 306024)
     bbox = summary.get("bbox_wgs84") or [120.185, 37.125, 120.245, 37.175]
     # 549×571 像元、10 m：分析窗口面积约 31.35 km²；有效像元面积约 30.60 km²。
@@ -808,16 +1028,22 @@ def _coverage(events: list[dict]) -> dict:
         "rule_candidate_area_ha": float(summary.get("anomaly_area_ha") or 24.0),
         "patch_area_ha": patch_area_ha,
         "rule_candidate_note": "规则候选仅用于排查，未做独立样本验证；只有 2 条进入事件队列。",
-        "coverage_note": "仅一个采矿样区完成 10 m 复算；全市与河道尚未形成逐景覆盖。",
-        "scope_note": "全市逐景覆盖 0 km²；三条河段无有效影像。当前覆盖只代表 P07 一个样区。",
-        "citywide_covered": False,
+        "coverage_note": "P07 为本地 10 m 双时相；GEE/CDSE/高分三平台覆盖按各自口径单列，不相加。",
+        "scope_note": "P07 之外的历史结论不并入三平台覆盖；广域初筛、InSAR 相干、高分复核必须分开看。",
+        "citywide_covered": bool(multisource_coverage.get("wide_10m")),
+        "multisource": multisource_coverage,
         "threshold_note": "99.5% 是历史分位阈值，不等于 0.5% 业务误报率；严格阈值未检出也不等于没有活动。",
-        "gaps": [
-            {"area": "烟台全市", "reason": "未接入逐景 Sentinel-2 目录与自动处理", "status": "观测缺口"},
-            {"area": "界河/王河/大沽夹河", "reason": "未取得管理范围、许可、水文与逐景影像", "status": "资料待核"},
-            {"area": "地下开采", "reason": "InSAR 旧结果语义问题未修正，不作为告警依据", "status": "不纳入一期"},
-        ],
+        "gaps": _coverage_gaps(multisource_coverage),
         "events": len(events),
+        "data_contract": {
+            "as_of": "2026-11-15",
+            "run_id": "yt-coverage-2026-11-15",
+            "coverage_types": ["P07 10 m 双时相", "GEE 广域候选", "CDSE InSAR 相干",
+                               "地理空间数据云高分复核"],
+            "rule": "三类覆盖口径不同，禁止相加；候选面积不是逐日观测面积。",
+            "limitations": ["未取得许可/管理范围时合规状态保持暂不评估。",
+                            "InSAR 为单轨 LOS，不是垂直沉降。"],
+        },
     }
 
 
@@ -929,10 +1155,10 @@ _BEHAVIOR_CLASSES = [
 ]
 
 
-def _overview() -> dict:
+def _overview(run: str | None = None) -> dict:
     resources = _load_resources()
     rivers = _load_rivers()
-    events = _events()
+    events = _events("yantai", run)
     state = _check_state()
     summary = _summary()
     return {
@@ -961,16 +1187,30 @@ def _overview() -> dict:
             "data_generated_at": summary.get("generated_at") or None,
         },
         "observations": OBSERVATIONS,
+        "platform_runs": _platform_state(),
+        "multisource_note": "三平台覆盖口径不同：GEE 广域候选、CDSE InSAR 相干、高分复核分开陈述。",
         "permit_status": "未取得",
         "permit_note": "未取得正式采矿权、采砂许可、禁采期与河道管理范围；不显示违法概率。",
+        "data_contract": {
+            "as_of": "2026-11-15",
+            "run_id": "yt-overview-2026-11-15",
+            "run_filter": run,
+            "platforms": list(_platform_state().keys()),
+            "limitations": ["平台运行是数据产品，不是预警事件批次。",
+                            "多源排序分未校准，不是违法概率。"],
+        },
     }
 
 
-def _workspace() -> dict:
-    events = _events()
+def _workspace(run: str | None = None) -> dict:
+    events = _events("yantai", run)
+    segments, scenes, _ = _river_observations()
     return {
-        "overview": _overview(),
+        "overview": _overview(run),
         "events": events,
+        "river_observations": segments,
+        "incremental_scenes": scenes,
+        "runs": _available_runs(),
         "resources": _load_resources(),
         "rivers": _load_rivers(),
         "observations": OBSERVATIONS,
@@ -979,6 +1219,16 @@ def _workspace() -> dict:
         "permits": {"items": [], "status": "未取得", "note": "正式许可台账未取得，全部合规结论保持待核。"},
         "catalog": _catalog(),
         "river_channel": _catalog().get("river_channel"),
+        "layers": yantai_layers.layers_overview(),
+        "data_contract": {
+            "as_of": (max([str(e.get("observed_at") or "") for e in events])
+                      if events else "2026-11-15"),
+            "run_filter": run,
+            "event_store": "warning_events",
+            "platforms": list(_platform_state().keys()),
+            "limitations": ["不同 run 的候选数不能相加；切换运行只改变展示口径。",
+                            "缺失写 null，不补 0。"],
+        },
     }
 
 
@@ -1243,13 +1493,278 @@ def _assessment() -> dict:
 
 
 @router.get("/overview")
-def overview():
-    return _overview()
+def overview(run: str | None = Query(default=None, max_length=64)):
+    return _overview(run)
 
 
 @router.get("/workspace")
-def workspace():
-    return _workspace()
+def workspace(run: str | None = Query(default=None, max_length=64)):
+    return _workspace(run)
+
+
+@router.get("/runs")
+def runs():
+    payload = _available_runs()
+    payload["data_contract"] = {
+        "as_of": None,
+        "run_id": "yantai-runs",
+        "rule": "warning_events 运行是事件批次；gee/cdse/gscloud 是数据产品，不可混算。",
+        "limitations": ["未通过 manifest 校验的运行不在此列出。"],
+    }
+    return payload
+
+
+@router.get("/watch")
+def watch_status():
+    return {**yantai_watch.status(), "data_contract": {
+        "as_of": yantai_watch.status().get("last_checked_at"),
+        "run_id": "yantai-watch",
+        "rule": "只报告新景到访，不判断异常，不生成违法结论。",
+        "limitations": ["首次运行只建立基线；云量>40% 只登记降级，不触发检测。"],
+    }}
+
+
+@router.get("/releases")
+def releases():
+    status = yantai_release.status()
+    contract = {
+        "as_of": (status.get("active_manifest") or {}).get("source_as_of"),
+        "run_id": status.get("active_run_id") or "yantai-releases",
+        "event_store": "warning_events",
+        "rule": "版本切换只改变展示与分析快照；不自动派单、不自动立案。",
+        "limitations": ["checksums 校验失败的版本不参与回滚。",
+                        "准实时版本只处理新景，不等于全市连续监测。"],
+    }
+    return {**status, "data_contract": contract}
+
+
+@router.get("/releases/check/{job_id}")
+def release_check_status(job_id: str):
+    item = yantai_nrt.job(job_id)
+    if not item:
+        raise HTTPException(404, "检查任务不存在")
+    return {**item, "data_contract": {
+        "as_of": item.get("finished_at") or item.get("started_at"),
+        "run_id": job_id,
+        "rule": "后台任务状态；成功不等于一定有候选。",
+        "limitations": ["任务失败时旧版本继续服务，LATEST 不移动。"],
+    }}
+
+
+@router.post("/releases/check")
+def release_check(request: Request):
+    user = case_api.current_user(request)
+    case_api._require_role(user, "admin", "commander")
+    item = yantai_nrt.start_async("cdse")
+    if not item:
+        raise HTTPException(409, "已有准实时检查在运行，请稍后再试")
+    return {"ok": True, "job": item, "data_contract": {
+        "as_of": item.get("started_at"),
+        "run_id": item.get("job_id"),
+        "rule": "后台检查新景并生成不可变版本；不自动派单。",
+        "limitations": ["首次运行只建立基线。"],
+    }}
+
+
+@router.post("/releases/{run_id}/rollback")
+def release_rollback(run_id: str, request: Request):
+    user = case_api.current_user(request)
+    case_api._require_role(user, "admin")
+    try:
+        latest_doc = yantai_release.rollback(run_id, actor=user)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"ok": True, "latest": latest_doc, "data_contract": {
+        "as_of": latest_doc.get("updated_at"),
+        "run_id": run_id,
+        "rule": "回滚前校验 checksums；审计日志已写入。",
+        "limitations": ["回滚不回滚数据库历史，只切换当前展示版本。"],
+    }}
+
+
+@router.get("/releases/{run_id}")
+def release_detail(run_id: str):
+    try:
+        item = yantai_release.get_release(run_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    item["data_contract"] = {
+        "as_of": (item.get("manifest") or {}).get("source_as_of"),
+        "run_id": run_id,
+        "checksums_ok": item.get("checksums_ok"),
+        "rule": "版本目录不可变；checksums 可复核。",
+        "limitations": ["快照只代表该次运行，不合并后续版本。"],
+    }
+    return item
+
+
+@router.get("/releases/{run_id}/diff")
+def release_diff_stored(run_id: str):
+    if not yantai_release._safe_run_id(run_id):
+        raise HTTPException(400, "非法 run_id")
+    path = yantai_release.RELEASE_BASE / run_id / "diff_vs_prev.json"
+    data = multisource.read_json(path, {})
+    if not data:
+        raise HTTPException(404, "该版本没有替换差异卡（不是槽位热替换发布）")
+    data["data_contract"] = _layer_contract(run_id, as_of=None)
+    return data
+
+
+class LayerRefreshIn(BaseModel):
+    slots: list[str] | None = None
+    source: Literal["cdse", "gee", "gscloud"] = "cdse"
+    date_from: str | None = Field(default=None, max_length=10)
+    date_to: str | None = Field(default=None, max_length=10)
+    aois: list[str] | None = None
+    force: bool = False
+
+
+def _layer_contract(run_id: str, as_of: str | None = None, **extra) -> dict:
+    return {
+        "as_of": as_of,
+        "run_id": run_id,
+        "rule": ("槽位替换只改变数据输入与版本快照；不自动派单、不自动立案，"
+                 "人工 disposition_status 不被覆盖。"),
+        "limitations": [
+            "缺失写 null，不补 0；合规状态在许可资料未取得时保持暂不评估。",
+            "槽位版本只代表所给时相与覆盖范围，不等于连续监测。",
+            "排序分未校准，不是违法概率。",
+        ],
+        **extra,
+    }
+
+
+@router.get("/layers")
+def layers_status():
+    overview = yantai_layers.layers_overview()
+    return {**overview, "data_contract": _layer_contract(
+        "yantai-layers", as_of=(overview.get("layers") or [{}])[0].get("data_date"))}
+
+
+@router.post("/layers/refresh", status_code=202)
+def layers_refresh(body: LayerRefreshIn, request: Request):
+    user = case_api.current_user(request)
+    case_api._require_role(user, "admin", "commander")
+    try:
+        item = yantai_layer_pipeline.start_refresh(
+            body.slots, body.source, date_from=body.date_from,
+            date_to=body.date_to, aois=body.aois, force=body.force, actor=user)
+    except yantai_layer_pipeline.PipelineError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, "job": item, "data_contract": _layer_contract(
+        item.get("job_id") or "layer-job", as_of=item.get("started_at"))}
+
+
+@router.get("/layers/jobs/{job_id}")
+def layer_job(job_id: str):
+    item = yantai_layer_pipeline.job(job_id)
+    if not item:
+        raise HTTPException(404, "图层任务不存在")
+    return {**item, "data_contract": _layer_contract(
+        job_id, as_of=item.get("finished_at") or item.get("started_at"))}
+
+
+@router.get("/layers/procurement.zip")
+def layers_procurement():
+    try:
+        payload, filename = yantai_layer_pipeline.build_procurement_package(20)
+    except yantai_layer_pipeline.PipelineError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return StreamingResponse(
+        __import__("io").BytesIO(payload), media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _safe_local_dir(value: str) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = config.ROOT / path
+    resolved = path.resolve()
+    root = config.ROOT.resolve()
+    if resolved != root and root not in resolved.parents:
+        raise HTTPException(400, "本地目录必须位于工作区内")
+    if any(part in {".git", "instance"} for part in resolved.parts):
+        raise HTTPException(400, "不允许从 .git / instance 目录读取")
+    if not resolved.is_dir() and not (resolved.is_file() and resolved.suffix.lower() == ".zip"):
+        raise HTTPException(404, f"目录或 zip 不存在：{value}")
+    return resolved
+
+
+@router.post("/layers/{slot_id}/replace", status_code=202)
+async def layer_replace(
+    slot_id: str,
+    request: Request,
+    files: list[UploadFile] = File(default=[]),
+    local_dir: str | None = Form(default=None),
+    source: str = Form(default="upload"),
+    data_date: str | None = Form(default=None),
+    manifest: str | None = Form(default=None),
+    reanalyze: bool = Form(default=True),
+):
+    user = case_api.current_user(request)
+    case_api._require_role(user, "admin", "commander")
+    manifest_doc = None
+    if manifest:
+        try:
+            manifest_doc = json.loads(manifest)
+        except ValueError as exc:
+            raise HTTPException(400, "manifest 必须是 JSON 对象") from exc
+        if not isinstance(manifest_doc, dict):
+            raise HTTPException(400, "manifest 必须是 JSON 对象")
+    try:
+        if local_dir:
+            item = yantai_layer_pipeline.start_replace_dir(
+                slot_id, _safe_local_dir(local_dir), source=source or "local",
+                manifest=manifest_doc, data_date=data_date,
+                reanalyze=reanalyze, actor=user)
+        else:
+            payload: dict[str, bytes] = {}
+            total = 0
+            for upload in files or []:
+                content = await upload.read()
+                total += len(content)
+                if total > 200 * 1024 * 1024:
+                    raise HTTPException(413, "上传文件总大小超过 200 MB")
+                payload[upload.filename or f"upload-{len(payload)}"] = content
+            if not payload:
+                raise HTTPException(400, "请上传文件，或指定工作区内的 local_dir")
+            item = yantai_layer_pipeline.start_replace(
+                slot_id, payload, source=source or "upload", manifest=manifest_doc,
+                data_date=data_date, reanalyze=reanalyze, actor=user)
+    except yantai_layer_pipeline.PipelineError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, "job": item, "data_contract": _layer_contract(
+        item.get("job_id") or "layer-job", as_of=item.get("started_at"))}
+
+
+@router.get("/layers/{slot_id}/preview")
+def layer_preview(slot_id: str):
+    try:
+        data = yantai_layers.preview_geojson(slot_id)
+    except yantai_layers.LayerError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    data["data_contract"] = _layer_contract(
+        f"{slot_id}-{data.get('version')}", as_of=data.get("version"))
+    return data
+
+
+@router.get("/releases/{run_id}/diff/{prev_run_id}")
+def release_diff(run_id: str, prev_run_id: str):
+    try:
+        diff = yantai_layer_pipeline.compare_releases(run_id, prev_run_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    diff["data_contract"] = _layer_contract(
+        run_id, as_of=None, prev_run_id=prev_run_id,
+        note="diff 只描述版本差异，不是精度验证。",
+    )
+    return diff
 
 
 @router.get("/catalog")
@@ -1259,8 +1774,32 @@ def catalog():
 
 @router.get("/observations")
 def observations():
-    return {"items": OBSERVATIONS, "river_segments": RIVER_SEGMENTS,
-            "note": "只有 P07 有有效双时相；河段尚无有效影像，显示缺测。"}
+    segments, scenes, runs = _river_observations()
+    contract = {
+        "as_of": max([x for x in (runs.get("gee_as_of"), runs.get("cdse_as_of")) if x] or
+                     ["2026-11-15"]),
+        "run_id": runs.get("gee") or "p07-observations-2026-11-15",
+        "sources": ["P07 Sentinel-2 双时相"] + (["GEE 河道观测矩阵"] if segments else [])
+                   + (["CDSE S2 增量场景"] if scenes else []),
+        "quality": {"status": "pilot" if not segments else "multisource"},
+        "limitations": [
+            "valid/degraded/gap 只表达观测有无，不表达是否存在采砂。",
+            "河道未叠加采砂许可、禁采期与水位/流量时不能定性。",
+            "不同运行日期不能直接拼成连续观测。",
+        ],
+    }
+    payload = {
+        "items": OBSERVATIONS,
+        "river_segments": RIVER_SEGMENTS,
+        "river_observations": segments,
+        "incremental_scenes": scenes,
+        "runs": runs,
+        "data_contract": contract,
+        "note": ("P07 为双时相；河道矩阵来自 GEE 逐景观测，gap 表示缺测。"
+                 if segments else
+                 "只有 P07 有有效双时相；河段尚无已验收的逐景观测，显示缺测。"),
+    }
+    return payload
 
 
 @router.get("/permits")
@@ -1728,11 +2267,14 @@ def rivers():
 def events(region: str = Query(default="yantai"),
            priority: str | None = Query(default=None),
            domain: str | None = Query(default=None),
-           status: str | None = Query(default=None)):
+           status: str | None = Query(default=None),
+           run: str | None = Query(default=None, max_length=64)):
     region = (region or "yantai").strip().lower()
     if region not in (*REGIONS, "all"):
         raise HTTPException(400, "region 只能是 yantai、hengzhou 或 all")
-    items = _events(region)
+    if run and run not in ("all", "base") and not multisource.RUN_ID_RE.fullmatch(run):
+        raise HTTPException(400, "run 只能是 all、base 或合法 run_id")
+    items = _events(region, run)
     if priority:
         items = [e for e in items if e.get("priority") == priority]
     if domain:
@@ -1745,18 +2287,23 @@ def events(region: str = Query(default="yantai"),
         "hengzhou": "横州郁江样区基准事件（公开元数据 + 基准多边形）",
         "all": "烟台试点 + 横州郁江样区事件台账",
     }[region]
-    run_id = {
+    run_id = run if run and run not in ("all", "base") else {
         "yantai": "yt-events-2026-11-15",
         "hengzhou": "hz-events-2026-11-15",
         "all": "yt+hz-events-2026-11-15",
     }[region]
+    derived_as_of = (max([str(e.get("observed_at") or "") for e in items])
+                     if items else "2026-11-15")
     contract = {
-        "as_of": "2026-11-15",
+        "as_of": "2026-11-15" if not run else derived_as_of,
         "region": region,
         "source_age_hours": None,
         "analysis_run_id": run_id,
         "run_id": run_id,
-        "model_version": "yantai-evidence-v1" if region == "yantai" else "benchmark-v1",
+        "run_filter": run,
+        "model_version": ("yantai-evidence-v2-multisource"
+                          if run and run.startswith("multisource-")
+                          else ("yantai-evidence-v1" if region == "yantai" else "benchmark-v1")),
         "source": source,
         "event_store": "warning_events",
         "quality": {"status": "curated" if region == "yantai" else "benchmark",
@@ -1782,6 +2329,20 @@ def event_detail(event_id: str, request: Request):
                 case = {"id": case["id"], "case_no": case["case_no"], "status": case["status"], "restricted": True}
             detail["case_ref"] = case
             detail["feedback"] = warning_store.list_review_feedback(event_id=event_id, limit=5) if user else []
+            detail["evidence_sources"] = _family_sources(detail)
+            detail["data_contract"] = {
+                "as_of": detail.get("observed_at"),
+                "run_id": detail.get("run_id"),
+                "model_version": "yantai-evidence-v2-multisource"
+                                 if detail.get("source_type") == "yantai_multisource"
+                                 else "yantai-evidence-v1",
+                "platforms": detail.get("data_platforms") or ["local"],
+                "limitations": [
+                    "排序分不是违法概率；合规状态在许可资料未取得时保持暂不评估。",
+                    "高分切片只用于目视复核，图角日期/传感器/分辨率不得裁剪。",
+                    "InSAR 为单轨 LOS 位移，非垂直沉降，不能单独证明地下开采。",
+                ],
+            }
             return detail
     raise HTTPException(404, "事件不存在")
 
@@ -1941,6 +2502,19 @@ def learning_metrics(request: Request):
     return warning_store.learning_metrics()
 
 
+@router.get("/labels")
+def labels():
+    """高分复核样本统计（只返回聚合，不回显 reviewer 姓名）。"""
+    raw = warning_store.load_verified_labels()
+    return {
+        "status": raw.get("status"),
+        "total": raw.get("total"),
+        "by_label": raw.get("by_label"),
+        "by_truth_source": raw.get("by_truth_source"),
+        "note": raw.get("note"),
+    }
+
+
 @router.post("/check")
 def check(request: Request):
     user = case_api.current_user(request)
@@ -1996,6 +2570,34 @@ def region_asset(region_id: str, kind: str):
         raise HTTPException(404, "影像不存在")
     return FileResponse(path, media_type="image/png",
                         headers={"Cache-Control": "private, max-age=3600"})
+
+
+_GSCLOUD_ASSET_KINDS = {"before_hr.png", "after_hr.png", "side_by_side.png", "meta.json"}
+_EVENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+@router.get("/asset/gscloud/{event_id}/{kind}")
+def gscloud_asset(event_id: str, kind: str):
+    """高分复核切片：严格白名单 + 目录边界校验，防路径穿越。"""
+    if not _EVENT_ID_RE.fullmatch(event_id or "") or kind not in _GSCLOUD_ASSET_KINDS:
+        raise HTTPException(404, "切片不存在")
+    runs = []
+    latest = _latest_platform_run("gscloud")
+    if latest:
+        runs.append(latest)
+    if GSCLOUD_DIR.is_dir():
+        for directory in sorted(GSCLOUD_DIR.iterdir(), reverse=True):
+            if directory.is_dir() and directory not in runs:
+                runs.append(directory)
+    for run in runs:
+        base = (run / "patches" / event_id).resolve()
+        path = (base / kind).resolve()
+        if not path.is_relative_to(base) or not path.is_file():
+            continue
+        media = "application/json; charset=utf-8" if kind.endswith(".json") else "image/png"
+        return FileResponse(path, media_type=media,
+                            headers={"Cache-Control": "private, max-age=600"})
+    raise HTTPException(404, "切片不存在")
 
 
 # ---------------------------------------------------------------------------
@@ -2061,15 +2663,35 @@ def _p07_source(run_id: str | None) -> tuple[Path, str, str]:
     return P07_DIR, "baseline", "baseline"
 
 
+_LAYER_LABELS = {
+    "mine_candidate": "矿区/采石候选",
+    "farmland_destruction_suspect": "毁田采矿疑似",
+    "greenhouse_clearing": "大棚/设施清表（已抑制）",
+    "farmland_management": "农田耕作/清表（已抑制）",
+    "other_bare": "其他非采矿裸地（已抑制）",
+    "uncertain": "混合待复核",
+}
+
+
 def _p07_changes(directory: Path, ub) -> list[dict]:
     out = []
     for feature in _read_json(directory / "patches.geojson", {}).get("features", []):
         patch = _region_patch(feature, ub)
         if not patch:
             continue
+        props = feature.get("properties") or {}
+        layer = props.get("layer") or "uncertain"
+        suppressed = bool(props.get("suppressed"))
         patch["kind"] = "change"
-        patch["label"] = "农田清表/裸化 · 待复核"
-        patch["priority"] = bool((feature.get("properties") or {}).get("priority"))
+        patch["layer"] = layer
+        patch["layer_reason"] = props.get("layer_reason") or ""
+        patch["suppressed"] = suppressed
+        patch["greenhouse_score"] = props.get("greenhouse_score")
+        patch["cropland_frac"] = props.get("cropland_frac")
+        patch["rectangularity"] = props.get("rectangularity")
+        patch["aspect_ratio"] = props.get("aspect_ratio")
+        patch["label"] = _LAYER_LABELS.get(layer, "地表变化 · 待复核")
+        patch["priority"] = bool(props.get("priority"))
         out.append(patch)
     return out
 
@@ -2143,6 +2765,10 @@ def _p07_state(run_id: str | None = None) -> dict:
         if (directory / filename).exists():
             images[kind] = f"/api/yantai/p07/run/{source_id}/{filename}"
     change_area = round(sum(float(p.get("area_ha") or 0) for p in changes), 2)
+    retained_changes = [p for p in changes if not p.get("suppressed")]
+    suppressed_changes = [p for p in changes if p.get("suppressed")]
+    retained_area = round(sum(float(p.get("area_ha") or 0) for p in retained_changes), 2)
+    suppressed_area = round(sum(float(p.get("area_ha") or 0) for p in suppressed_changes), 2)
     mining_area = round(sum(float(p.get("area_ha") or 0) for p in mining), 2)
     baseline_summary = _read_json(P07_DIR / "summary.json", {})
     baseline_features = _read_json(P07_DIR / "patches.geojson", {}).get("features", [])
@@ -2158,7 +2784,7 @@ def _p07_state(run_id: str | None = None) -> dict:
     }]
     runs += [_p07_run_meta(d, d.name) for d in _p07_run_dirs()[:12]]
     params = summary.get("params") or {}
-    algorithm = (
+    algorithm = summary.get("algorithm") or (
         "BSI/NDVI 双时相变化 + SCL 云/水掩膜；"
         f"dBSI>{params.get('dbsi', 0.12):g} 且 dNDVI<{params.get('dndvi', -0.10):g}"
     )
@@ -2182,6 +2808,7 @@ def _p07_state(run_id: str | None = None) -> dict:
             "generated_at": summary.get("generated_at"),
             "dates": _p07_dates(summary),
             "algorithm": algorithm,
+            "worldcover_applied": bool(summary.get("worldcover_applied")),
             "resolution_m": summary.get("resolution_m") or 10,
             "valid_pixels": valid or None,
             "valid_ratio": round(valid / (width * height), 4) if valid else None,
@@ -2194,6 +2821,12 @@ def _p07_state(run_id: str | None = None) -> dict:
         "stats": {
             "change_count": len(changes),
             "change_area_ha": change_area,
+            "retained_change_count": len(retained_changes),
+            "retained_change_area_ha": retained_area,
+            "suppressed_change_count": len(suppressed_changes),
+            "suppressed_change_area_ha": suppressed_area,
+            "suppression_rate_area": round(suppressed_area / change_area, 4) if change_area else 0.0,
+            "layer_counts": summary.get("layer_counts") or {},
             "mining_count": len(mining),
             "mining_area_ha": mining_area,
             "priority_count": sum(1 for p in mining if p["priority"]),
@@ -2201,10 +2834,43 @@ def _p07_state(run_id: str | None = None) -> dict:
         "runs": runs,
         "detect": {"active": active, "job": job},
         "notes": [
-            "43 个跨三年图斑是农田清表/裸化候选，不是采动认定；采动候选来自 2025 全年 CUSUM 时序。",
+            "已接入 ESA WorldCover 耕地先验与大棚光谱/形态学抑制，自动将农田翻耕与温室清表从矿区候选中剥离。",
+            "采动候选已切换至 v2.1 物候过滤后的 mine_candidates_mining_belt（排除农田与季相伪影）。",
             "两套结果不能相加，也不能把候选面积当作违法面积。",
-            "重新识别会新增一次运行目录，旧运行保留，可在更新记录中回看。",
         ],
+    }
+
+
+@router.get("/p07/suppression-compare")
+def p07_suppression_compare():
+    """对比 P07 原始规则输出（未抑制）与农田/大棚抑制后的分层输出。"""
+    baseline_sum = _read_json(P07_DIR / "summary.json", {})
+    baseline_feats = _read_json(P07_DIR / "patches.geojson", {}).get("features", [])
+    baseline_area = round(sum(float((f.get("properties") or {}).get("area_ha") or 0) for f in baseline_feats), 2)
+    cur_dir, cur_id, _ = _p07_source(None)
+    cur_sum = _read_json(cur_dir / "summary.json", {})
+    cur_feats = _read_json(cur_dir / "patches.geojson", {}).get("features", [])
+    retained = [f for f in cur_feats if not (f.get("properties") or {}).get("suppressed")]
+    suppressed = [f for f in cur_feats if (f.get("properties") or {}).get("suppressed")]
+    return {
+        "ok": True,
+        "baseline": {
+            "id": "baseline",
+            "patch_count": len(baseline_feats) or baseline_sum.get("patch_count"),
+            "area_ha": baseline_area,
+            "top_cluster": "YT-001/002/003（农田/温室清表，11.67 ha）",
+        },
+        "filtered": {
+            "id": cur_id,
+            "patch_count": len(cur_feats),
+            "retained_count": len(retained),
+            "retained_area_ha": round(sum(float((f.get("properties") or {}).get("area_ha") or 0) for f in retained), 2),
+            "suppressed_count": len(suppressed),
+            "suppressed_area_ha": round(sum(float((f.get("properties") or {}).get("area_ha") or 0) for f in suppressed), 2),
+            "suppression_rate_area": cur_sum.get("suppression_rate_area"),
+            "layer_counts": cur_sum.get("layer_counts") or {},
+        },
+        "v2_mine_candidates_in_p07": len(_p07_mining_candidates(transform_bounds("EPSG:4326", "EPSG:32651", *P07_BBOX))),
     }
 
 

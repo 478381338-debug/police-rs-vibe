@@ -31,6 +31,7 @@
       <form id="login-form" class="login-form" autocomplete="on">
         <label>账号<input id="login-username" name="username" type="text" autocomplete="username" required placeholder="请输入账号"></label>
         <label>密码<input id="login-password" name="password" type="password" autocomplete="current-password" required placeholder="请输入密码"></label>
+        <label id="login-totp-wrap" hidden>TOTP 动态码（MFA）<input id="login-totp" name="totp_code" type="text" inputmode="numeric" maxlength="12" autocomplete="one-time-code" placeholder="输入 6 位动态验证码"></label>
         <p id="login-error" class="form-error" role="alert"></p>
         <button type="submit" class="btn btn-primary btn-block">进入工作台</button>
       </form>
@@ -67,6 +68,7 @@
           新影像 <span id="imagery-badge" class="count-badge" hidden>0</span>
         </button>
         <span id="user-chip" class="user-chip">--</span>
+        <button id="mfa-btn" class="btn btn-ghost" type="button" title="TOTP 双因素认证安全设置">MFA安全</button>
         <button id="logout-btn" class="btn btn-ghost" type="button">退出</button>
         <a class="btn btn-ghost" href="/__gate/logout" data-gate-exit style="display:none" title="退出演示访问口令">退出访问</a>
       </div>
@@ -158,6 +160,32 @@
       <p id="imagery-disclaimer" class="form-note">
         这里只报告“有新卫星影像到访”，不表示影像里一定存在异常，也不是火情/灾情预警。是否形成线索，必须由民警打开影像、对照历史底图并现场核查。
       </p>
+    </div>
+  </section>
+
+  <section id="mfa-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="mfa-modal-title" hidden>
+    <header class="modal-head">
+      <div><p class="eyebrow">MFA / TOTP</p><h2 id="mfa-modal-title">双因素认证与辖区属性</h2></div>
+      <button id="mfa-close" class="icon-btn" type="button" aria-label="关闭">×</button>
+    </header>
+    <div class="modal-body">
+      <div id="mfa-status" class="source-preview">正在读取账号安全状态…</div>
+      <div id="mfa-enroll-box" hidden style="margin-top:10px">
+        <div id="mfa-qr-wrap" style="text-align:center;margin-bottom:8px"></div>
+        <p class="form-note mono" id="mfa-secret-line"></p>
+        <form id="mfa-confirm-form" class="inline-form two" style="margin-top:8px">
+          <input id="mfa-confirm-code" type="text" inputmode="numeric" maxlength="12" placeholder="输入认证器 6 位动态码" required>
+          <button class="btn btn-primary btn-sm" type="submit">确认启用 MFA</button>
+        </form>
+      </div>
+      <form id="mfa-disable-form" class="inline-form" hidden style="margin-top:10px">
+        <input id="mfa-disable-password" type="password" placeholder="当前密码" required>
+        <input id="mfa-disable-code" type="text" inputmode="numeric" maxlength="12" placeholder="当前 6 位动态码" required>
+        <button class="btn btn-ghost btn-sm" type="submit">停用 TOTP MFA</button>
+      </form>
+      <div class="modal-actions" style="margin-top:12px">
+        <button type="button" id="mfa-start-btn" class="btn btn-primary btn-sm">生成 TOTP 绑定二维码</button>
+      </div>
     </div>
   </section>
 

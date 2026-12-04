@@ -26,7 +26,8 @@ INSTANCE = Path(os.getenv("POLICE_INSTANCE_DIR", str(config.ROOT / "instance")))
 DB_PATH = Path(os.getenv("POLICE_DB_PATH", str(INSTANCE / "police.db")))
 PG_DSN = os.getenv("POLICE_PG_DSN", "").strip()
 PG_LOCK_KEY = int(os.getenv("POLICE_PG_LOCK_KEY", "7212026"))
-PG_POOL_MAX = int(os.getenv("POLICE_PG_POOL_MAX", "5"))
+PG_POOL_MAX = int(os.getenv("POLICE_PG_POOL_MAX", "16"))
+POSTGIS_ENABLED = os.getenv("POLICE_POSTGIS_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
 
 Row = Any
 Connection = Any
@@ -142,8 +143,31 @@ def read_conn() -> Iterator[Connection]:
         conn.close()
 
 
+def advisory_lock(conn: Connection, key: int = PG_LOCK_KEY) -> None:
+    """在 PostgreSQL 事务内按需加短时事务级锁（仅用于发号等串行临界区）。"""
+    if BACKEND == "postgres":
+        conn.execute("SELECT pg_advisory_xact_lock(?)", (int(key),))
+
+
+def ensure_postgis(conn: Connection) -> bool:
+    """在 PostgreSQL 下按需启用 PostGIS 空间索引（无 PostGIS 扩展时安全跳过）。"""
+    if BACKEND != "postgres" or not POSTGIS_ENABLED:
+        return False
+    try:
+        conn.execute("CREATE EXTENSION IF NOT EXISTS postgis")
+        conn.execute("ALTER TABLE cases ADD COLUMN IF NOT EXISTS geom geometry(Point, 4326)")
+        conn.execute(
+            "UPDATE cases SET geom = ST_SetSRID(ST_MakePoint(lon, lat), 4326) "
+            "WHERE geom IS NULL AND lon IS NOT NULL AND lat IS NOT NULL"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cases_geom ON cases USING GIST (geom)")
+        return True
+    except Exception:
+        return False
+
+
 @contextmanager
-def write_conn() -> Iterator[Connection]:
+def write_conn(lock_key: int | None = None) -> Iterator[Connection]:
     if BACKEND == "sqlite":
         conn = connect()
         try:
@@ -159,7 +183,8 @@ def write_conn() -> Iterator[Connection]:
     pool = _pg_pool()
     with pool.connection() as raw:
         with raw.transaction():
-            raw.execute("SELECT pg_advisory_xact_lock(%s)", (PG_LOCK_KEY,))
+            if lock_key is not None:
+                raw.execute("SELECT pg_advisory_xact_lock(%s)", (int(lock_key),))
             yield _PGConn(raw)
 
 

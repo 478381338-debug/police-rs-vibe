@@ -39,6 +39,7 @@ DAILY_VARS = [
     "temperature_2m_max",
     "soil_moisture_0_to_7cm_mean",
     "et0_fao_evapotranspiration",
+    "wind_speed_10m_max",
 ]
 
 # Sentinel-2 L2A SCL 类别。valid 与 yantai_2025_activity.py 的 {4,5,7} 对齐。
@@ -391,6 +392,7 @@ def build_daily_features(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
     tmax = col("temperature_2m_max")
     soil = col("soil_moisture_0_to_7cm_mean")
     et0 = col("et0_fao_evapotranspiration")
+    wind = col("wind_speed_10m_max")
 
     rows: list[dict[str, Any]] = []
     for i, stamp in enumerate(times):
@@ -430,6 +432,7 @@ def build_daily_features(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "temp_min": tmin[i],
                 "temp_max": tmax[i],
                 "et0": et0[i],
+                "wind_ms": wind[i] if i < len(wind) else float("nan"),
                 "freeze_thaw": freeze,
                 "rain_on_snow": rain_on_snow,
                 "dry_spell_days": dry,
