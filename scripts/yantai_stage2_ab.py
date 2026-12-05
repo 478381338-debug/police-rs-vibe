@@ -25,7 +25,8 @@ if str(ROOT) not in sys.path:
 DEFAULT_AOIS = ("zhaoyuan", "laizhou", "longkou", "penglai", "qixia", "A_control")
 
 
-def _run_mode(mode: str, date: str, aois: list[str], out_root: Path) -> dict:
+def _run_mode(mode: str, date: str, aois: list[str], out_root: Path,
+              keep_state: bool = False) -> dict:
     os.environ["POLICE_YANTAI_INCLUDE_CONTROL"] = "1"
     if mode == "same-date":
         os.environ["POLICE_YANTAI_DISABLE_HARMONIC"] = "1"
@@ -40,6 +41,17 @@ def _run_mode(mode: str, date: str, aois: list[str], out_root: Path) -> dict:
     missing = sorted(set(aois) - {aoi.key for aoi in selected})
     if missing:
         raise SystemExit(f"配置缺少 AOI：{','.join(missing)}")
+
+    if mode != "same-date" and not keep_state:
+        # 评测 A/B 必须从零 CUSUM 开始，否则会带入上一目标日的确认像元。
+        state_dir = yantai_nrt.HARMONIC_DIR / "state"
+        removed = []
+        for aoi in selected:
+            for path in state_dir.glob(f"{aoi.key}_cusum_state.npz"):
+                path.unlink(missing_ok=True)
+                removed.append(path.name)
+        if removed:
+            print(f"[{mode}] 已重置 CUSUM 状态：{', '.join(removed)}", flush=True)
 
     yantai_nrt._ensure_transport()
     candidates: list[dict] = []
@@ -87,6 +99,8 @@ def main() -> int:
     parser.add_argument("--aois", default=",".join(DEFAULT_AOIS))
     parser.add_argument("--out", type=Path,
                         default=ROOT / "data" / "yantai_stage2")
+    parser.add_argument("--keep-state", action="store_true",
+                        help="保留 CUSUM 状态（默认评测前重置，保证 A/B 公平）")
     args = parser.parse_args()
 
     aois = [part.strip() for part in args.aois.split(",") if part.strip()]
@@ -94,7 +108,8 @@ def main() -> int:
     modes = ["same-date", "harmonic"] if args.mode == "both" else [args.mode]
     summary = {"date": args.date, "aois": aois, "runs": {}}
     for mode in modes:
-        summary["runs"][mode] = _run_mode(mode, args.date, aois, out_root)
+        summary["runs"][mode] = _run_mode(
+            mode, args.date, aois, out_root, keep_state=args.keep_state)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     print("下一步：python scripts/yantai_stage2_eval.py "
           f"--baseline-run {out_root}/same-date --harmonic-run {out_root}/harmonic "
