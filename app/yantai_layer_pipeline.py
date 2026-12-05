@@ -316,13 +316,20 @@ def _ingest_gee_batch(batch: Path, slots: list[str], job_id: str, *,
                       run_id: str | None = None,
                       context: dict | None = None) -> tuple[list[str], list[str]]:
     batch_files = _batch_canonical_files(batch)
-    if not batch_files:
+    # 对象级增强导出文件名是 *candidates_land_enriched.geojson，不在槽位标准名里；
+    # 先交给 yantai_gee_ingest 标准化，再派生 L2/L3/L5，避免直接判“没有标准文件”。
+    raw_candidates = [
+        path for path in batch.rglob("*.geojson")
+        if "candidates_land" in path.name.lower()
+    ]
+    if not batch_files and not raw_candidates:
         raise PipelineError(f"GEE 批次 {batch.name} 没有识别到标准文件")
     source_manifest = _read_manifest_file(batch)
     data_date = str(source_manifest.get("data_date")
                     or source_manifest.get("as_of") or "")[:10] or None
     ingest_dir: Path | None = None
-    if "L1_optical_change" in slots and "candidates_land.geojson" in batch_files:
+    if raw_candidates or ("L1_optical_change" in slots
+                          and "candidates_land.geojson" in batch_files):
         run_id = run_id or f"gee-{_now().astimezone():%Y%m%d-%H%M%S}-slot"
         from scripts import yantai_gee_ingest as gee_ingest
 
@@ -340,6 +347,10 @@ def _ingest_gee_batch(batch: Path, slots: list[str], job_id: str, *,
             context["ingest_dir"] = ingest_dir
             context["run_id"] = run_id
         batch_files.update(_batch_canonical_files(ingest_dir))
+        if not data_date:
+            run_manifest = multisource.read_json(ingest_dir / "manifest.json", {})
+            data_date = str(run_manifest.get("as_of")
+                            or run_manifest.get("data_date") or "")[:10] or None
     mapping = {
         "L1_optical_change": ("candidates_land.geojson", "candidates_river.geojson",
                               "river_observations.json"),
