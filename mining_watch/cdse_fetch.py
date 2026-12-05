@@ -424,8 +424,6 @@ class CDSEFetcher:
         target = Path(dst)
         target.parent.mkdir(parents=True, exist_ok=True)
         props = item.get("properties") or {}
-        offset = props.get("_boa_add_offset")
-        scale = float(props.get("_reflectance_scale") or 0.0001)
         headers = f"Authorization: Bearer {self.token()}"
 
         def href_for(band: str) -> str:
@@ -449,6 +447,13 @@ class CDSEFetcher:
                     window = from_bounds(left, bottom, right, top, transform=src.transform)
                     window = window.round_offsets().round_lengths()
                     arr = src.read(1, window=window).astype("float32")
+                    nodata = src.nodata
+                    if band != "scl":
+                        # 重采样前先把 0/nodata 变 NaN，避免边缘零值混入。
+                        arr[arr == 0] = np.nan
+                        if nodata is not None:
+                            arr[arr == nodata] = np.nan
+                        arr = multisource.apply_boa_scale(arr, props)
                     if ref_shape is None:
                         ref_shape = arr.shape
                         ref_transform = src.window_transform(window)
@@ -460,14 +465,12 @@ class CDSEFetcher:
                             source=arr, destination=out,
                             src_transform=src.window_transform(window), src_crs=src.crs,
                             dst_transform=ref_transform, dst_crs=ref_crs,
+                            src_nodata=(np.nan if band != "scl" else nodata),
+                            dst_nodata=np.nan,
                             resampling=(Resampling.nearest if band == "scl"
                                         else Resampling.bilinear),
                         )
                         arr = out
-                    if band != "scl":
-                        finite = arr[np.isfinite(arr)]
-                        if finite.size and float(np.percentile(finite, 99)) > 1.5:
-                            arr = (arr + float(offset or 0.0)) * scale
                     stack.append(arr)
         profile.update({
             "count": len(stack), "height": ref_shape[0], "width": ref_shape[1],

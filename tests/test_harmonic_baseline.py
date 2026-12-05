@@ -54,7 +54,54 @@ class HarmonicBaselineTest(unittest.TestCase):
         obs = expected + 0.2
         r, z = hb.residual_z(fit, when, obs)
         self.assertTrue(np.allclose(r, 0.2, atol=0.02), r)
-        self.assertTrue(np.all(z > 20), z.min())
+        # min_mad=0.025 把低波动像元的分母托住；0.2 残差约 8σ，而非旧口径的 >20σ。
+        self.assertTrue(np.all(z > 5), z.min())
+
+    def test_trend_modes_do_not_apply_b1_to_seasonality(self):
+        dates, series, _ = self._synthetic(n=24)
+        fit = hb.fit_harmonic(series, dates)
+        raw = hb.predict(fit, "2025-07-15", trend_mode="raw")
+        clamped = hb.predict(fit, "2025-07-15", trend_mode="clamp",
+                             trend_end="2024-12-31")
+        zeroed = hb.predict(fit, "2025-07-15", trend_mode="zero")
+        # clamp 与 zero 只改 b1*t 项：zero 把整项清零，clamp 保留到基线期末。
+        origin = date(2022, 1, 1)
+        t_end = hb._as_year("2024-12-31", origin)
+        diff = np.asarray(clamped) - np.asarray(zeroed)
+        expected = np.asarray(fit.beta[..., 1]) * t_end
+        np.testing.assert_allclose(diff, expected, rtol=0.05, atol=0.004)
+        self.assertFalse(np.allclose(raw, zeroed))
+
+    def test_empirical_bayes_shrinks_resid_mad(self):
+        """活跃像元高 rmad 向背景中位数收缩，稳定像元适度抬高。"""
+        beta = np.zeros((3, 1, 6))
+        beta[..., 0] = 0.2
+        fit = hb.HarmonicFit(
+            beta=beta,
+            resid_median=np.zeros((3, 1)),
+            resid_mad=np.array([[0.060], [0.020], [0.040]]),
+            origin="2022-01-01",
+            shape=(3, 1),
+        )
+        base = hb.residual_scale(fit, min_mad=0.001)
+        shrunk = hb.residual_scale(fit, min_mad=0.001, shrink_alpha=0.5)
+        self.assertLess(shrunk[0], base[0])     # 高波动像元收缩
+        self.assertGreater(shrunk[1], base[1])  # 低波动像元抬高
+        np.testing.assert_allclose(shrunk[2], base[2], rtol=1e-6)
+
+        capped = hb.residual_scale(fit, min_mad=0.001, shrink_alpha=0.5,
+                                   max_mad=0.040)
+        self.assertLessEqual(capped[0], 1.4826 * 0.040 + 1e-9)
+        self.assertGreaterEqual(capped[1], 0.001)
+
+        when = "2025-07-15"
+        expected = hb.predict(fit, when)
+        obs = expected + 0.20
+        _, z_base = hb.residual_z(fit, when, obs, min_mad=0.001)
+        _, z_shrunk = hb.residual_z(fit, when, obs, min_mad=0.001,
+                                    shrink_alpha=0.5)
+        self.assertGreater(z_shrunk[0], z_base[0])   # 分母收缩→活跃像元 z 抬高
+        self.assertLess(z_shrunk[1], z_base[1])      # 分母抬高→稳定像元 z 降低
 
     def test_huber_resists_outliers(self):
         dates, series, _ = self._synthetic(n=24)
@@ -91,6 +138,18 @@ class HarmonicBaselineTest(unittest.TestCase):
         strong = hb.CusumState.initialize((1, 1))
         _, info = hb.update_cusum(strong, np.array([[9.0]]), when="2026-02-01")
         self.assertTrue(info["confirmed"].all(), "单景极强突变可直接确认")
+
+        # 单景硬穿关闭：同样的 9σ 不再确认。
+        strong_off = hb.CusumState.initialize((1, 1))
+        state_off, info = hb.update_cusum(
+            strong_off, np.array([[9.0]]), when="2026-02-01", strong_z=None)
+        self.assertFalse(info["confirmed"].any())
+        # 极端输入限幅，不能把 S 顶到不可衰减。
+        state_clip, info_clip = hb.update_cusum(
+            strong_off, np.array([[1e6]]), when="2026-02-01", strong_z=None,
+            d_clip=10.0)
+        self.assertLessEqual(float(info_clip["d"].max()), 10.0)
+        self.assertLessEqual(float(state_clip.s.max()), 9.5)
 
     def test_parameter_pack_roundtrip(self):
         dates, series, _ = self._synthetic(n=12)

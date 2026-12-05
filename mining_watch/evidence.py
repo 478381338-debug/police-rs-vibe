@@ -259,6 +259,22 @@ def _family_raw_signal(family: str, props: dict) -> float | None:
     return None
 
 
+def _track_prior(props: dict) -> float:
+    """双轨/复采区/跨景确认/物理强度的细排增量，总和严格 ≤5.0。"""
+    delta = _num(props.get("mean_delta_bsi"))
+    if delta is None:
+        delta = _num(props.get("delta_bsi")) or 0.0
+    drop = _num(props.get("mean_ndvi_drop"))
+    if drop is None:
+        ndvi = _num(props.get("d_ndvi"))
+        drop = -ndvi if ndvi is not None else 0.0
+    physical = _clip01(float(delta) * max(float(drop), 0.05) / 0.50)
+    return (2.0 * (1.0 if props.get("dual_track_hit") else 0.0)
+            + 1.0 * (1.0 if props.get("in_remining_zone") else 0.0)
+            + 0.5 * (1.0 if props.get("temporal_confirm") else 0.0)
+            + 1.5 * physical)
+
+
 def _continuous_rank(scenario: dict, family_scores: dict[str, float],
                      factor_entries: list[dict], props: dict,
                      cfg: dict) -> dict:
@@ -285,13 +301,15 @@ def _continuous_rank(scenario: dict, family_scores: dict[str, float],
     observed_weight = sum(weights[fam] for fam in observed)
     if total_weight <= 0 or not observed:
         return {
-            "rank_score_continuous": 0.0,
+            "rank_score_continuous": round(
+                max(0.0, min(100.0, _track_prior(props))), 1),
             "evidence_coverage": 0.0,
             "coverage_label": "覆盖度 0% · 无有效证据族",
             "observed_families": [],
             "missing_families": [fam for fam in FAMILY_ORDER if weights.get(fam)],
         }
     rank = 100.0 * sum(weights[fam] * modality[fam] for fam in observed) / observed_weight
+    rank = max(0.0, min(100.0, rank + _track_prior(props)))
     coverage = observed_weight / total_weight
     missing = [fam for fam in FAMILY_ORDER
                if weights.get(fam, 0.0) > 0 and fam not in observed]

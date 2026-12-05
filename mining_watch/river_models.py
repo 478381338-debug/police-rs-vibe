@@ -1018,7 +1018,7 @@ def _index_arrays(bands: dict[str, np.ndarray] | None,
     if valid is not None:
         out["valid"] = np.asarray(valid, dtype=bool)
     elif scl is not None:
-        out["valid"] = idx.valid_mask(scl)
+        out["valid"] = idx.valid_mask(scl, channel="river")
     return out
 
 

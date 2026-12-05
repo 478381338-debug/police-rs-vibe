@@ -16,7 +16,7 @@ DEFAULT_CONFIG = ROOT / "config_yantai.yaml"
 class Thresholds:
     delta_bsi: float = 0.15
     ndvi_drop: float = 0.15
-    bsi_abs: float = 0.35
+    bsi_abs: float = 0.10
     z: float = 3.0
     min_area_m2: float = 3000.0
     max_mndwi: float = 0.0
@@ -43,6 +43,8 @@ class Config:
     aois: dict[str, Aoi] = field(default_factory=dict)
     climate: dict[str, Any] = field(default_factory=dict)
     aoi_types: dict[str, str] = field(default_factory=dict)
+    harmonic: dict[str, Any] = field(default_factory=dict)
+    nrt: dict[str, Any] = field(default_factory=dict)
 
     def aoi(self, key: str) -> Aoi:
         if key not in self.aois:
@@ -68,6 +70,8 @@ def load_config(path: str | Path | None = None) -> Config:
         thresholds=Thresholds(**raw.get("thresholds", {})),
         climate=dict(raw.get("climate") or {}),
         aoi_types={str(k): str(v) for k, v in (raw.get("aoi_types") or {}).items()},
+        harmonic=dict(raw.get("harmonic") or {}),
+        nrt=dict(raw.get("nrt") or {}),
     )
     for key, spec in raw.get("aois", {}).items():
         cfg.aois[key] = Aoi(key=key, name=spec.get("name", key), bbox=tuple(spec["bbox"]))

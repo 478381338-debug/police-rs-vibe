@@ -18,10 +18,34 @@ dates:
 thresholds:
   delta_bsi: 0.15        # 裸地指数相对基线的最小增量
   ndvi_drop: 0.15        # 植被指数最小跌幅
-  bsi_abs: 0.35          # 当期裸地指数绝对值下限（排除本来就裸的地）
+  bsi_abs: 0.10          # 当期 BSI 下限；20 m 混合像元裸土 p90 约 0.14，0.35 会把真实采坑滤掉
   z: 3.0                 # 稳健 z 分数下限
   min_area_m2: 3000      # 图斑最小面积（平方米），过滤零散噪声
   max_mndwi: 0.0         # 水体掩膜阈值，大于此值视为水体，不参与判定
+
+# 谐波基线在线残差参数（Phase 2）
+harmonic:
+  min_mad: 0.025         # 残差尺度下限，防止低波动像元分母趋零放大噪声
+  shrink_alpha: 0.35     # resid_mad 经验贝叶斯收缩；0=关闭（旧行为）
+  max_mad_percentile: 75 # 用同 AOI 有效陆地 resid_mad P75 封顶，抑制矿点自污染
+  z_clip: 12.0           # 单景 z 限幅，保护 CUSUM 状态
+  scene_debias: global_median   # off | global_median | stratified_lc_median
+  trend_mode: clamp      # raw | clamp | zero；clamp 把 b1 只外推到基线期末
+  trend_end: "2024-12-31"
+  cusum_k: 0.5
+  cusum_h: 5.0
+  confirm_scenes: 2
+  min_span_days: 15
+  strong_z: 8.0
+  allow_single_scene_strong: false   # 单景硬穿默认关闭，需同时满足 ΔBSI/ΔNDVI ≥0.25
+  require_confirm: false             # true 时只输出跨景确认像元
+
+# 准实时发布控制
+nrt:
+  max_patches_per_aoi: 30   # 0 表示不截断（A/B 评测用）
+  min_valid_ratio: 0.80
+  remining_zone: true       # 轨 2 复采/扩边：无泄漏 remining_zone 内 S7 检测
+  remining_require_terrain: true  # L5 未到位时宁可不启用轨 2，避免平原农田误入
 
 resolution: 20           # 输出分辨率（米）
 out_dir: out
@@ -61,6 +85,14 @@ control_aois:
   A_control:
     name: 招远北部农田负对照（评测）
     bbox: [120.06, 37.40, 120.13, 37.47]
+    type: open_pit
+  mining_belt:
+    name: 莱州东南—p07 采石群（评测/召回）
+    bbox: [120.15, 37.08, 120.36, 37.21]
+    type: open_pit
+  penglai_core:
+    name: 蓬莱内陆采石核心（评测；剔除海域）
+    bbox: [120.72, 37.78, 120.80, 37.84]
     type: open_pit
 
 climate:

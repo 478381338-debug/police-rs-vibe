@@ -1,0 +1,35 @@
+{
+  "generated_at": "2026-12-05",
+  "source": "docs/烟台2025全年采矿活动遥感分析报告-v2.md; docs/_v2_test_report.md",
+  "note": "KNOWN_SITES 为老采坑/采石场。单日 NRT 只对 2025 有新增活动窗口的点评召回；持续裸地但无新增窗口的点标 not_applicable，不混记为 0/3。",
+  "sites": {
+    "YT-007": {
+      "status": "persistent_bare_no_change",
+      "active": false,
+      "annual_positive": true,
+      "note": "2025 报告列为 persistent_bare（59.56 ha 复合体，距点 490.7 m），无单日新增活动窗口；单日 NRT 不适用，全年多景轨 3（存量老坑）计入。"
+    },
+    "B-quarry-1": {
+      "status": "persistent_bare_no_change",
+      "active": false,
+      "annual_positive": false,
+      "qc_20261205": {
+        "result": "no_new_expansion_pending_highres",
+        "evidence": "1 km 切片中心为坡地条带状裸带，5×5 NDVI 2025-04-25/05-20/06-11/07-24 = 0.14/0.17/0.37/0.55，7 月大部分返绿；未见新采坑/堆料扩边。",
+        "slices": "data/yantai_stage2/qc_slices/B-quarry-1_*"
+      },
+      "note": "2025 报告无该点 CUSUM 新增窗口，仅有持续裸地/采石形态；单日 NRT 不适用。"
+    },
+    "B-quarry-2": {
+      "status": "verified_agricultural_clearing_pending_highres",
+      "active": false,
+      "qc_20261205": {
+        "result": "branch_B_agricultural_clearing",
+        "evidence": "1 km 切片为梯田/大棚镶嵌，中心 5×5 NDVI 2025-04-25/05-20/06-11/07-24 = 0.18/0.23/0.42/0.61，6–7 月快速返绿；无采坑/堆料/扩边形态。原距点 47.2 m 候选判为相邻田块农事清表。",
+        "slices": "data/yantai_stage2/qc_slices/B-quarry-2_*",
+        "note": "按方案 WP-1 分支 B，不以农田图斑作为采石扩边召回目标；精确矿点中心仍需高分底图核实。"
+      },
+      "note": "原 2025 报告活动窗（2025-05-20–06-09）经切片核验后降级为农事活动，不再计入单日召回分母；保留记录供高分复核。"
+    }
+  }
+}

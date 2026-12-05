@@ -212,18 +212,24 @@ def search_items(
 def attach_scale_metadata(item: dict[str, Any]) -> dict[str, Any]:
     """按产品元数据确定反射率口径，不写死 `DN*0.0001-0.1`。
 
-    - PB >= 04.00：`(DN - 1000) / 10000`；
+    - `earthsearch:boa_offset_applied=true`：COG 已扣过 BOA_ADD_OFFSET，
+      只能乘 0.0001，绝不能再减 1000；
+    - PB >= 04.00 且供方未应用 offset：`(DN - 1000) / 10000`；
     - PB < 04.00 或 harmonized：`DN / 10000`；
     - 解析不到 PB 且无显式 offset：保留 unknown，读取端走兼容判断并告警。
     """
     props = item.get("properties") or {}
+    applied = props.get("earthsearch:boa_offset_applied")
     pb = (props.get("s2:processing_baseline")
           or props.get("processing:version")
           or props.get("eoproduct:processing_baseline"))
-    explicit = props.get("s2:boa_add_offset")
-    if explicit is None:
-        explicit = props.get("boa_add_offset")
-    scale = multisource.boa_add_offset(pb, explicit)
+    if applied is True or str(applied).lower() == "true":
+        scale = multisource.scale_only_scale("earthsearch_boa_offset_applied")
+    else:
+        explicit = props.get("s2:boa_add_offset")
+        if explicit is None:
+            explicit = props.get("boa_add_offset")
+        scale = multisource.boa_add_offset(pb, explicit)
     multisource.attach_scale(item, scale)
     props["_processing_baseline"] = None if pb is None else str(pb)
     props["_scale_verified"] = bool(scale.get("verified"))
@@ -241,29 +247,108 @@ def tile_of(item: dict[str, Any]) -> str:
     return m.group(1) if m else "UNKNOWN"
 
 
-def pick_scenes(items: list[dict[str, Any]], max_scenes: int) -> list[dict[str, Any]]:
-    """选同一瓦片、云量最低、日期互不相同的若干景。"""
+def relative_orbit_of(item: dict[str, Any]) -> str | None:
+    """提取相对轨道号（R089/R132），不同轨道入射角不同，不能混作基线。"""
+    props = item.get("properties") or {}
+    for key in ("sat:relative_orbit", "s2:relative_orbit", "relative_orbit",
+                "relativeOrbitNumber"):
+        value = props.get(key)
+        if value not in (None, ""):
+            return str(int(value)) if str(value).isdigit() else str(value)
+    text = " ".join(str(props.get(key) or "") for key in
+                    ("s2:product_uri", "s2:tile_id", "id"))
+    match = re.search(r"[_-]R(\d{3})[_-]", text)
+    return match.group(1) if match else None
+
+
+def _item_bbox(item: dict[str, Any]) -> list[float] | None:
+    # 优先用真实成像多边形；STAC 顶层 bbox 常是名义瓦片范围，会高估覆盖。
+    geometry = item.get("geometry") or {}
+    coords = geometry.get("coordinates")
+    if coords:
+        xs: list[float] = []
+        ys: list[float] = []
+        stack = [coords]
+        while stack:
+            value = stack.pop()
+            if isinstance(value, (list, tuple)) and len(value) == 2 \
+                    and all(isinstance(v, (int, float)) for v in value):
+                xs.append(float(value[0]))
+                ys.append(float(value[1]))
+            elif isinstance(value, (list, tuple)):
+                stack.extend(value)
+        if xs:
+            return [min(xs), min(ys), max(xs), max(ys)]
+    bbox = item.get("bbox")
+    if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+        return [float(v) for v in bbox[:4]]
+    return None
+
+
+def overlap_fraction(item: dict[str, Any], bbox: Iterable[float]) -> float:
+    """景 bbox 覆盖 AOI bbox 的面积比例；用于剔除只压住一条边的空景。"""
+    item_bbox = _item_bbox(item)
+    if item_bbox is None:
+        return 0.0
+    west, south, east, north = list(bbox)[:4]
+    left, bottom = max(west, item_bbox[0]), max(south, item_bbox[1])
+    right, top = min(east, item_bbox[2]), min(north, item_bbox[3])
+    if left >= right or bottom >= top:
+        return 0.0
+    aoi_area = max((east - west) * (north - south), 1e-12)
+    return (right - left) * (top - bottom) / aoi_area
+
+
+def pick_scenes(items: list[dict[str, Any]], max_scenes: int,
+                reference: dict[str, Any] | None = None,
+                bbox: Iterable[float] | None = None,
+                min_overlap: float = 0.6) -> list[dict[str, Any]]:
+    """选同一瓦片、云量最低、日期互不相同的若干景。
+
+    bbox 给定时先剔除景 bbox 覆盖 AOI < min_overlap 的轨道边缘空景
+    （否则会选到只压住一条边、SCL 几乎全 0 的“0% 云”景）。
+    reference 给定时优先同瓦片 + 同相对轨道，逐级放宽到同瓦片、最后全局。
+    """
     if not items:
         raise RuntimeError("无可用影像")
 
+    if bbox is not None:
+        full = [item for item in items
+                if overlap_fraction(item, bbox) >= float(min_overlap)]
+        if full:
+            items = full
+
+    pools: list[list[dict[str, Any]]] = []
+    if reference is not None:
+        ref_tile = tile_of(reference)
+        ref_orbit = relative_orbit_of(reference)
+        same_tile = [i for i in items if tile_of(i) == ref_tile]
+        same_orbit = [i for i in same_tile
+                      if ref_orbit is None or relative_orbit_of(i) == ref_orbit]
+        pools.extend([same_orbit, same_tile])
     tile = Counter(tile_of(i) for i in items).most_common(1)[0][0]
-    same = [i for i in items if tile_of(i) == tile]
-    same.sort(key=lambda i: (i["properties"].get("eo:cloud_cover", 100), i["id"]))
+    pools.append([i for i in items if tile_of(i) == tile])
+    pools.append(list(items))
 
     picked: list[dict[str, Any]] = []
-    seen_dates: set[str] = set()
-    for it in same:
-        d = (it["properties"].get("datetime") or "")[:10]
-        if d in seen_dates:
+    for pool in pools:
+        if not pool:
             continue
-        seen_dates.add(d)
-        picked.append(it)
-        if len(picked) >= max_scenes:
-            break
+        same = sorted(pool, key=lambda i: (
+            i["properties"].get("eo:cloud_cover", 100), i["id"]))
+        seen_dates: set[str] = set()
+        for it in same:
+            d = (it["properties"].get("datetime") or "")[:10]
+            if d in seen_dates:
+                continue
+            seen_dates.add(d)
+            picked.append(it)
+            if len(picked) >= max_scenes:
+                break
+        if picked:
+            return picked
 
-    if not picked:
-        raise RuntimeError(f"瓦片 {tile} 内无可用影像")
-    return picked
+    raise RuntimeError(f"瓦片 {tile} 内无可用影像")
 
 
 def asset_href(item: dict[str, Any], band: str) -> str:
@@ -315,15 +400,23 @@ def _read_band(
 ) -> np.ndarray:
     """读单景单波段的一个窗口，输出对齐到统一网格。
 
+    先按原生分辨率读出，把 nodata/0 转为 NaN 再做面积加权/双线性重采样；
+    否则边缘零值会混入邻近像元、DN=0 逃过 `arr == nodata` 检查。
     跨洋链路上偶发连接中断/分片截断，重开数据集重试比整批失败划算。
     """
-    _, _, H, W = grid
+    from rasterio.warp import reproject
+
+    crs, transform, H, W = grid
     last: Exception | None = None
+    arr = None
     for attempt in range(attempts):
         try:
             with rasterio.Env(**_env()):
                 with rasterio.open(_href(asset_href(item, band))) as src:
                     win = _window_for(src, bbox)
+                    src_transform = src.window_transform(win)
+                    src_crs = src.crs
+                    nodata = src.nodata
                     # 离散分类码只允许 nearest；10 m→20 m 降尺度用 average
                     # 做面积加权，避免 bilinear 混叠；升尺度才用 bilinear。
                     if band == "scl":
@@ -332,10 +425,35 @@ def _read_band(
                         resampling = Resampling.average
                     else:
                         resampling = Resampling.bilinear
-                    arr = src.read(
-                        1, window=win, out_shape=(H, W), resampling=resampling
-                    ).astype("float32")
-                    nodata = src.nodata
+                    native = src.read(1, window=win).astype("float32")
+            if band == "scl":
+                valid_code = native != 0
+                if nodata is not None:
+                    valid_code &= native != nodata
+                native = np.where(valid_code, native, 0.0)
+                dst = np.zeros((H, W), dtype="float32")
+                reproject(
+                    source=native, destination=dst,
+                    src_transform=src_transform, src_crs=src_crs,
+                    dst_transform=transform, dst_crs=crs,
+                    src_nodata=0, dst_nodata=0,
+                    resampling=Resampling.nearest,
+                )
+                arr = dst
+            else:
+                native = np.where(native == 0, np.nan, native)
+                if nodata is not None:
+                    native = np.where(native == nodata, np.nan, native)
+                native = _apply_reflectance_scale(native, item)
+                dst = np.full((H, W), np.nan, dtype="float32")
+                reproject(
+                    source=native, destination=dst,
+                    src_transform=src_transform, src_crs=src_crs,
+                    dst_transform=transform, dst_crs=crs,
+                    src_nodata=np.nan, dst_nodata=np.nan,
+                    resampling=resampling,
+                )
+                arr = dst
             break
         except Exception as exc:  # 网络类错误：退避后重试
             last = exc
@@ -344,38 +462,32 @@ def _read_band(
             time.sleep(2.0 * (attempt + 1))
     else:  # pragma: no cover
         raise last if last else RuntimeError("read failed")
-
-    if nodata is not None:
-        arr[arr == nodata] = np.nan
-    if band != "scl":
-        arr = _apply_reflectance_scale(arr, item)
     return arr
 
 
 def _apply_reflectance_scale(arr: np.ndarray, item: dict[str, Any]) -> np.ndarray:
-    """按 item 元数据换算反射率。
+    """按 item 元数据换算反射率，并做负值/越界物理保护。
 
     CDSE/MPC/Earth Search 的非对齐基线必须先减 BOA_ADD_OFFSET（PB>=04.00
-    时为 -1000），不能统一写成 `DN * 0.0001 - 0.1`；后者会把水体反射率
-    整体压成负值。元数据缺失时保留“是否像 DN”的兼容判断，并由调用方记录
-    scale_source=unknown。
+    时为 -1000），但 Earth Search 已在 COG 内应用过 offset
+    （`earthsearch:boa_offset_applied=true`），此时只能乘尺度。统一写法会把
+    蓝/红波段压出大量负值，进而让 BSI/NDVI 分母趋零爆炸。元数据缺失时保留
+    “是否像 DN”的兼容判断，并由调用方记录 scale_source=unknown。
     """
     props = item.get("properties") or {}
     mode = props.get("_scale_mode")
-    offset = props.get("_boa_add_offset")
-    scale = float(props.get("_reflectance_scale") or 0.0001)
+    if mode in ("boa_offset", "harmonized", "scale_only"):
+        return multisource.apply_boa_scale(arr, props)
     finite = arr[np.isfinite(arr)]
     if not finite.size:
         return arr
     looks_dn = np.nanpercentile(finite, 99) > 1.5
     if not looks_dn:
-        return arr
-    if mode in ("boa_offset", "harmonized") and offset is not None:
-        return ((arr + float(offset)) * scale).astype("float32")
+        return multisource.sanitize_reflectance(arr)
     # 旧数据/未知产品：保持历史行为，只做 /10000，并在属性里标注未核实。
     props["_scale_source"] = props.get("_scale_source") or "unknown_legacy_div10000"
     props["_scale_verified"] = False
-    return (arr / 10000.0).astype("float32")
+    return multisource.sanitize_reflectance(arr / 10000.0)
 
 
 def read_stack(
@@ -384,22 +496,26 @@ def read_stack(
     resolution: int = 20,
     grid: tuple[Any, Any, int, int] | None = None,
     workers: int = 2,
+    bands: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """按统一网格读取多期多波段（波段级并发预取）。
 
     grid=(crs, transform, H, W) 可强制沿用既有网格——基线与目标期若落在
     不同 MGRS 瓦片，用同一 grid 读取即可保证逐像元可比。
+    bands 可只读子集（如仅 SCL 做晴空/有效率筛选）。
 
     返回：
-        bands: {band: ndarray(n_dates, H, W) float32}，已 /10000 归一化为反射率
+        bands: {band: ndarray(n_dates, H, W) float32}，已归一化为反射率
         dates: list[str]
         transform, crs, shape
     """
-    bands = ("blue", "green", "red", "nir", "swir16", "swir22", "scl")
+    bands = tuple(bands) if bands else (
+        "blue", "green", "red", "nir", "swir16", "swir22", "scl")
 
     if grid is None:
+        probe = "swir16" if "swir16" in bands else bands[0]
         with rasterio.Env(**_env()):
-            with rasterio.open(_href(asset_href(items[0], "swir16"))) as src:
+            with rasterio.open(_href(asset_href(items[0], probe))) as src:
                 transform, H, W = _grid_for(bbox, src.crs, resolution)
                 crs = src.crs
         print(f"[read] 网格 {W}x{H} @{resolution}m {crs}", flush=True)

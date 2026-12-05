@@ -60,6 +60,7 @@ class HarmonicFit:
     shape: tuple[int, ...] = field(default_factory=tuple)
     transform: Any = None       # 参数包栅格仿射；在线对齐时使用
     crs: str | None = None
+    n_obs: np.ndarray | None = None   # 可选第 9 波段：基线有效观测数
 
     def projected(self, t: Any) -> np.ndarray:
         """按时间预测；返回 (N, H, W) 或 (N, P)。"""
@@ -152,10 +153,27 @@ def _robust_scale(resid: np.ndarray, valid: np.ndarray) -> np.ndarray:
     return np.where(scale > 1e-9, scale, 1e-9)
 
 
-def predict(fit: HarmonicFit, when: Any) -> np.ndarray:
-    """单景/多景预测，返回 (P,) 或 (N, P)，已还原到输入形状。"""
-    t = _as_year(when, date.fromisoformat(fit.origin))
+def predict(fit: HarmonicFit, when: Any, *,
+            trend_mode: str = "raw",
+            trend_end: str | date | None = None) -> np.ndarray:
+    """单景/多景预测，返回 (P,) 或 (N, P)，已还原到输入形状。
+
+    trend_mode:
+      - raw：保留 b1*t 线性外推（旧行为）；
+      - clamp：b1 只外推到 trend_end，季节项仍按 when 计算；
+      - zero：强制 b1=0，消除 3 年短基线向 2025 外推的漂移。
+    """
+    origin = date.fromisoformat(fit.origin)
+    t = _as_year(when, origin)
     x = design_matrix(t)
+    mode = str(trend_mode or "raw").lower()
+    if mode in ("zero", "none", "off"):
+        x[:, 1] = 0.0
+    elif mode in ("clamp", "clamp_trend", "clamp_2024_12_31"):
+        end = trend_end or "2024-12-31"
+        t_max = _as_year(end, origin)
+        t_arr = np.atleast_1d(np.asarray(t, dtype="float64"))
+        x[:, 1] = np.minimum(t_arr, float(t_max))
     beta = fit.beta.reshape(-1, N_TERMS)
     out = x @ beta.T
     if out.shape[0] == 1:
@@ -163,14 +181,84 @@ def predict(fit: HarmonicFit, when: Any) -> np.ndarray:
     return out.reshape((out.shape[0],) + fit.shape)
 
 
+def _mad_vector(fit: HarmonicFit) -> np.ndarray:
+    return np.asarray(fit.resid_mad, dtype="float64").reshape(-1)
+
+
+def background_mad(fit: HarmonicFit, valid: np.ndarray | None = None) -> float:
+    """有效像元 resid_mad 的中位数；用于经验贝叶斯收缩的背景尺度。"""
+    mad = _mad_vector(fit)
+    mask = np.isfinite(mad) & (mad > 0)
+    if valid is not None:
+        v = np.asarray(valid, dtype=bool).reshape(-1)
+        if v.size == mask.size:
+            mask = mask & v
+    return float(np.median(mad[mask])) if mask.any() else 0.0
+
+
+def mad_percentile(fit: HarmonicFit, q: float = 75.0,
+                   valid: np.ndarray | None = None) -> float | None:
+    """有效像元 resid_mad 的分位数；无有效像元时返回 None。"""
+    mad = _mad_vector(fit)
+    mask = np.isfinite(mad) & (mad > 0)
+    if valid is not None:
+        v = np.asarray(valid, dtype=bool).reshape(-1)
+        if v.size == mask.size:
+            mask = mask & v
+    if not mask.any():
+        return None
+    return float(np.percentile(mad[mask], float(q)))
+
+
+def residual_scale(fit: HarmonicFit, min_mad: float = 0.025, *,
+                   shrink_alpha: float = 0.0,
+                   bg_mad: float | np.ndarray | None = None,
+                   max_mad: float | np.ndarray | None = None) -> np.ndarray:
+    """逐像元残差尺度，可选经验贝叶斯收缩。
+
+    σ_px = 1.4826·resid_mad；σ_eff = sqrt((1-α)σ_px² + ασ_bg²)，
+    α=0 时与旧行为完全一致。max_mad 以 MAD 计（内部乘 1.4826 封顶），
+    用于抑制活跃矿点自身历史扰动造成的分母膨胀（基线方差自污染）。
+    """
+    mad = _mad_vector(fit)
+    scale_px = 1.4826 * mad
+    alpha = float(np.clip(shrink_alpha, 0.0, 1.0))
+    if alpha > 0:
+        if bg_mad is None:
+            bg = background_mad(fit)
+        else:
+            bg = np.asarray(bg_mad, dtype="float64")
+        scale_bg = 1.4826 * bg
+        scale = np.sqrt((1.0 - alpha) * scale_px ** 2
+                        + alpha * np.asarray(scale_bg) ** 2)
+    else:
+        scale = scale_px
+    scale = np.maximum(scale, float(min_mad))
+    if max_mad is not None:
+        cap = 1.4826 * np.asarray(max_mad, dtype="float64")
+        scale = np.minimum(scale, np.maximum(cap, float(min_mad)))
+    return np.maximum(scale, float(min_mad))
+
+
 def residual_z(fit: HarmonicFit, when: Any, values: np.ndarray, *,
-               min_mad: float = 1e-4) -> tuple[np.ndarray, np.ndarray]:
-    """在线单景物候去趋势残差 r 与标准化 z。"""
-    pred = predict(fit, when).reshape(-1)
+               min_mad: float = 0.025,
+               shrink_alpha: float = 0.0,
+               bg_mad: float | np.ndarray | None = None,
+               max_mad: float | np.ndarray | None = None,
+               trend_mode: str = "raw",
+               trend_end: str | date | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """在线单景物候去趋势残差 r 与标准化 z。
+
+    min_mad 默认 0.025（对应尺度下限 0.025）：旧值 1e-4 会让低波动像元
+    分母趋零，把薄云边缘放大成上万 sigma。shrink_alpha/bg_mad/max_mad
+    为经验贝叶斯收缩参数；默认 0/None 时保持旧行为。
+    """
+    pred = predict(fit, when, trend_mode=trend_mode,
+                   trend_end=trend_end).reshape(-1)
     obs = np.asarray(values, dtype="float64").reshape(-1)
     r = obs - pred
-    mad = np.asarray(fit.resid_mad, dtype="float64").reshape(-1)
-    denom = np.maximum(1.4826 * mad, min_mad)
+    denom = residual_scale(fit, min_mad=min_mad, shrink_alpha=shrink_alpha,
+                           bg_mad=bg_mad, max_mad=max_mad)
     z = (r - np.asarray(fit.resid_median).reshape(-1)) / denom
     return r.reshape(np.shape(values)), z.reshape(np.shape(values))
 
@@ -251,34 +339,42 @@ def update_cusum(
     h: float = 5.0,
     confirm_scenes: int = 2,
     min_span_days: int = 15,
-    strong_z: float = 8.0,
+    strong_z: float | None = 8.0,
+    d_clip: float | None = 10.0,
 ) -> tuple[CusumState, dict[str, np.ndarray]]:
     """单景递推 S_t=max(0,S_{t-1}+d_t-k)，并给出确认状态。
 
     d 为“向上偏离”的标准化量（建议 z - z0）。单景极强突变（>=strong_z）
-    可立即确认；否则需连续 >=confirm_scenes 景且首末报警跨度 >=min_span_days。
+    可立即确认；strong_z=None 时关闭单景硬穿，必须连续 >=confirm_scenes 景
+    且首末报警跨度 >=min_span_days。d 先限幅，避免单景异常把 S 顶到不可衰减。
     """
     d = np.asarray(d, dtype="float64")
     if d.shape != state.s.shape:
         raise ValueError(f"CUSUM 网格形状不一致：{d.shape} vs {state.s.shape}")
     finite = np.isfinite(d)
+    d_eff = np.where(finite, d, 0.0)
+    if d_clip is not None:
+        d_eff = np.clip(d_eff, -float(d_clip), float(d_clip))
     s_prev = state.s
-    s = np.where(finite, np.maximum(0.0, s_prev + np.where(finite, d, 0.0) - k),
-                 s_prev)
+    s = np.where(finite, np.maximum(0.0, s_prev + d_eff - k), s_prev)
     alarm = finite & (s > h)
     streak = np.where(alarm, state.streak + 1, 0).astype("int16")
     ordinal = _ordinal(when)
     first = np.where((alarm & (state.first_alarm == 0)), ordinal, state.first_alarm)
     spread = np.where(alarm & (first > 0), ordinal - first, 0)
-    confirmed = alarm & ((streak >= confirm_scenes) & (spread >= min_span_days)
-                         | (np.where(finite, d, 0.0) >= strong_z))
+    if strong_z is None:
+        strong = np.zeros(d.shape, dtype=bool)
+    else:
+        strong = finite & (d_eff >= float(strong_z))
+    confirmed = alarm & (((streak >= confirm_scenes) & (spread >= min_span_days))
+                         | strong)
     new_state = CusumState(s=s, streak=streak, first_alarm=first,
                            last_t=str(when)[:10])
     return new_state, {
         "alarm": alarm,
         "confirmed": confirmed,
         "span_days": spread.astype("float64"),
-        "d": d,
+        "d": d_eff,
     }
 
 
@@ -292,20 +388,27 @@ def _ordinal(when: Any) -> int:
 
 # ---------------------------------------------------------------- 参数栅格
 def write_parameter_pack(path: str | Path, fit: HarmonicFit, *,
-                         crs: str, transform, dtype: str = "float32") -> Path:
-    """写出 8 波段谐波参数包（6 系数 + resid_median + resid_mad）。"""
+                         crs: str, transform, dtype: str = "float32",
+                         include_n_obs: bool = False) -> Path:
+    """写出谐波参数包（默认 6 系数 + resid_median + resid_mad，共 8 波段）。
+
+    include_n_obs=True 且 fit.n_obs 存在时追加第 9 波段（基线有效观测数）。
+    """
     import rasterio
 
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     h, w = fit.shape
-    data = np.concatenate([
+    layers = [
         fit.beta.reshape(h, w, N_TERMS).transpose(2, 0, 1),
         fit.resid_median[None, ...],
         fit.resid_mad[None, ...],
-    ]).astype(dtype)
+    ]
+    if include_n_obs and fit.n_obs is not None:
+        layers.append(np.asarray(fit.n_obs).reshape(1, h, w))
+    data = np.concatenate(layers).astype(dtype)
     profile = {
-        "driver": "GTiff", "height": h, "width": w, "count": N_TERMS + 2,
+        "driver": "GTiff", "height": h, "width": w, "count": data.shape[0],
         "dtype": dtype, "crs": crs, "transform": transform, "nodata": np.nan,
         "compress": "deflate",
     }
@@ -319,6 +422,11 @@ def write_parameter_pack(path: str | Path, fit: HarmonicFit, *,
 
 
 def read_parameter_pack(path: str | Path) -> HarmonicFit:
+    """读参数包；兼容 8 波段（6 项）、9 波段（6 项+n_obs）和 7 波段（5 项）。
+
+    GEE 新版导出为 5 项稳健回归（b1 槽位写 0、第 9 波段 n_obs）；旧版为 6 项
+    OLS。两种都能预测，绝不静默把 5 项当 6 项错位。
+    """
     import rasterio
 
     with rasterio.open(path) as ds:
@@ -329,12 +437,29 @@ def read_parameter_pack(path: str | Path) -> HarmonicFit:
         h, w = ds.height, ds.width
         transform = ds.transform
         crs = str(ds.crs) if ds.crs else None
-    beta = data[:N_TERMS].transpose(1, 2, 0)
-    return HarmonicFit(beta=beta, resid_median=data[N_TERMS],
-                       resid_mad=data[N_TERMS + 1], origin=origin,
-                       shape=(h, w), transform=transform, crs=crs)
+        count = ds.count
+    n_obs = None
+    if count == 7:
+        five = data[:5]
+        beta = np.zeros((N_TERMS, h, w), dtype="float64")
+        beta[0] = five[0]
+        beta[2:] = five[1:]
+        resid_median = data[5]
+        resid_mad = data[6]
+    elif count in (8, 9):
+        beta = data[:N_TERMS]
+        resid_median = data[N_TERMS]
+        resid_mad = data[N_TERMS + 1]
+        if count == 9:
+            n_obs = data[N_TERMS + 2]
+    else:
+        raise ValueError(f"{path} 波段数 {count} 不受支持（应为 7/8/9）")
+    return HarmonicFit(beta=beta.transpose(1, 2, 0), resid_median=resid_median,
+                       resid_mad=resid_mad, origin=origin,
+                       shape=(h, w), transform=transform, crs=crs, n_obs=n_obs)
 
 
 __all__ = ["TERM_NAMES", "design_matrix", "HarmonicFit", "fit_harmonic",
-           "predict", "residual_z", "stratified_z", "CusumState",
+           "predict", "residual_scale", "residual_z", "background_mad",
+           "mad_percentile", "stratified_z", "CusumState",
            "update_cusum", "write_parameter_pack", "read_parameter_pack"]

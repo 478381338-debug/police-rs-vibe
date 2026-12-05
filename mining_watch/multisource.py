@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+import numpy as np
+
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 PLATFORMS = ("gee", "cdse", "gscloud")
 PLATFORM_LABELS = {
@@ -305,6 +307,55 @@ def harmonized_scale() -> dict:
         "verified": True,
         "source": "gee_sr_harmonized",
     }
+
+
+def scale_only_scale(source: str = "boa_offset_already_applied") -> dict:
+    """供方已在像素里扣过 BOA_ADD_OFFSET，只能乘尺度，绝不能再减 1000。
+
+    Earth Search 的 COG 带 `earthsearch:boa_offset_applied: true`；再减一次会
+    把蓝/红波段压出 40%–60% 负值，是 BSI/NDVI 除零爆炸的第一根因。
+    """
+    return {
+        "mode": "scale_only",
+        "offset": 0.0,
+        "scale": REFLECTANCE_SCALE,
+        "formula": "DN * 0.0001（供方已应用 BOA_ADD_OFFSET）",
+        "verified": True,
+        "source": source,
+    }
+
+
+def sanitize_reflectance(arr: np.ndarray, neg_floor: float = -0.02) -> np.ndarray:
+    """反射率物理口径保护：明显负值记 NaN，其余截断到 [0, 1]。
+
+    与 GEE `S2_SR_HARMONIZED`（uint16，负值自然截 0）对齐；-0.02 以内的
+    负值是噪声，截 0；更负说明 offset/scale 口径错，保留 NaN 让门禁暴露。
+    """
+    out = np.asarray(arr, dtype="float32")
+    out = np.where(out < float(neg_floor), np.nan, out)
+    return np.clip(out, 0.0, 1.0).astype("float32")
+
+
+def apply_boa_scale(arr: np.ndarray, props: dict,
+                    *, looks_dn_threshold: float = 1.5) -> np.ndarray:
+    """按 item 属性把 DN 换算为反射率并做物理保护。
+
+    mode=scale_only 只乘 0.0001；mode=boa_offset/harmonized 按 offset 换算。
+    """
+    out = np.asarray(arr, dtype="float32")
+    finite = out[np.isfinite(out)]
+    if not finite.size:
+        return out
+    if float(np.percentile(finite, 99)) <= looks_dn_threshold:
+        return sanitize_reflectance(out)
+    mode = props.get("_scale_mode")
+    offset = props.get("_boa_add_offset")
+    scale = float(props.get("_reflectance_scale") or REFLECTANCE_SCALE)
+    if mode in ("boa_offset", "harmonized", "scale_only") and offset is not None:
+        out = (out + float(offset)) * scale
+    else:
+        out = out / 10000.0
+    return sanitize_reflectance(out)
 
 
 def attach_scale(item: dict, scale: dict) -> dict:

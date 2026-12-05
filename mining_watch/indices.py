@@ -18,42 +18,55 @@ import numpy as np
 
 
 def _safe_ratio(num: np.ndarray, den: np.ndarray) -> np.ndarray:
+    """通用比值：分母绝对值过小记 NaN（铁染/黏土等非归一化指数用）。"""
     out = np.full(num.shape, np.nan, dtype="float32")
     np.divide(num, den, out=out, where=np.abs(den) > 1e-6)
     return out
 
 
+def _safe_nd_ratio(num: np.ndarray, den: np.ndarray,
+                   floor: float = 1e-3) -> np.ndarray:
+    """归一化差值指数：非负反射率下要求 den > floor，并截断到 [-1, 1]。
+
+    负反射率/分母正负抵消会让 BSI、NDVI 数值越界到几百，必须做物理门禁。
+    """
+    out = np.full(num.shape, np.nan, dtype="float32")
+    valid = np.isfinite(num) & np.isfinite(den) & (den > floor)
+    np.divide(num, den, out=out, where=valid)
+    return np.clip(out, -1.0, 1.0).astype("float32")
+
+
 def ndvi(b: dict[str, np.ndarray]) -> np.ndarray:
     nir, red = b["nir"], b["red"]
-    return _safe_ratio(nir - red, nir + red)
+    return _safe_nd_ratio(nir - red, nir + red)
 
 
 def bsi(b: dict[str, np.ndarray]) -> np.ndarray:
     """Bare Soil Index: ((SWIR1+Red) - (NIR+Blue)) / ((SWIR1+Red) + (NIR+Blue))"""
     s1, red, nir, blue = b["swir16"], b["red"], b["nir"], b["blue"]
-    return _safe_ratio((s1 + red) - (nir + blue), (s1 + red) + (nir + blue))
+    return _safe_nd_ratio((s1 + red) - (nir + blue), (s1 + red) + (nir + blue))
 
 
 def ndbi(b: dict[str, np.ndarray]) -> np.ndarray:
     s1, nir = b["swir16"], b["nir"]
-    return _safe_ratio(s1 - nir, s1 + nir)
+    return _safe_nd_ratio(s1 - nir, s1 + nir)
 
 
 def mndwi(b: dict[str, np.ndarray]) -> np.ndarray:
     green, s1 = b["green"], b["swir16"]
-    return _safe_ratio(green - s1, green + s1)
+    return _safe_nd_ratio(green - s1, green + s1)
 
 
 def ndwi(b: dict[str, np.ndarray]) -> np.ndarray:
     """McFeeters NDWI: (Green - NIR) / (Green + NIR)"""
     green, nir = b["green"], b["nir"]
-    return _safe_ratio(green - nir, green + nir)
+    return _safe_nd_ratio(green - nir, green + nir)
 
 
 def ndti(b: dict[str, np.ndarray]) -> np.ndarray:
     """Normalized Difference Turbidity Index: (Red - Green) / (Red + Green)"""
     red, green = b["red"], b["green"]
-    return _safe_ratio(red - green, red + green)
+    return _safe_nd_ratio(red - green, red + green)
 
 
 def ndci(b: dict[str, np.ndarray]) -> np.ndarray:
@@ -62,7 +75,7 @@ def ndci(b: dict[str, np.ndarray]) -> np.ndarray:
     red = b["red"]
     if re1 is None:
         return np.full(red.shape, np.nan, dtype="float32")
-    return _safe_ratio(re1 - red, re1 + red)
+    return _safe_nd_ratio(re1 - red, re1 + red)
 
 
 def fai(b: dict[str, np.ndarray]) -> np.ndarray:
@@ -75,7 +88,7 @@ def fai(b: dict[str, np.ndarray]) -> np.ndarray:
 def boi(b: dict[str, np.ndarray]) -> np.ndarray:
     """Black-Odorous Water Index: (Green - Red) / (Blue + Green + Red)"""
     blue, green, red = b["blue"], b["green"], b["red"]
-    return _safe_ratio(green - red, blue + green + red)
+    return _safe_nd_ratio(green - red, blue + green + red, floor=1e-3)
 
 
 def sand_brightness(b: dict[str, np.ndarray]) -> np.ndarray:
@@ -113,20 +126,27 @@ def pgi(b: dict[str, np.ndarray]) -> np.ndarray:
 def ngi(b: dict[str, np.ndarray]) -> np.ndarray:
     """Normalized Greenhouse Index: 结合蓝光与短波红外对白色/蓝色覆膜的敏感性。"""
     blue, red, s1 = b["blue"], b["red"], b["swir16"]
-    return _safe_ratio(blue + s1 - red, blue + s1 + red)
+    return _safe_nd_ratio(blue + s1 - red, blue + s1 + red)
 
 
-def valid_mask(scl: np.ndarray) -> np.ndarray:
+VALID_SCL_LAND = (4, 5, 7)
+VALID_SCL_RIVER = (4, 5, 6, 7)
+
+
+def valid_mask(scl: np.ndarray, channel: str = "land") -> np.ndarray:
     """由 SCL 场景分类生成有效像元掩膜。
 
+    陆地：仅保留 4 植被 / 5 非植被 / 7 未分类；剔除 2 暗区/阴影与 6 水体，
+    与 multisource.VALID_SCL_LAND 及 GEE 谐波输入掩膜一致。
+    河道：额外保留 6 水体，用于水体边界/浑浊度分析。
+
     剔除：0 无数据 / 1 饱和 / 3 云影 / 8,9 云 / 10 薄云 / 11 雪
-    保留：2 暗区 / 4 植被 / 5 非植被 / 6 水体 / 7 未分类
     """
-    bad = np.isin(scl, [0, 1, 3, 8, 9, 10, 11])
-    return (~bad) & np.isfinite(scl)
+    keep = VALID_SCL_RIVER if str(channel).lower() == "river" else VALID_SCL_LAND
+    return np.isin(scl, keep) & np.isfinite(scl)
 
 
-def compute_all(bands: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+def compute_all(bands: dict[str, np.ndarray], channel: str = "land") -> dict[str, np.ndarray]:
     """一次算全部指数，形状均为 (n_dates, H, W)。"""
     return {
         "bsi": bsi(bands),
@@ -137,5 +157,5 @@ def compute_all(bands: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         "clay": clay_hydroxyl(bands),
         "pgi": pgi(bands),
         "ngi": ngi(bands),
-        "valid": valid_mask(bands["scl"]),
+        "valid": valid_mask(bands["scl"], channel=channel),
     }

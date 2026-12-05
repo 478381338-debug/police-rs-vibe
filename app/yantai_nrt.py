@@ -146,7 +146,16 @@ def _prefer_public_assets(items: list[dict], bbox: list[float],
             continue
         item["assets"] = {**(item.get("assets") or {}),
                           **(twin.get("assets") or {})}
-        item.setdefault("properties", {})["_pixel_source"] = "earth-search"
+        props = item.setdefault("properties", {})
+        twin_props = twin.get("properties") or {}
+        # 像素入口换成 Earth Search 后，反射率口径必须跟着 twin 走；否则
+        # CDSE 的 BOA offset 会叠加到已扣过 offset 的 COG 上，反射率整体负偏。
+        for key in ("_scale_mode", "_boa_add_offset", "_reflectance_scale",
+                    "_scale_source", "_scale_verified", "_processing_baseline",
+                    "s2:processing_baseline", "earthsearch:boa_offset_applied"):
+            if key in twin_props:
+                props[key] = twin_props[key]
+        props["_pixel_source"] = "earth-search"
     return items
 
 
@@ -187,13 +196,26 @@ def _read_stack_resilient(pick: list[dict], bbox: list[float], **kwargs):
 
 def _composite(stack: dict) -> dict:
     bands = stack["bands"]
-    valid = indices.valid_mask(bands["scl"])
-    merged = {}
-    for key, value in bands.items():
-        merged[key] = anomalies.nanmedian(value, valid)
-    result = indices.compute_all(merged)
+    valid = indices.valid_mask(bands["scl"], channel="land")
+    merged = {key: anomalies.nanmedian(value, valid)
+              for key, value in bands.items() if key != "scl"}
+    # 分类码求中值会得到 5.5 这类非法值；逐像元取最新有效景的整数类别。
+    merged["scl"] = _composite_scl(bands["scl"], valid)
+    result = indices.compute_all(merged, channel="land")
     result["valid"] = np.any(valid, axis=0)
+    _mask_invalid_indices(result)
     return result
+
+
+def _mask_invalid_indices(result: dict) -> None:
+    """无效像元上的指数一律置 NaN，避免暗区/水体残值参与差分会爆炸。"""
+    valid = np.asarray(result["valid"], dtype=bool)
+    for key, value in result.items():
+        if key in ("valid", "scl"):
+            continue
+        arr = np.asarray(value)
+        if arr.ndim == valid.ndim:
+            result[key] = np.where(valid, arr, np.nan).astype("float32")
 
 
 def _composite_scl(scl: np.ndarray, valid: np.ndarray) -> np.ndarray:
@@ -216,15 +238,16 @@ def _composite_scl(scl: np.ndarray, valid: np.ndarray) -> np.ndarray:
     return out
 
 
-def _composite_bands(stack: dict) -> tuple[dict, dict]:
+def _composite_bands(stack: dict, channel: str = "land") -> tuple[dict, dict]:
     """返回 (多波段中值合成, 指数) —— 河道模型需要原始波段与指数两套。"""
     bands = stack["bands"]
-    valid = indices.valid_mask(bands["scl"])
+    valid = indices.valid_mask(bands["scl"], channel=channel)
     merged = {key: anomalies.nanmedian(value, valid)
               for key, value in bands.items() if key != "scl"}
     merged["scl"] = _composite_scl(bands["scl"], valid)
-    idx = indices.compute_all(merged)
+    idx = indices.compute_all(merged, channel=channel)
     idx["valid"] = np.any(valid, axis=0)
+    _mask_invalid_indices(idx)
     return merged, idx
 
 
@@ -359,7 +382,10 @@ def _analyze_river_aoi(aoi, day, baseline_day, target_stack, target_pick, source
     except Exception as exc:  # noqa: BLE001
         baseline_items = []
         diag["baseline_error"] = str(exc)
-    baseline_pick = fetch.pick_scenes(baseline_items, 2) if baseline_items else []
+    baseline_pick = (fetch.pick_scenes(
+        baseline_items, 2, reference=target_pick[0] if target_pick else None,
+        bbox=list(aoi.bbox))
+        if baseline_items else [])
     obs["baseline_scenes"] = [it.get("id") for it in baseline_pick]
     if not baseline_pick:
         obs["baseline_insufficient"] = True
@@ -377,8 +403,8 @@ def _analyze_river_aoi(aoi, day, baseline_day, target_stack, target_pick, source
         return [], [obs], [], diag, {}
 
     try:
-        bands_post, idx_post = _composite_bands(target_stack)
-        bands_pre, idx_pre = _composite_bands(baseline_stack)
+        bands_post, idx_post = _composite_bands(target_stack, channel="river")
+        bands_pre, idx_pre = _composite_bands(baseline_stack, channel="river")
         corridor, corridor_source, line = _corridor_for_aoi(
             aoi, idx_post["valid"].shape, target_stack["transform"],
             target_stack["crs"])
@@ -481,9 +507,15 @@ def _align_indices_to_pack(idx: dict, pack, stack: dict) -> dict:
     from rasterio.warp import reproject
 
     shape = tuple(pack.shape)
+    nd_keys = {"bsi", "ndvi", "ndbi", "mndwi", "ngi", "ndwi", "ndti", "boi"}
     out = {}
     for key, value in idx.items():
         arr = np.asarray(value)
+        if key not in ("valid", "scl") and arr.shape == tuple(idx["valid"].shape):
+            # 重采样前先做物理边界保护，负值/越界不能随双线性扩散。
+            arr = np.where(np.asarray(idx["valid"], dtype=bool), arr, np.nan)
+            if key in nd_keys:
+                arr = np.clip(arr, -1.0, 1.0)
         if arr.shape == shape:
             out[key] = arr
             continue
@@ -496,6 +528,13 @@ def _align_indices_to_pack(idx: dict, pack, stack: dict) -> dict:
                       dst_transform=pack.transform, dst_crs=dst_crs,
                       src_nodata=0, dst_nodata=0, resampling=Resampling.nearest)
             out[key] = dst.astype(bool)
+        elif key == "scl":
+            dst = np.zeros(shape, dtype="float32")
+            reproject(source=arr.astype("float32"), destination=dst,
+                      src_transform=stack["transform"], src_crs=src_crs,
+                      dst_transform=pack.transform, dst_crs=dst_crs,
+                      src_nodata=0, dst_nodata=0, resampling=Resampling.nearest)
+            out[key] = dst
         else:
             dst = np.full(shape, np.nan, dtype="float32")
             reproject(source=arr.astype("float32"), destination=dst,
@@ -505,6 +544,124 @@ def _align_indices_to_pack(idx: dict, pack, stack: dict) -> dict:
                       resampling=Resampling.bilinear)
             out[key] = dst
     return out
+
+
+def _harmonic_settings(cfg) -> dict:
+    """谐波/在线残差参数（config_yantai.yaml → harmonic），带安全默认值。"""
+    raw = dict(getattr(cfg, "harmonic", None) or {})
+    strong = raw.get("strong_z", 8.0)
+    try:
+        strong_z = float(strong) if strong not in (None, "", "none", "None") else None
+    except (TypeError, ValueError):
+        strong_z = 8.0
+    return {
+        "min_mad": float(raw.get("min_mad", 0.025)),
+        "shrink_alpha": float(raw.get("shrink_alpha", 0.0) or 0.0),
+        "max_mad_percentile": (
+            float(raw["max_mad_percentile"])
+            if raw.get("max_mad_percentile") not in (None, "", "none", "None")
+            else None),
+        "z_clip": (float(raw["z_clip"]) if raw.get("z_clip") not in (None, "")
+                   else None),
+        "scene_debias": str(raw.get("scene_debias", "global_median")),
+        "trend_mode": str(raw.get("trend_mode", "clamp")),
+        "trend_end": str(raw.get("trend_end", "2024-12-31")),
+        "cusum_k": float(raw.get("cusum_k", 0.5)),
+        "cusum_h": float(raw.get("cusum_h", 5.0)),
+        "confirm_scenes": int(raw.get("confirm_scenes", 2)),
+        "min_span_days": int(raw.get("min_span_days", 15)),
+        "strong_z": strong_z,
+        "allow_single_scene_strong": bool(raw.get("allow_single_scene_strong", False)),
+        "require_confirm": bool(raw.get("require_confirm", False)),
+    }
+
+
+def _scene_bias(r: np.ndarray, valid: np.ndarray, mode: str,
+                strata: np.ndarray | None = None) -> tuple[Any, dict]:
+    """估计当期场景级残差偏移（湿土/冻融/大气整景偏移）。
+
+    返回 (bias, diag)；bias 为标量或逐像元数组。mode=off 时 bias=0。
+    """
+    mode = str(mode or "off").lower()
+    if mode in ("off", "none", "0"):
+        return 0.0, {"mode": "off"}
+    r = np.asarray(r, dtype="float64")
+    valid = np.asarray(valid, dtype=bool) & np.isfinite(r)
+    if not valid.any():
+        return 0.0, {"mode": mode, "reason": "no_valid_pixels"}
+    global_med = float(np.median(r[valid]))
+    if mode.startswith("stratified") and strata is not None:
+        strata = np.asarray(strata)
+        if strata.shape == r.shape:
+            bias = np.full(r.shape, global_med, dtype="float64")
+            per_class = {}
+            for sid in np.unique(strata[valid]):
+                sel = valid & (strata == sid)
+                if int(sel.sum()) < 500:
+                    continue
+                med = float(np.median(r[sel]))
+                bias[sel] = med
+                per_class[str(int(sid))] = round(med, 6)
+            return bias, {"mode": "stratified_lc_median",
+                          "global_median": round(global_med, 6),
+                          "per_class": per_class}
+    return global_med, {"mode": "global_median",
+                        "median": round(global_med, 6),
+                        "n_pixels": int(valid.sum())}
+
+
+def _quantiles(values: np.ndarray, mask: np.ndarray) -> dict:
+    arr = np.asarray(values, dtype="float64")
+    sel = np.asarray(mask, dtype=bool) & np.isfinite(arr)
+    if not sel.any():
+        return {"n": 0}
+    q = np.percentile(arr[sel], [1, 50, 90, 95, 99])
+    return {
+        "n": int(sel.sum()),
+        "p01": round(float(q[0]), 5),
+        "p50": round(float(q[1]), 5),
+        "p90": round(float(q[2]), 5),
+        "p95": round(float(q[3]), 5),
+        "p99": round(float(q[4]), 5),
+        "min": round(float(arr[sel].min()), 5),
+        "max": round(float(arr[sel].max()), 5),
+    }
+
+
+def _distribution_summary(idx_now: dict, idx_base: dict,
+                          z_override: np.ndarray | None,
+                          thr) -> dict:
+    """记录真实 BSI/ΔBSI/ΔNDVI/z 的分位数，供阈值重标定（Phase 4）。"""
+    valid = (np.asarray(idx_now["valid"], dtype=bool)
+             & np.asarray(idx_base["valid"], dtype=bool)
+             & np.isfinite(idx_now["bsi"]) & np.isfinite(idx_base["bsi"])
+             & np.isfinite(idx_now["ndvi"]) & np.isfinite(idx_base["ndvi"]))
+    delta = idx_now["bsi"] - idx_base["bsi"]
+    drop = idx_base["ndvi"] - idx_now["ndvi"]
+    if z_override is not None and np.shape(z_override) == np.shape(delta):
+        z = z_override
+    else:
+        z = anomalies.robust_z(delta, valid)
+    return {
+        "valid_px": int(valid.sum()),
+        "thresholds": {"delta_bsi": thr.delta_bsi, "ndvi_drop": thr.ndvi_drop,
+                       "bsi_abs": thr.bsi_abs, "z": thr.z},
+        "bsi_now": _quantiles(idx_now["bsi"], valid),
+        "bsi_base": _quantiles(idx_base["bsi"], valid),
+        "delta_bsi": _quantiles(delta, valid),
+        "ndvi_drop": _quantiles(drop, valid),
+        "z_bsi": _quantiles(z, valid),
+        "candidate_gate_frac": {
+            "delta": round(float(np.mean(delta[valid] > thr.delta_bsi)), 4)
+            if valid.any() else None,
+            "drop": round(float(np.mean(drop[valid] > thr.ndvi_drop)), 4)
+            if valid.any() else None,
+            "bsi_abs": round(float(np.mean(idx_now["bsi"][valid] > thr.bsi_abs)), 4)
+            if valid.any() else None,
+            "z": round(float(np.mean(z[valid] > thr.z)), 4)
+            if valid.any() else None,
+        },
+    }
 
 
 def _analyze_aoi(aoi, target_date: str,
@@ -537,7 +694,8 @@ def _analyze_aoi(aoi, target_date: str,
         return [], [{"aoi": aoi.key, "target_date": target_date, "status": "gap",
                      "valid_ratio": None, "error": "当期无可用景"}], [], diag
     try:
-        target_pick = fetch.pick_scenes(target_items, min(cfg.max_scenes, 2))
+        target_pick = fetch.pick_scenes(
+            target_items, min(cfg.max_scenes, 2), bbox=bbox)
         target_stack, target_pick = _read_stack_resilient(
             target_pick, bbox, resolution=20, workers=2)
     except Exception as exc:  # noqa: BLE001
@@ -546,22 +704,28 @@ def _analyze_aoi(aoi, target_date: str,
                      "valid_ratio": None, "error": str(exc)}], [], diag
 
     idx_now = _composite(target_stack)
-    valid_ratio = float(np.mean(idx_now["valid"])) if idx_now["valid"].size else None
+    valid_stats = landcover_mod.valid_ratio_land(
+        idx_now["valid"], bbox, target_stack["transform"])
+    valid_ratio = valid_stats["valid_ratio"]
+    diag.update(valid_stats)
     cloud = float(np.mean([float(it.get("properties", {}).get("eo:cloud_cover") or 0)
                            for it in target_pick]))
     diag["target_scene_ids"] = [it.get("id") for it in target_pick]
     if str(cfg.aoi_types.get(aoi.key)) == "river_sand":
         # 河道 AOI 不走陆地 BSI 检测：直接驱动双源水体平衡/三目标轻量重算。
+        # 河道的有效率必须按全图（含水面）算，不能套陆地分母。
         candidates, observations, events, river_diag, summary = _analyze_river_aoi(
             aoi, day, baseline_day, target_stack, target_pick, source,
-            valid_ratio, cloud, target_date, nrt_cloud_max,
-            baseline_from, baseline_to)
+            valid_stats.get("valid_ratio_all", valid_ratio), cloud, target_date,
+            nrt_cloud_max, baseline_from, baseline_to)
         river_diag["target_scene_ids"] = diag["target_scene_ids"]
+        river_diag.update(valid_stats)
         return candidates, observations, events, river_diag | {"river_summary": summary}
 
     # ---- 优先走“离线谐波基线参数化 + 在线单景残差递推” ----
     from mining_watch import harmonic_baseline
 
+    settings = _harmonic_settings(cfg)
     packs = _harmonic_packs(aoi.key)
     harmonic_used = bool(packs)
     baseline_pick: list[dict] = []
@@ -572,8 +736,14 @@ def _analyze_aoi(aoi, target_date: str,
         try:
             target_iso = day.isoformat()
             idx_base = {
-                "bsi": harmonic_baseline.predict(packs["bsi"], target_iso),
-                "ndvi": harmonic_baseline.predict(packs["ndvi"], target_iso),
+                "bsi": harmonic_baseline.predict(
+                    packs["bsi"], target_iso,
+                    trend_mode=settings["trend_mode"],
+                    trend_end=settings["trend_end"]),
+                "ndvi": harmonic_baseline.predict(
+                    packs["ndvi"], target_iso,
+                    trend_mode=settings["trend_mode"],
+                    trend_end=settings["trend_end"]),
                 "valid": np.ones_like(idx_now["valid"], dtype=bool),
             }
             if idx_base["bsi"].shape != idx_now["bsi"].shape:
@@ -583,9 +753,10 @@ def _analyze_aoi(aoi, target_date: str,
                     target_stack["transform"] = packs["bsi"].transform
                     target_stack["crs"] = packs["bsi"].crs or target_stack["crs"]
                     target_stack["shape"] = tuple(packs["bsi"].shape)
-                    idx_base["valid"] = np.ones_like(idx_now["valid"], dtype=bool)
-                    valid_ratio = (float(np.mean(idx_now["valid"]))
-                                   if idx_now["valid"].size else None)
+                    valid_stats = landcover_mod.valid_ratio_land(
+                        idx_now["valid"], bbox, target_stack["transform"])
+                    valid_ratio = valid_stats["valid_ratio"]
+                    diag.update(valid_stats)
                     diag["harmonic_realigned"] = {
                         "shape": list(target_stack["shape"]),
                         "crs": target_stack["crs"],
@@ -594,21 +765,90 @@ def _analyze_aoi(aoi, target_date: str,
                     raise ValueError(
                         f"谐波参数包网格 {idx_base['bsi'].shape} 与当期 "
                         f"{idx_now['bsi'].shape} 不一致且无法对齐")
-            _, z_bsi = harmonic_baseline.residual_z(
-                packs["bsi"], target_iso, idx_now["bsi"])
+            idx_base["valid"] = (
+                np.isfinite(idx_base["bsi"]) & np.isfinite(idx_base["ndvi"])
+            )
+            shrink_alpha = float(settings.get("shrink_alpha") or 0.0)
+            max_mad_pct = settings.get("max_mad_percentile")
+            max_mad = (harmonic_baseline.mad_percentile(
+                packs["bsi"], max_mad_pct, valid=idx_base["valid"])
+                if max_mad_pct is not None else None)
+            bg_mad = (harmonic_baseline.background_mad(
+                packs["bsi"], valid=idx_base["valid"])
+                if shrink_alpha > 0 else None)
+            valid_now = (np.asarray(idx_now["valid"], dtype=bool)
+                         & np.isfinite(idx_now["bsi"])
+                         & np.isfinite(idx_now["ndvi"]))
+            r_bsi, z_bsi = harmonic_baseline.residual_z(
+                packs["bsi"], target_iso, idx_now["bsi"],
+                min_mad=settings["min_mad"],
+                shrink_alpha=shrink_alpha, bg_mad=bg_mad, max_mad=max_mad,
+                trend_mode=settings["trend_mode"],
+                trend_end=settings["trend_end"])
+            strata = None
+            if str(settings["scene_debias"]).startswith("stratified"):
+                try:
+                    strata = landcover_mod.load_worldcover_grid(
+                        bbox, target_stack["shape"][1], target_stack["shape"][0],
+                        target_stack["transform"])
+                except Exception as exc:  # noqa: BLE001 - 缺 WorldCover 时退全局中值
+                    diag["scene_bias_strata_error"] = str(exc)
+                    strata = None
+            bias, bias_diag = _scene_bias(
+                r_bsi, valid_now, settings["scene_debias"], strata)
+            scale = harmonic_baseline.residual_scale(
+                packs["bsi"], min_mad=settings["min_mad"],
+                shrink_alpha=shrink_alpha, bg_mad=bg_mad,
+                max_mad=max_mad).reshape(np.shape(r_bsi))
+            z_bsi = (r_bsi - bias) / scale
+            if settings["z_clip"] is not None:
+                z_bsi = np.clip(z_bsi, -settings["z_clip"], settings["z_clip"])
             z_override = z_bsi
+            delta = idx_now["bsi"] - idx_base["bsi"]
+            drop = idx_base["ndvi"] - idx_now["ndvi"]
+
             state_path = HARMONIC_DIR / "state" / f"{aoi.key}_cusum_state.npz"
             state = harmonic_baseline.CusumState.load(
                 state_path, shape=z_bsi.shape)
+            if tuple(state.s.shape) != tuple(np.shape(z_bsi)):
+                diag["cusum_state_reset"] = {
+                    "old": list(state.s.shape), "new": list(np.shape(z_bsi))}
+                state = harmonic_baseline.CusumState.initialize(np.shape(z_bsi))
             d = np.where(np.isfinite(z_bsi),
                          z_bsi - float(cfg.thresholds.z), np.nan)
+            d_clip = float((settings["strong_z"] or 8.0) + 2.0)
             state, cinfo = harmonic_baseline.update_cusum(
-                state, d, when=target_iso)
+                state, d, when=target_iso,
+                k=settings["cusum_k"], h=settings["cusum_h"],
+                confirm_scenes=settings["confirm_scenes"],
+                min_span_days=settings["min_span_days"],
+                strong_z=None, d_clip=d_clip)
+            confirmed = cinfo["confirmed"]
+            strong_px = 0
+            if (settings["allow_single_scene_strong"]
+                    and settings["strong_z"] is not None):
+                # 单景硬穿必须同时有物理突变（ΔBSI/ΔNDVI ≥0.25），不能只看 z。
+                strong_ok = (np.isfinite(z_bsi)
+                             & (z_bsi >= float(settings["strong_z"]))
+                             & (np.asarray(delta) >= 0.25)
+                             & (np.asarray(drop) >= 0.25))
+                strong_px = int(strong_ok.sum())
+                confirmed = confirmed | strong_ok
             state.save(state_path)
-            confirm_mask = cinfo["confirmed"]
+            confirm_mask = confirmed
             diag.update({
                 "detector": "harmonic_baseline",
-                "cusum_confirmed_px": int(cinfo["confirmed"].sum()),
+                "cusum_confirmed_px": int(confirmed.sum()),
+                "strong_single_scene_px": strong_px,
+                "harmonic_scene_bias_bsi": bias_diag,
+                "harmonic_min_mad": settings["min_mad"],
+                "harmonic_shrink_alpha": shrink_alpha,
+                "harmonic_max_mad": (None if max_mad is None
+                                     else round(float(max_mad), 6)),
+                "harmonic_bg_mad": (None if bg_mad is None
+                                    else round(float(bg_mad), 6)),
+                "harmonic_trend_mode": settings["trend_mode"],
+                "harmonic_settings": settings,
             })
         except Exception as exc:  # noqa: BLE001
             diag["harmonic_error"] = str(exc)
@@ -622,7 +862,10 @@ def _analyze_aoi(aoi, target_date: str,
         except Exception as exc:  # noqa: BLE001
             baseline_items = []
             diag["baseline_error"] = str(exc)
-        baseline_pick = fetch.pick_scenes(baseline_items, 2) if baseline_items else []
+        baseline_pick = (fetch.pick_scenes(
+        baseline_items, 2, reference=target_pick[0] if target_pick else None,
+        bbox=list(aoi.bbox))
+        if baseline_items else [])
         diag.update({
             "source": source,
             "target_scenes": [it.get("id") for it in target_pick],
@@ -638,6 +881,8 @@ def _analyze_aoi(aoi, target_date: str,
             "errors": errors,
         })
 
+    min_valid_ratio = float((getattr(cfg, "nrt", None) or {}).get(
+        "min_valid_ratio", 0.80))
     obs = {
         "aoi": aoi.key,
         "aoi_name": aoi.name,
@@ -645,8 +890,16 @@ def _analyze_aoi(aoi, target_date: str,
         "target_scenes": [it.get("id") for it in target_pick],
         "baseline_scenes": [it.get("id") for it in baseline_pick],
         "valid_ratio": None if valid_ratio is None else round(valid_ratio, 4),
+        "valid_ratio_land": (None if valid_stats.get("valid_ratio_land") is None
+                             else round(valid_stats["valid_ratio_land"], 4)),
+        "valid_ratio_all": (None if valid_stats.get("valid_ratio_all") is None
+                            else round(valid_stats["valid_ratio_all"], 4)),
+        "land_fraction": (None if valid_stats.get("land_fraction") is None
+                          else round(valid_stats["land_fraction"], 4)),
+        "valid_ratio_denominator": valid_stats.get("denominator"),
         "cloud_cover": round(cloud, 2),
-        "status": ("valid" if (valid_ratio or 0) >= 0.80 else "degraded"),
+        "status": ("valid" if (valid_ratio or 0) >= min_valid_ratio
+                   else "degraded"),
         "baseline_insufficient": not (bool(baseline_pick) or harmonic_used),
         "source": source,
     }
@@ -673,6 +926,9 @@ def _analyze_aoi(aoi, target_date: str,
             obs["baseline_insufficient"] = True
             return [], [obs], [], diag
 
+    diag["index_distributions"] = _distribution_summary(
+        idx_now, idx_base, z_override, cfg.thresholds)
+
     try:
         lc_grid = landcover_mod.load_worldcover_grid(
             bbox, target_stack["shape"][1], target_stack["shape"][0],
@@ -686,7 +942,10 @@ def _analyze_aoi(aoi, target_date: str,
             layer_grids = {
                 "dyn_crops": layer_features.load_grid(
                     "L2_dynamic_lulc", "dw_crops_prob.tif", bbox, w, h,
-                    transform, resampling="bilinear"),
+                    transform, band=1, resampling="bilinear"),
+                "dyn_built": layer_features.load_grid(
+                    "L2_dynamic_lulc", "dw_crops_prob.tif", bbox, w, h,
+                    transform, band=3, resampling="bilinear"),
                 "slope_deg": layer_features.load_grid(
                     "L5_terrain_dem", "dem_slope_tpi_utm32651.tif", bbox, w, h,
                     transform, band=1, resampling="bilinear"),
@@ -699,13 +958,103 @@ def _analyze_aoi(aoi, target_date: str,
             }
         except Exception as exc:  # noqa: BLE001
             diag["layer_grid_error"] = str(exc)
+        patch_layers = {key: value for key, value in layer_grids.items()
+                        if key != "dyn_built"}
         patches = anomalies.detect_patches(
             idx_now, idx_base, target_stack["transform"], target_stack["crs"],
             cfg.thresholds, landcover=lc_grid, z_override=z_override,
-            confirm_mask=confirm_mask, **layer_grids,
+            confirm_mask=confirm_mask,
+            require_confirm=bool(settings["require_confirm"]),
+            **patch_layers,
         )
-        # 单次 NRT 每个 AOI 只保留面积最大的前 30 个，避免农田/清表噪声刷屏。
-        patches = sorted(patches, key=lambda p: p.area_m2, reverse=True)[:30]
+        for patch in patches:
+            patch.track = "nrt_new"
+        zone_mask = None
+        zone_enabled = bool((getattr(cfg, "nrt", None) or {}).get(
+            "remining_zone", True))
+        if harmonic_used and zone_enabled:
+            try:
+                from mining_watch import remining_zone
+
+                h, w = target_stack["shape"]
+                px_area = abs(float(target_stack["transform"].a)
+                              * float(target_stack["transform"].e))
+                zone = remining_zone.build_remining_zone(
+                    packs["bsi"], packs["ndvi"],
+                    valid=np.asarray(idx_base["valid"], dtype=bool),
+                    landcover=lc_grid,
+                    dyn_built=layer_grids.get("dyn_built"),
+                    slope_deg=layer_grids.get("slope_deg"),
+                    tpi=layer_grids.get("tpi"),
+                    pixel_area_m2=px_area,
+                    require_terrain=bool((getattr(cfg, "nrt", None) or {}).get(
+                        "remining_require_terrain", True)),
+                )
+                zone_mask = zone.mask
+                diag["remining_zone"] = zone.diagnostics
+            except Exception as exc:  # noqa: BLE001
+                diag["remining_zone_error"] = str(exc)
+        if zone_mask is not None and zone_mask.any():
+            try:
+                from dataclasses import replace
+
+                from mining_watch import remining_zone, scenario_router
+
+                pack7 = scenario_router.DETECTION_PACKS["S7"]
+                thr7 = replace(
+                    cfg.thresholds,
+                    delta_bsi=float(pack7["delta_bsi"]),
+                    ndvi_drop=float(pack7["ndvi_drop"]),
+                    z=float(pack7["z"]),
+                    min_area_m2=float(pack7["min_area_m2"]),
+                )
+                secondary = anomalies.detect_patches(
+                    idx_now, idx_base, target_stack["transform"],
+                    target_stack["crs"], thr7, landcover=lc_grid,
+                    z_override=z_override, zone_mask=zone_mask,
+                    **patch_layers,
+                )
+                for patch in secondary:
+                    patch.track = "remining_s7"
+                    patch.scenario = "S7"
+                    patch.in_remining_zone = True
+                patches, merge_info = remining_zone.merge_tracks(
+                    patches, secondary, iou_threshold=0.30)
+                diag["s7_candidates"] = len(secondary)
+                diag["track_merge"] = merge_info
+            except Exception as exc:  # noqa: BLE001
+                diag["s7_track_error"] = str(exc)
+        if zone_mask is not None and zone_mask.any():
+            # 主轨图斑是否落在 remining_zone 内（用于证据细排分，不增删图斑）。
+            from rasterio.transform import rowcol
+
+            for patch in patches:
+                if patch.in_remining_zone:
+                    continue
+                try:
+                    row, col = rowcol(target_stack["transform"],
+                                      patch.geometry.centroid.x,
+                                      patch.geometry.centroid.y)
+                    if 0 <= row < zone_mask.shape[0] and 0 <= col < zone_mask.shape[1]:
+                        patch.in_remining_zone = bool(zone_mask[row, col])
+                except Exception:
+                    continue
+        total_patches = len(patches)
+        # 正式发布每 AOI 默认 Top-30；A/B 评测可设 0 统计全量图斑与面积。
+        cap_raw = os.environ.get("POLICE_YANTAI_MAX_PATCHES")
+        if cap_raw is None:
+            cap_raw = str((getattr(cfg, "nrt", None) or {}).get(
+                "max_patches_per_aoi", 30))
+        try:
+            cap = int(cap_raw)
+        except (TypeError, ValueError):
+            cap = 30
+        patches = sorted(patches, key=lambda p: p.area_m2, reverse=True)
+        if cap > 0:
+            patches = patches[:cap]
+        diag["total_patches_before_cap"] = total_patches
+        diag["max_patches_per_aoi"] = cap
+        diag["require_confirm"] = bool(settings["require_confirm"])
     except Exception as exc:  # noqa: BLE001
         diag.update({"status": "degraded", "error": f"变化检测失败：{exc}"})
         return [], [obs], [], diag
@@ -744,6 +1093,12 @@ def _analyze_aoi(aoi, target_date: str,
             "layer": patch.layer or "mine_candidate",
             "layer_reason": patch.layer_reason,
             "temporal_confirm": bool(getattr(patch, "temporal_confirm", True)),
+            "track": getattr(patch, "track", "nrt_new"),
+            "dual_track_hit": bool(getattr(patch, "dual_track_hit", False)),
+            "in_remining_zone": bool(getattr(patch, "in_remining_zone", False)),
+            "scenario": (getattr(patch, "scenario", None)
+                         or ("S7" if getattr(patch, "track", "") == "remining_s7"
+                             else None)),
         })
         try:
             from mining_watch import layer_features
@@ -822,6 +1177,9 @@ def _analyze_aoi(aoi, target_date: str,
             "evidence_score": corr["score"],
             "rank_score_continuous": corr.get("rank_score_continuous"),
             "evidence_coverage": corr.get("evidence_coverage"),
+            "track": props.get("track"),
+            "dual_track_hit": props.get("dual_track_hit"),
+            "in_remining_zone": props.get("in_remining_zone"),
             "coverage_label": corr.get("coverage_label"),
             "evidence_family_sources": {
                 fam: ("CDSE S2 L2A" if source == "cdse" else "Earth Search S2 L2A")

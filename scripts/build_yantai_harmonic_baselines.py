@@ -198,8 +198,14 @@ def _verify_existing(out_dir: Path, origin: str) -> dict:
         warnings: list[str] = []
         try:
             with rasterio.open(path, "r+") as ds:
-                if ds.count != harmonic_baseline.N_TERMS + 2:
-                    errors.append(f"波段数 {ds.count} != {harmonic_baseline.N_TERMS + 2}")
+                # 兼容：7=5项(无趋势)+median+mad；8=6项+median+mad；
+                # 9=6项(新版 b1 槽位写 0)+median+mad+n_obs。
+                if ds.count not in (7, 8, 9):
+                    errors.append(f"波段数 {ds.count} 不受支持（应为 7/8/9）")
+                elif ds.count != 9:
+                    warnings.append(
+                        f"{ds.count} 波段：非 9 波段 5 项稳健包（b1=0+n_obs），"
+                        "需在 WP-3 重导统一")
                 crs_text = str(ds.crs or "")
                 if "32651" not in crs_text:
                     warnings.append(f"CRS={crs_text or '缺失'}，期望 EPSG:32651")
@@ -213,7 +219,8 @@ def _verify_existing(out_dir: Path, origin: str) -> dict:
                             origin=origin,
                             terms=json.dumps(list(harmonic_baseline.TERM_NAMES)),
                             model="K2-Huber-harmonic")
-                data = ds.read(harmonic_baseline.N_TERMS + 1)
+                median_band = 5 if ds.count == 7 else 6
+                data = ds.read(median_band + 1)
                 valid_ratio = round(float(np.mean(np.isfinite(data))), 4)
         except Exception as exc:  # noqa: BLE001
             errors.append(str(exc))

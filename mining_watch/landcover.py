@@ -73,6 +73,60 @@ def load_worldcover_grid(
     return arr.astype(np.uint8)
 
 
+def land_mask_from_worldcover(lc: np.ndarray | None) -> np.ndarray | None:
+    """WorldCover 陆地掩膜：剔除水体与瓦片外 nodata，保留滩涂/湿地。"""
+    if lc is None:
+        return None
+    arr = np.asarray(lc)
+    return (arr != 0) & (arr != WATER)
+
+
+def valid_ratio_land(valid: np.ndarray, bbox: list[float], transform,
+                     root: Path = Path("data/landcover"),
+                     lc: np.ndarray | None = None) -> dict:
+    """陆地有效率：分母只算 WorldCover 陆地像元。
+
+    沿海 AOI（penglai）或含水库的 AOI（A_control）用全图分母会被水面
+    系统性压低；验收门禁应看“陆地上有多少像元可用”，同时保留全图口径。
+    lc 可由调用方直接传入，便于单元测试与复用已读出的地类网格。
+    """
+    v = np.asarray(valid, dtype=bool)
+    if v.ndim != 2:
+        raise ValueError("valid 必须是 2D 掩膜")
+    h, w = v.shape
+    if lc is None:
+        lc = load_worldcover_grid(bbox, w, h, transform, root=root)
+    else:
+        lc = np.asarray(lc)
+        if lc.shape != v.shape:
+            raise ValueError(f"lc 形状 {lc.shape} 与 valid {v.shape} 不一致")
+    if lc is None:
+        return {
+            "valid_ratio": float(v.mean()),
+            "valid_ratio_land": None,
+            "valid_ratio_all": float(v.mean()),
+            "land_fraction": None,
+            "denominator": "all_no_worldcover",
+        }
+    land = land_mask_from_worldcover(lc)
+    if land is None or not land.any():
+        return {
+            "valid_ratio": float(v.mean()),
+            "valid_ratio_land": None,
+            "valid_ratio_all": float(v.mean()),
+            "land_fraction": 0.0,
+            "denominator": "all_no_land",
+        }
+    land_valid = float((v & land).sum() / land.sum())
+    return {
+        "valid_ratio": land_valid,
+        "valid_ratio_land": land_valid,
+        "valid_ratio_all": float(v.mean()),
+        "land_fraction": float(land.mean()),
+        "denominator": "land",
+    }
+
+
 def landcover_fractions(classes: np.ndarray, mask: np.ndarray) -> dict:
     """对象内 WorldCover 类别占比；mask 是对象像元布尔数组。"""
     lc = classes[mask]

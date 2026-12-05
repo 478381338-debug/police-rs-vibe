@@ -284,7 +284,9 @@ class MultisourceTest(unittest.TestCase):
                                    "s2:boa_add_offset": -1000})
         fetch.attach_scale_metadata(item)
         out = fetch._apply_reflectance_scale(arr, item)
-        self.assertAlmostEqual(float(out[0, 0]), -0.1, places=5)
+        # DN=0 是填充值、DN=500 换算后 -0.05 属口径异常：均记 NaN，不参与指数计算。
+        self.assertTrue(np.isnan(float(out[0, 0])))
+        self.assertTrue(np.isnan(float(out[0, 1])))
         self.assertAlmostEqual(float(out[0, 2]), 0.1, places=5)
 
     # ------------------------------------------------------------- 高分解封
@@ -428,7 +430,7 @@ class MultisourceTest(unittest.TestCase):
     def test_agent_tools_read_only_unchanged(self):
         from app import agent_tools
 
-        self.assertEqual(len(agent_tools.TOOL_SPECS), 23)
+        self.assertEqual(len(agent_tools.TOOL_SPECS), 27)
         self.assertTrue(all("write" not in name and "create" not in name
                             for name in agent_tools.TOOL_SPECS))
         user = case_store.authenticate("reviewer", "Reviewer@12345")

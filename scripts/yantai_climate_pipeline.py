@@ -1236,10 +1236,11 @@ def run_aoi(
         daily_rows = fetch_daily(aoi, spec, settings, force=force)
 
     scene_file = out_dir / "scene_series.csv"
-    if stage in {"scenes", "all"} or not scene_file.exists():
+    if stage in {"scenes", "all"} or (stage not in {"fetch", "scl"}
+                                      and not scene_file.exists()):
         scene_rows = read_scene_series(aoi, spec, force=force)
     else:
-        scene_rows = _read_scene_csv(scene_file)
+        scene_rows = _read_scene_csv(scene_file) if scene_file.exists() else []
 
     scl_stats: dict[str, dict[str, Any]] = {}
     scl_dir = out_dir / "scl"

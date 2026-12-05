@@ -39,10 +39,11 @@ def _init_ee():
     return gee_common.ee_init()
 
 
-def _load_tasks() -> list[dict]:
-    if not TASK_LOG.is_file():
-        raise SystemExit(f"找不到任务清单：{TASK_LOG}；先运行导出脚本")
-    payload = json.loads(TASK_LOG.read_text(encoding="utf-8"))
+def _load_tasks(path: Path | None = None) -> list[dict]:
+    log = path or TASK_LOG
+    if not log.is_file():
+        raise SystemExit(f"找不到任务清单：{log}；先运行导出脚本")
+    payload = json.loads(log.read_text(encoding="utf-8"))
     tasks = payload.get("tasks") or []
     if not tasks:
         raise SystemExit("任务清单为空")
@@ -113,11 +114,15 @@ def main() -> int:
     parser.add_argument("--wait", action="store_true", help="轮询到全部结束")
     parser.add_argument("--poll", type=int, default=60, help="轮询间隔秒")
     parser.add_argument("--download", action="store_true", help="从 Drive 下载 GeoTIFF")
+    parser.add_argument("--partial", action="store_true",
+                        help="只下载已完成的任务，不等待全部完成")
+    parser.add_argument("--log", type=Path, default=TASK_LOG,
+                        help="任务清单 JSON（默认 data/yantai_harmonic/export_tasks.json）")
     parser.add_argument("--out", type=Path, default=OUT_DIR)
     args = parser.parse_args()
 
     ee = _init_ee()
-    tasks = _load_tasks()
+    tasks = _load_tasks(args.log)
     ids = [task["task_id"] for task in tasks]
     while True:
         try:
@@ -147,14 +152,29 @@ def main() -> int:
     if failed:
         print("[gee] 存在失败任务，先修复再下载。", file=sys.stderr)
         return 1
-    if counts.get("COMPLETED", 0) != len(tasks):
-        print("[gee] 仍有任务未完成，未下载。", file=sys.stderr)
+    completed = {task["task_id"] for task in tasks
+                 if task.get("state") == "COMPLETED"}
+    if not args.partial and counts.get("COMPLETED", 0) != len(tasks):
+        print("[gee] 仍有任务未完成，未下载。可用 --partial 只下载已完成任务。",
+              file=sys.stderr)
         return 1
 
     token = _access_token()
     files = _drive_files(token)
-    wanted = {task["description"] + ".tif" for task in tasks}
-    matched = [item for item in files if item["name"] in wanted]
+    wanted = {task["description"] + ".tif" for task in tasks
+              if (args.partial and task["task_id"] in completed)
+              or not args.partial}
+    # 同名历史导出可能同时存在于 Drive；取 modifiedTime 最新的一份。
+    by_name: dict[str, dict] = {}
+    for item in files:
+        name = item["name"]
+        if name not in wanted:
+            continue
+        current = by_name.get(name)
+        if current is None or str(item.get("modifiedTime") or "") > str(
+                current.get("modifiedTime") or ""):
+            by_name[name] = item
+    matched = list(by_name.values())
     print(f"[gee] Drive 命中 {len(matched)}/{len(tasks)} 个文件")
     args.out.mkdir(parents=True, exist_ok=True)
     for item in sorted(matched, key=lambda row: row["name"]):

@@ -1,8 +1,11 @@
 """GEE 谐波基线参数包批量导出（Python API）。
 
-与 `export_yantai_harmonic_packs.js` 逐行等价，只是把 Code Editor 的 18 次
-人工 Run 换成一次命令行提交：9 个 AOI（8 个业务区 + A_control 农田负对照）
-× 2 个指数（BSI/NDVI）。
+与 `export_yantai_harmonic_packs.js` 逐行对应，只是把 Code Editor 的
+人工 Run 换成一次命令行提交：11 个 AOI（8 个业务区 + A_control 农田负对照
++ mining_belt 召回区 + penglai_core 内陆采石核心）× 2 个指数（BSI/NDVI）。
+
+新版默认 5 项纯季节 + TALWAR 稳健回归 + n_obs 掩膜（9 波段），消除 b1 线性
+外推；旧版 6 项 OLS 可用 `--trend linear` 复现，仅作 A/B 对照。
 
 输出仍在 Google Drive，下载后放入 data/yantai_harmonic/，再执行：
   .venv\\Scripts\\python.exe scripts\\build_yantai_harmonic_baselines.py --verify-existing
@@ -37,12 +40,13 @@ from scripts.gee import gee_common  # noqa: E402
 
 TWO_PI = 2.0 * math.pi
 TERMS = ["b0", "b1", "cos1", "sin1", "cos2", "sin2"]
+TERMS_SEASONAL = ["b0", "cos1", "sin1", "cos2", "sin2"]
 SCALE_M = 20
 CRS = "EPSG:32651"
 TASK_LOG = ROOT / "data" / "yantai_harmonic" / "export_tasks.json"
 
-# 9 个 AOI：5 个陆地矿区 + 3 条河道 + A_control 农田负对照。
-# 与 export_yantai_harmonic_packs.js 保持一致；A_control 用于 Stage 2 误报评测。
+# 10 个 AOI：5 个陆地矿区 + 3 条河道 + A_control 农田负对照 + mining_belt 召回区。
+# 与 export_yantai_harmonic_packs.js 保持一致；后两者仅评测使用。
 AOIS = [
     {"id": "zhaoyuan", "bbox": [120.30, 37.25, 120.52, 37.45], "is_river": False},
     {"id": "laizhou", "bbox": [119.85, 37.10, 120.10, 37.30], "is_river": False},
@@ -53,21 +57,30 @@ AOIS = [
     {"id": "wulonghe", "bbox": [120.55, 36.85, 120.85, 37.05], "is_river": True},
     {"id": "dagujiahe", "bbox": [121.10, 37.30, 121.35, 37.55], "is_river": True},
     {"id": "A_control", "bbox": [120.06, 37.40, 120.13, 37.47], "is_river": False},
+    {"id": "mining_belt", "bbox": [120.15, 37.08, 120.36, 37.21], "is_river": False},
+    {"id": "penglai_core", "bbox": [120.72, 37.78, 120.80, 37.84], "is_river": False},
 ]
 
 
-def predictors(ee, image, origin: str):
-    """[1, t, cos(2πt), sin(2πt), cos(4πt), sin(4πt)]，与本地设计矩阵一致。"""
+def predictors(ee, image, origin: str, trend: str = "zero"):
+    """设计矩阵：零趋势 [1,cos1,sin1,cos2,sin2] 或线性 [1,t,...]。
+
+    3 年短基线向 2025 外推 b1*t 会漂 0.1–0.2；默认零趋势（b1 槽位写 0），
+    与本地 harmonic_baseline.predict(trend_mode="zero") 语义一致。
+    """
     t = ee.Number(image.date().difference(ee.Date(origin), "day")).divide(365.25)
     angle = t.multiply(TWO_PI)
-    return ee.Image.cat([
-        ee.Image.constant(1).toDouble(),
-        ee.Image.constant(t).toDouble(),
+    terms = TERMS if trend == "linear" else TERMS_SEASONAL
+    cols = [ee.Image.constant(1).toDouble()]
+    if trend == "linear":
+        cols.append(ee.Image.constant(t).toDouble())
+    cols.extend([
         ee.Image.constant(angle.cos()).toDouble(),
         ee.Image.constant(angle.sin()).toDouble(),
         ee.Image.constant(angle.multiply(2).cos()).toDouble(),
         ee.Image.constant(angle.multiply(2).sin()).toDouble(),
-    ]).rename(TERMS)
+    ])
+    return ee.Image.cat(cols).rename(terms)
 
 
 def mask_baseline(ee, image, is_river: bool):
@@ -104,15 +117,29 @@ def baseline_collection(ee, spec: dict, start: str, end: str):
             .map(lambda img: add_indices(ee, mask_baseline(ee, img, spec["is_river"]))))
 
 
-def fit_pack(ee, collection, band: str, origin: str):
-    """逐像元 6 项线性回归；缺测像元保持 NaN，不补 0。"""
+def fit_pack(ee, collection, band: str, origin: str,
+             trend: str = "zero", min_obs: int = 18):
+    """逐像元 K=2 稳健谐波回归；缺测像元保持 NaN，不补 0。
+
+    默认 5 项纯季节（b1 槽位写 0）+ TALWAR 稳健回归；第 9 波段 n_obs
+    记录基线有效观测数，少于 min_obs 的像元整包置 NaN。旧版 6 项 OLS
+    可用 --trend linear 复现，仅作对照。
+    """
+    terms = TERMS if trend == "linear" else TERMS_SEASONAL
     stack = collection.map(
-        lambda image: predictors(ee, image, origin).addBands(image.select(band)))
-    regression = stack.reduce(ee.Reducer.linearRegression(numX=6, numY=1))
-    coef = regression.select("coefficients").arrayProject([0]).arrayFlatten([TERMS])
+        lambda image: predictors(ee, image, origin, trend).addBands(
+            image.select(band)))
+    regression = stack.reduce(
+        ee.Reducer.robustLinearRegression(numX=len(terms), numY=1))
+    coef = regression.select("coefficients").arrayProject([0]).arrayFlatten([terms])
+    if trend != "linear":
+        # 保持 6 项波段布局，b1=0；本地 predict() 无需区分新旧包。
+        coef = (coef.select(["b0"])
+                .addBands(ee.Image.constant(0).rename("b1").toDouble())
+                .addBands(coef.select(["cos1", "sin1", "cos2", "sin2"])))
 
     def predict(image):
-        return predictors(ee, image, origin).multiply(coef).reduce(
+        return predictors(ee, image, origin, "linear").multiply(coef).reduce(
             ee.Reducer.sum()).rename(band + "_hat")
 
     residuals = collection.map(
@@ -121,8 +148,11 @@ def fit_pack(ee, collection, band: str, origin: str):
     resid_mad = residuals.map(
         lambda image: image.subtract(resid_median).abs().rename("resid_abs")
     ).reduce(ee.Reducer.median()).rename("resid_mad")
-    # 8 波段顺序必须与 harmonic_baseline.read_parameter_pack 一致。
-    return coef.addBands(resid_median).addBands(resid_mad)
+    n_obs = collection.select(band).count().rename("n_obs")
+    enough = n_obs.gte(int(min_obs))
+    # 9 波段顺序：[b0,b1,cos1,sin1,cos2,sin2,resid_median,resid_mad,n_obs]
+    return (coef.updateMask(enough).addBands(resid_median.updateMask(enough))
+            .addBands(resid_mad.updateMask(enough)).addBands(n_obs))
 
 
 def _write_log(rows: list[dict], path: Path) -> None:
@@ -142,7 +172,11 @@ def main() -> int:
     parser.add_argument("--scale", type=int, default=SCALE_M)
     parser.add_argument("--crs", default=CRS)
     parser.add_argument("--indexes", default="bsi,ndvi")
-    parser.add_argument("--aois", default="", help="逗号分隔；默认全部 9 个（含 A_control）")
+    parser.add_argument("--aois", default="", help="逗号分隔；默认全部 10 个（含评测区）")
+    parser.add_argument("--trend", choices=["zero", "linear"], default="zero",
+                        help="zero=5项纯季节稳健回归（默认）；linear=旧6项OLS对照")
+    parser.add_argument("--min-obs", type=int, default=18,
+                        help="基线有效观测数下限，低于此值整包置 NaN")
     parser.add_argument("--dry-run", action="store_true", help="只建图校验，不建任务")
     parser.add_argument("--no-start", action="store_true", help="创建任务但不启动")
     parser.add_argument("--wait", action="store_true", help="轮询任务状态直到结束")
@@ -167,7 +201,8 @@ def main() -> int:
         region = ee.Geometry.Rectangle(spec["bbox"])
         for index in indexes:
             band = index.upper()
-            pack = fit_pack(ee, collection, band, args.origin).toFloat()
+            pack = fit_pack(ee, collection, band, args.origin,
+                            trend=args.trend, min_obs=args.min_obs).toFloat()
             description = f"harmonic_baseline_{spec['id']}_{index}"
             if args.dry_run:
                 names = pack.bandNames().getInfo()

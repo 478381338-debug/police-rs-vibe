@@ -287,13 +287,19 @@ class NrtClosureTest(unittest.TestCase):
                                "swir22": 0.10}.items()
         }
         bands["scl"] = scl
+        # 陆地掩膜只保留 4/5/7（排除 6 水体）：只有 SCL 5 有效，
+        # scene1 的 6/8 均无效 → 回退到 scene0 的 5，无有效值置 0。
         merged, _idx = yantai_nrt._composite_bands({"bands": bands})
         out = merged["scl"]
         self.assertTrue(np.issubdtype(out.dtype, np.integer),
                         f"SCL 必须是整数类别码，实际 {out.dtype}")
         self.assertFalse(np.any(out == 5.5), "离散分类码不得出现 5.5")
-        self.assertEqual(out.tolist(), [[6, 5], [6, 6]],
-                         "应取最新有效景；无效像元回退到更早有效值")
+        self.assertEqual(out.tolist(), [[5, 5], [0, 0]],
+                         "陆地口径：取最新有效景；无效像元回退到更早有效值")
+        # 河道口径额外保留 SCL 6 水体，逐像元取最新有效景。
+        river, _ridx = yantai_nrt._composite_bands({"bands": bands}, channel="river")
+        self.assertEqual(river["scl"].tolist(), [[6, 5], [6, 6]],
+                         "河道口径：水体 6 有效时应取最新景")
 
     def test_cdse_first_slot_gate_failure_deactivates_l1(self):
         feature = {

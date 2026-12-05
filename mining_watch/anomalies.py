@@ -71,6 +71,10 @@ class Patch:
     ae_cosine_dist: float | None = None
     hist_bare_years: float | None = None
     temporal_confirm: bool = True
+    track: str = "nrt_new"
+    scenario: str | None = None
+    dual_track_hit: bool = False
+    in_remining_zone: bool = False
 
     def as_properties(self) -> dict[str, Any]:
         return {
@@ -100,6 +104,10 @@ class Patch:
             "ae_cosine_dist": self.ae_cosine_dist,
             "hist_bare_years": self.hist_bare_years,
             "temporal_confirm": self.temporal_confirm,
+            "track": self.track,
+            "scenario": self.scenario,
+            "dual_track_hit": self.dual_track_hit,
+            "in_remining_zone": self.in_remining_zone,
         }
 
 
@@ -117,13 +125,17 @@ def detect_patches(
     hist_bare_years: np.ndarray | None = None,
     z_override: np.ndarray | None = None,
     confirm_mask: np.ndarray | None = None,
+    require_confirm: bool = False,
+    zone_mask: np.ndarray | None = None,
 ) -> list[Patch]:
     """对单期“当期指数”与“基线指数”做变化检测。
 
     dyn_crops/slope_deg/tpi/ae_cosine_dist/hist_bare_years 为可选 L2/L3/L5/L6
     槽位栅格，缺失时传 None，判定退回静态 WorldCover 口径。
     z_override 为谐波基线给出的分层残差 z（替代整幅图 robust_z）；
-    confirm_mask 为增量 CUSUM 的跨景确认掩膜，仅作“单期观察/持续确认”标注。
+    confirm_mask 为增量 CUSUM 的跨景确认掩膜。require_confirm=True 时用它
+    过滤候选（多景确认模式）；False 时只写 temporal_confirm 软标注。
+    zone_mask 为可选空间门控（如 remining_zone），仅在掩膜内检测。
     """
     bsi_now, bsi_base = idx_now["bsi"], idx_base["bsi"]
     ndvi_now, ndvi_base = idx_now["ndvi"], idx_base["ndvi"]
@@ -134,6 +146,8 @@ def detect_patches(
         & np.isfinite(bsi_base)
         & np.isfinite(ndvi_now)
         & np.isfinite(ndvi_base)
+        & (np.abs(bsi_now) <= 1.0) & (np.abs(bsi_base) <= 1.0)
+        & (np.abs(ndvi_now) <= 1.0) & (np.abs(ndvi_base) <= 1.0)
     )
 
     delta = bsi_now - bsi_base
@@ -151,6 +165,12 @@ def detect_patches(
         & (idx_now["mndwi"] <= thr.max_mndwi)
         & (z > thr.z)
     )
+    if (require_confirm and confirm_mask is not None
+            and np.shape(confirm_mask) == cand.shape):
+        cand = cand & np.asarray(confirm_mask, dtype=bool)
+    if (zone_mask is not None
+            and np.shape(zone_mask) == cand.shape):
+        cand = cand & np.asarray(zone_mask, dtype=bool)
     if not cand.any():
         return []
 
