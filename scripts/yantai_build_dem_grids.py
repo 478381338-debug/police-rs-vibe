@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
-import os
 import sys
 import urllib.request
 from datetime import date
@@ -73,7 +72,7 @@ def _mosaic(paths: list[Path]):
 
 def _reproject(dem: np.ndarray, transform, crs):
     import rasterio
-    from rasterio.warp import Resampling, calculate_default_transform, reproject
+    from rasterio.warp import Resampling, reproject
     from rasterio.transform import from_origin
 
     left, bottom, right, top = rasterio.warp.transform_bounds(

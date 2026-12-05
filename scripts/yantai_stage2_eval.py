@@ -74,16 +74,18 @@ def _load_items(run: Path) -> list[dict]:
         return _read_features(run)
     candidates: list[dict] = []
     events: list[dict] = []
+    found = False
     for name in ("candidates.geojson", "events_snapshot.json"):
         path = run / name
         if not path.is_file():
             continue
+        found = True
         rows = _read_features(path)
         if name.startswith("candidates"):
             candidates = rows
         else:
             events = rows
-    if not candidates and not events:
+    if not found:
         raise SystemExit(f"{run} 下找不到 events_snapshot.json 或 candidates.geojson")
     by_id: dict[str, dict] = {}
     order: list[str] = []
@@ -648,9 +650,15 @@ def evaluate(baseline: list[dict], harmonic: list[dict], k: int, radius_m: float
     best_redundancy = [value for value in
                        (redundancy["total"]["area"], redundancy["net_mine"]["area"])
                        if value is not None]
+    redundancy_applicable = (base_primary["business_count"] > 0
+                             or base_primary["business_area_ha"] > 0)
     checks = {
         "a_control_reduction_ge_50pct": {
             "value": control_reduction,
+            "status": ("evaluated"
+                       if (base_summary["a_control_count"] > 0
+                           or harm_summary["a_control_count"] > 0)
+                       else "not_applicable"),
             "pass": (not control_reduction["degraded_aoi"]
                      and not control_reduction["fallback_aoi"]
                      and control_reduction["area"] is not None
@@ -660,7 +668,11 @@ def evaluate(baseline: list[dict], harmonic: list[dict], k: int, radius_m: float
         },
         "nrt_redundancy_ge_60pct": {
             "value": redundancy,
-            "pass": bool(best_redundancy) and max(best_redundancy) >= 0.60,
+            "status": ("evaluated" if redundancy_applicable
+                       else "not_applicable"),
+            "pass": (True if not redundancy_applicable else
+                     (bool(best_redundancy)
+                      and max(best_redundancy) >= 0.60)),
         },
         "known_sites_topk_recall_100pct": {
             "value": recall,
@@ -750,8 +762,17 @@ def aggregate_reports(paths: list[Path]) -> dict:
             "checks": {key: bool((value or {}).get("pass"))
                        for key, value in checks.items()
                        if isinstance(value, dict) and "pass" in value},
+            "check_status": {key: str((value or {}).get("status") or "evaluated")
+                             for key, value in checks.items()
+                             if isinstance(value, dict) and "pass" in value},
         }
         rows.append(row)
+        statuses = row.get("check_status") or {}
+        if statuses.get("a_control_reduction_ge_50pct") == "not_applicable":
+            row["control_area"] = row["control_count"] = None
+        if statuses.get("nrt_redundancy_ge_60pct") == "not_applicable":
+            row["net_area"] = row["net_count"] = None
+            row["total_area"] = row["total_count"] = None
         for aoi, value in (report.get("valid_ratios") or {}).items():
             valid_matrix.setdefault(aoi, {})[date] = value
 
@@ -765,8 +786,12 @@ def aggregate_reports(paths: list[Path]) -> dict:
                                                if row["control_area"] is not None
                                                else 9.9))
     pass_counts: dict[str, int] = {}
+    applicable_counts: dict[str, int] = {}
     for row in rows:
         for key, passed in row["checks"].items():
+            if row["check_status"].get(key) == "not_applicable":
+                continue
+            applicable_counts[key] = applicable_counts.get(key, 0) + 1
             pass_counts[key] = pass_counts.get(key, 0) + (1 if passed else 0)
     return {
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -789,8 +814,10 @@ def aggregate_reports(paths: list[Path]) -> dict:
         },
         "valid_ratio_matrix": valid_matrix,
         "checks_pass_counts": pass_counts,
+        "checks_applicable_counts": applicable_counts,
         "checks_all_pass": {
-            key: count == len(rows) for key, count in pass_counts.items()},
+            key: pass_counts[key] == applicable_counts.get(key, 0)
+            for key in pass_counts},
     }
 
 

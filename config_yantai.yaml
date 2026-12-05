@@ -46,6 +46,7 @@ nrt:
   min_valid_ratio: 0.80
   remining_zone: true       # 轨 2 复采/扩边：无泄漏 remining_zone 内 S7 检测
   remining_require_terrain: true  # L5 未到位时宁可不启用轨 2，避免平原农田误入
+  s7_min_area_m2: 5000      # S7 小图斑中位仅 0.28–0.32 ha；0.5 ha 起报压碎斑
 
 resolution: 20           # 输出分辨率（米）
 out_dir: out

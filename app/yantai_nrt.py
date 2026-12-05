@@ -36,6 +36,9 @@ MULTI_BASE = config.DATA / "yantai_multisource"
 GEE_INBOX = config.DATA / "yantai_gee" / "inbox"
 GSCLOUD_INBOX = config.DATA / "yantai_gscloud" / "inbox"
 HARMONIC_DIR = config.DATA / "yantai_harmonic"
+# 评测可指定独立 CUSUM 状态目录，避免并行日期/生产状态互相污染。
+CUSUM_STATE_DIR = Path(os.environ.get("POLICE_YANTAI_CUSUM_STATE_DIR")
+                       or HARMONIC_DIR / "state")
 
 _JOBS: dict[str, dict] = {}
 _JOB_LOCK = threading.Lock()
@@ -731,6 +734,8 @@ def _analyze_aoi(aoi, target_date: str,
     baseline_pick: list[dict] = []
     z_override = None
     confirm_mask = None
+    bias: Any = 0.0
+    bias_ndvi: Any = 0.0
     idx_base: dict[str, Any] | None = None
     if harmonic_used:
         try:
@@ -796,6 +801,10 @@ def _analyze_aoi(aoi, target_date: str,
                     strata = None
             bias, bias_diag = _scene_bias(
                 r_bsi, valid_now, settings["scene_debias"], strata)
+            r_ndvi = (np.asarray(idx_now["ndvi"], dtype="float64")
+                      - np.asarray(idx_base["ndvi"], dtype="float64"))
+            bias_ndvi, bias_ndvi_diag = _scene_bias(
+                r_ndvi, valid_now, settings["scene_debias"], strata)
             scale = harmonic_baseline.residual_scale(
                 packs["bsi"], min_mad=settings["min_mad"],
                 shrink_alpha=shrink_alpha, bg_mad=bg_mad,
@@ -807,7 +816,7 @@ def _analyze_aoi(aoi, target_date: str,
             delta = idx_now["bsi"] - idx_base["bsi"]
             drop = idx_base["ndvi"] - idx_now["ndvi"]
 
-            state_path = HARMONIC_DIR / "state" / f"{aoi.key}_cusum_state.npz"
+            state_path = CUSUM_STATE_DIR / f"{aoi.key}_cusum_state.npz"
             state = harmonic_baseline.CusumState.load(
                 state_path, shape=z_bsi.shape)
             if tuple(state.s.shape) != tuple(np.shape(z_bsi)):
@@ -841,6 +850,7 @@ def _analyze_aoi(aoi, target_date: str,
                 "cusum_confirmed_px": int(confirmed.sum()),
                 "strong_single_scene_px": strong_px,
                 "harmonic_scene_bias_bsi": bias_diag,
+                "harmonic_scene_bias_ndvi": bias_ndvi_diag,
                 "harmonic_min_mad": settings["min_mad"],
                 "harmonic_shrink_alpha": shrink_alpha,
                 "harmonic_max_mad": (None if max_mad is None
@@ -965,6 +975,7 @@ def _analyze_aoi(aoi, target_date: str,
             cfg.thresholds, landcover=lc_grid, z_override=z_override,
             confirm_mask=confirm_mask,
             require_confirm=bool(settings["require_confirm"]),
+            delta_bias=bias, drop_bias=bias_ndvi,
             **patch_layers,
         )
         for patch in patches:
@@ -1006,12 +1017,14 @@ def _analyze_aoi(aoi, target_date: str,
                     delta_bsi=float(pack7["delta_bsi"]),
                     ndvi_drop=float(pack7["ndvi_drop"]),
                     z=float(pack7["z"]),
-                    min_area_m2=float(pack7["min_area_m2"]),
+                    min_area_m2=float((getattr(cfg, "nrt", None) or {}).get(
+                        "s7_min_area_m2", pack7["min_area_m2"])),
                 )
                 secondary = anomalies.detect_patches(
                     idx_now, idx_base, target_stack["transform"],
                     target_stack["crs"], thr7, landcover=lc_grid,
                     z_override=z_override, zone_mask=zone_mask,
+                    delta_bias=bias, drop_bias=bias_ndvi,
                     **patch_layers,
                 )
                 for patch in secondary:
@@ -1100,6 +1113,9 @@ def _analyze_aoi(aoi, target_date: str,
                          or ("S7" if getattr(patch, "track", "") == "remining_s7"
                              else None)),
         })
+        if props["track"] == "remining_s7":
+            # 让证据路由器按复采/扩边（S7）权重，而不是默认 S1。
+            props["reexploitation"] = True
         try:
             from mining_watch import layer_features
 

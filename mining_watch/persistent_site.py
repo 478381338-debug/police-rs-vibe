@@ -85,9 +85,11 @@ class PersistentSite:
     as_dict: dict
 
     def as_feature(self) -> dict:
+        from shapely.geometry import mapping
+
         return {
             "type": "Feature",
-            "geometry": self.geometry,
+            "geometry": mapping(self.geometry),
             "properties": {
                 "id": self.site_id,
                 "track": "persistent_site",

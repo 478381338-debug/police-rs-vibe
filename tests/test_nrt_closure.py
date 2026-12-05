@@ -422,6 +422,23 @@ class NrtClosureTest(unittest.TestCase):
                                places=3)
         self.assertIn("仅光学", cs["coverage_label"])
 
+    def test_track_prior_boosts_dual_track_within_five_points(self):
+        base = {
+            "id": "TRACK-1", "observed_at": "2026-12-01",
+            "delta_bsi": 0.16, "r_bsi": 0.16, "z_bsi": 2.0,
+            "area_ha": 0.6, "area_m2_utm32651": 6000,
+            "valid_frac": 0.92, "channel": "land",
+            "layer": "mine_candidate",
+        }
+        plain = evidence.score_candidate(dict(base), as_of="2026-12-01")
+        boosted = evidence.score_candidate(
+            {**base, "dual_track_hit": True, "in_remining_zone": True,
+             "temporal_confirm": True}, as_of="2026-12-01")
+        diff = (boosted["corroboration"]["rank_score_continuous"]
+                - plain["corroboration"]["rank_score_continuous"])
+        self.assertGreater(diff, 0.0)
+        self.assertLessEqual(diff, 5.0)
+
     def test_gee_ingest_failure_rolls_back_dir(self):
         with mock.patch.object(config, "DATA", self.tmp):
             inbox_root = self.tmp / "yantai_gee" / "inbox"

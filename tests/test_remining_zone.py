@@ -7,8 +7,10 @@ from types import SimpleNamespace
 import numpy as np
 from shapely.geometry import box
 
-from mining_watch import remining_zone
+from mining_watch import anomalies, remining_zone
 from mining_watch.harmonic_baseline import HarmonicFit
+from mining_watch.settings import Thresholds
+from rasterio.transform import Affine
 
 
 def _fit(shape=(20, 20), bsi_b0=0.0, ndvi_b0=0.4,
@@ -94,6 +96,25 @@ class ReminingZoneTest(unittest.TestCase):
         self.assertTrue(primary.dual_track_hit)
         self.assertEqual(info["duplicates"], 1)
         self.assertEqual([p.patch_id for p in merged], [1, 2])
+
+    def test_scene_bias_applies_to_delta_and_drop_gates(self):
+        shape = (10, 10)
+        ones = np.ones(shape, dtype=bool)
+        zeros = np.zeros(shape, dtype="float64")
+        idx_now = {"bsi": np.full(shape, 0.30), "ndvi": np.full(shape, 0.30),
+                   "mndwi": zeros, "ndbi": zeros, "iron": zeros, "valid": ones}
+        idx_base = {"bsi": np.full(shape, 0.10), "ndvi": np.full(shape, 0.50),
+                    "valid": ones}
+        thr = Thresholds(delta_bsi=0.15, ndvi_drop=0.15, bsi_abs=0.10,
+                         z=0.0, min_area_m2=0.0, max_mndwi=1.0)
+        transform = Affine(20, 0, 500000, 0, -20, 4100000)
+        z = np.full(shape, 5.0)
+        self.assertTrue(anomalies.detect_patches(
+            idx_now, idx_base, transform, "EPSG:32651", thr, z_override=z))
+        # 整景偏移 0.10/0.15 扣除后，delta/drop 均低于阈值。
+        self.assertEqual(anomalies.detect_patches(
+            idx_now, idx_base, transform, "EPSG:32651", thr, z_override=z,
+            delta_bias=0.10, drop_bias=0.15), [])
 
 
 if __name__ == "__main__":

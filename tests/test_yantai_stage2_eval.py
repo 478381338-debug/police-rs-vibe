@@ -1,10 +1,12 @@
 """Stage 2 评测脚本回归：A_control 下降、冗余压缩、KNOWN_SITES Top-K 召回。"""
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from scripts.yantai_stage2_eval import (KNOWN_SITES, _boundary_distance_m,
-                                         evaluate)
+                                         _load_items, evaluate)
 
 
 def _item(event_id: str, lon: float, lat: float, area_ha: float,
@@ -83,6 +85,19 @@ class Stage2EvalTest(unittest.TestCase):
         self.assertEqual(check["value"]["area"], 1.0)
         self.assertEqual(check["value"]["count"], 1.0)
         self.assertTrue(check["pass"])
+
+    def test_zero_baseline_redundancy_is_not_applicable(self):
+        report = evaluate([], [_mine(0)], k=10, radius_m=500.0)
+        check = report["checks"]["nrt_redundancy_ge_60pct"]
+        self.assertEqual(check["status"], "not_applicable")
+        self.assertTrue(check["pass"])
+
+    def test_empty_run_is_valid_zero_candidate_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "candidates.geojson"
+            path.write_text('{"type":"FeatureCollection","features":[]}',
+                            encoding="utf-8")
+            self.assertEqual(_load_items(Path(tmp)), [])
 
     def test_aoi_field_beats_bbox_for_control_attribution(self):
         # 质心落在 A_control bbox 内，但 aoi 明确是业务区 → 不得算负对照。

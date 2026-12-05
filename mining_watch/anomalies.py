@@ -127,6 +127,8 @@ def detect_patches(
     confirm_mask: np.ndarray | None = None,
     require_confirm: bool = False,
     zone_mask: np.ndarray | None = None,
+    delta_bias: np.ndarray | float = 0.0,
+    drop_bias: np.ndarray | float = 0.0,
 ) -> list[Patch]:
     """对单期“当期指数”与“基线指数”做变化检测。
 
@@ -136,6 +138,8 @@ def detect_patches(
     confirm_mask 为增量 CUSUM 的跨景确认掩膜。require_confirm=True 时用它
     过滤候选（多景确认模式）；False 时只写 temporal_confirm 软标注。
     zone_mask 为可选空间门控（如 remining_zone），仅在掩膜内检测。
+    delta_bias/drop_bias 为本景整景偏移（BSI 残差中值 / NDVI 残差中值），
+    从 delta_bsi 与 ndvi_drop 中扣除，避免整景物候/大气偏移吃掉阈值。
     """
     bsi_now, bsi_base = idx_now["bsi"], idx_base["bsi"]
     ndvi_now, ndvi_base = idx_now["ndvi"], idx_base["ndvi"]
@@ -150,8 +154,8 @@ def detect_patches(
         & (np.abs(ndvi_now) <= 1.0) & (np.abs(ndvi_base) <= 1.0)
     )
 
-    delta = bsi_now - bsi_base
-    drop = ndvi_base - ndvi_now
+    delta = bsi_now - bsi_base - np.asarray(delta_bias, dtype="float64")
+    drop = ndvi_base - ndvi_now + np.asarray(drop_bias, dtype="float64")
     if z_override is not None and np.shape(z_override) == np.shape(delta):
         z = np.asarray(z_override, dtype="float32")
     else:

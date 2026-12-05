@@ -111,6 +111,9 @@ def _apply_overrides(cfg, args) -> dict:
             "on", "1", "true", "yes")
         nrt["remining_require_terrain"] = required
         applied["nrt.remining_require_terrain"] = required
+    if _get("s7_min_area") is not None:
+        nrt["s7_min_area_m2"] = float(_get("s7_min_area"))
+        applied["nrt.s7_min_area_m2"] = float(_get("s7_min_area"))
     cfg.nrt = nrt
     max_patches = _get("max_patches")
     if max_patches is not None:
@@ -141,7 +144,7 @@ def _run_mode(mode: str, date: str, aois: list[str], out_root: Path,
 
     if mode != "same-date" and not keep_state:
         # 评测 A/B 必须从零 CUSUM 开始，否则会带入上一目标日的确认像元。
-        state_dir = yantai_nrt.HARMONIC_DIR / "state"
+        state_dir = yantai_nrt.CUSUM_STATE_DIR
         removed = []
         for aoi in selected:
             for path in state_dir.glob(f"{aoi.key}_cusum_state.npz"):
@@ -233,6 +236,8 @@ def main() -> int:
     parser.add_argument("--remining-zone", default=None, choices=["on", "off"])
     parser.add_argument("--remining-require-terrain", default=None,
                         choices=["on", "off"])
+    parser.add_argument("--s7-min-area", type=float, default=None,
+                        help="S7 轨最小图斑面积 m²（默认 5000）")
     parser.add_argument("--z-clip", type=float, default=None)
     parser.add_argument("--scene-debias", default=None,
                         choices=["off", "global_median", "stratified_lc_median"])
@@ -262,6 +267,7 @@ def main() -> int:
         "max_mad_percentile": args.max_mad_percentile,
         "remining_zone": args.remining_zone,
         "remining_require_terrain": args.remining_require_terrain,
+        "s7_min_area": args.s7_min_area,
         "z_clip": args.z_clip, "scene_debias": args.scene_debias,
         "trend_mode": args.trend_mode, "trend_end": args.trend_end,
         "cusum_k": args.cusum_k, "cusum_h": args.cusum_h,
