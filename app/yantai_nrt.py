@@ -172,7 +172,9 @@ def _search_items(bbox: list[float], date_from: str, date_to: str,
         if fetcher.client_id and fetcher.client_secret:
             items = fetcher.search(bbox, f"{date_from}/{date_to}", max_cloud=max_cloud)
             items = _prefer_public_assets(items, bbox, date_from, date_to, max_cloud)
-            return items, "cdse", errors
+            if items:
+                return items, "cdse", errors
+            errors.append("CDSE 无可用景（常见于 2024 及更早基线），回退 Earth Search")
         errors.append("未配置 CDSE 凭据，使用 Earth Search")
     except Exception as exc:  # noqa: BLE001
         errors.append(f"CDSE 检索失败：{exc}")
