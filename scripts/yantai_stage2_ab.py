@@ -97,6 +97,11 @@ def _apply_overrides(cfg, args) -> dict:
     if _get("allow_single_scene_strong"):
         harmonic["allow_single_scene_strong"] = True
         applied["harmonic.allow_single_scene_strong"] = True
+    if _get("scene_debias_gates") is not None:
+        enabled = str(_get("scene_debias_gates")).lower() in (
+            "on", "1", "true", "yes")
+        harmonic["scene_debias_gates"] = enabled
+        applied["harmonic.scene_debias_gates"] = enabled
     if _get("require_confirm"):
         harmonic["require_confirm"] = True
         applied["harmonic.require_confirm"] = True
@@ -241,6 +246,9 @@ def main() -> int:
     parser.add_argument("--z-clip", type=float, default=None)
     parser.add_argument("--scene-debias", default=None,
                         choices=["off", "global_median", "stratified_lc_median"])
+    parser.add_argument("--scene-debias-gates", default=None,
+                        choices=["on", "off"],
+                        help="是否把整景偏移也扣到 delta/ndvi 门控（默认 off）")
     parser.add_argument("--trend-mode", default=None,
                         choices=["raw", "clamp", "zero"])
     parser.add_argument("--trend-end", default=None)
@@ -269,6 +277,7 @@ def main() -> int:
         "remining_require_terrain": args.remining_require_terrain,
         "s7_min_area": args.s7_min_area,
         "z_clip": args.z_clip, "scene_debias": args.scene_debias,
+        "scene_debias_gates": args.scene_debias_gates,
         "trend_mode": args.trend_mode, "trend_end": args.trend_end,
         "cusum_k": args.cusum_k, "cusum_h": args.cusum_h,
         "confirm_scenes": args.confirm_scenes,

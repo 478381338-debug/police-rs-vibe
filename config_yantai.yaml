@@ -30,6 +30,7 @@ harmonic:
   max_mad_percentile: 75 # 用同 AOI 有效陆地 resid_mad P75 封顶，抑制矿点自污染
   z_clip: 12.0           # 单景 z 限幅，保护 CUSUM 状态
   scene_debias: global_median   # off | global_median | stratified_lc_median
+  scene_debias_gates: false     # 实验：把整景偏移也扣到 delta/ndvi 门控；默认关闭
   trend_mode: clamp      # raw | clamp | zero；clamp 把 b1 只外推到基线期末
   trend_end: "2024-12-31"
   cusum_k: 0.5

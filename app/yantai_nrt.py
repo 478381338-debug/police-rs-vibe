@@ -567,6 +567,7 @@ def _harmonic_settings(cfg) -> dict:
         "z_clip": (float(raw["z_clip"]) if raw.get("z_clip") not in (None, "")
                    else None),
         "scene_debias": str(raw.get("scene_debias", "global_median")),
+        "scene_debias_gates": bool(raw.get("scene_debias_gates", False)),
         "trend_mode": str(raw.get("trend_mode", "clamp")),
         "trend_end": str(raw.get("trend_end", "2024-12-31")),
         "cusum_k": float(raw.get("cusum_k", 0.5)),
@@ -805,6 +806,10 @@ def _analyze_aoi(aoi, target_date: str,
                       - np.asarray(idx_base["ndvi"], dtype="float64"))
             bias_ndvi, bias_ndvi_diag = _scene_bias(
                 r_ndvi, valid_now, settings["scene_debias"], strata)
+            # 门控去偏为实验开关：默认只用 z 去偏，避免整景偏移放大相对异常。
+            gate_bias = bias if settings.get("scene_debias_gates") else 0.0
+            gate_bias_ndvi = (bias_ndvi if settings.get("scene_debias_gates")
+                              else 0.0)
             scale = harmonic_baseline.residual_scale(
                 packs["bsi"], min_mad=settings["min_mad"],
                 shrink_alpha=shrink_alpha, bg_mad=bg_mad,
@@ -851,6 +856,8 @@ def _analyze_aoi(aoi, target_date: str,
                 "strong_single_scene_px": strong_px,
                 "harmonic_scene_bias_bsi": bias_diag,
                 "harmonic_scene_bias_ndvi": bias_ndvi_diag,
+                "harmonic_scene_debias_gates": bool(
+                    settings.get("scene_debias_gates")),
                 "harmonic_min_mad": settings["min_mad"],
                 "harmonic_shrink_alpha": shrink_alpha,
                 "harmonic_max_mad": (None if max_mad is None
@@ -975,7 +982,7 @@ def _analyze_aoi(aoi, target_date: str,
             cfg.thresholds, landcover=lc_grid, z_override=z_override,
             confirm_mask=confirm_mask,
             require_confirm=bool(settings["require_confirm"]),
-            delta_bias=bias, drop_bias=bias_ndvi,
+            delta_bias=gate_bias, drop_bias=gate_bias_ndvi,
             **patch_layers,
         )
         for patch in patches:
@@ -1024,7 +1031,7 @@ def _analyze_aoi(aoi, target_date: str,
                     idx_now, idx_base, target_stack["transform"],
                     target_stack["crs"], thr7, landcover=lc_grid,
                     z_override=z_override, zone_mask=zone_mask,
-                    delta_bias=bias, drop_bias=bias_ndvi,
+                    delta_bias=gate_bias, drop_bias=gate_bias_ndvi,
                     **patch_layers,
                 )
                 for patch in secondary:
