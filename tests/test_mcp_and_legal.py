@@ -83,9 +83,11 @@ class McpAndLegalTest(unittest.TestCase):
             "rs://events/yantai/overview",
             "rs://knowledge/negative-cases",
             "rs://model-card/p07-v2",
+            "rs://layers/yantai/registry",
         })
         templates = self._one("resources/templates/list")["resourceTemplates"]
         self.assertEqual(templates[0]["uriTemplate"], "rs://events/{region}/{event_id}")
+        self.assertEqual(templates[1]["uriTemplate"], "rs://skills/{name}")
 
         overview = self._one("resources/read", {"uri": "rs://events/yantai/overview"})
         payload = json.loads(overview["contents"][0]["text"])

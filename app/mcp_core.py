@@ -124,6 +124,7 @@ def list_resources() -> list[dict]:
         _resource("rs://events/yantai/overview", "烟台试点事件总览", "烟台试点事件总览与数据状态（只读）"),
         _resource("rs://knowledge/negative-cases", "反证库与学习记忆", "静态误报/灾害反证库 + 已激活的持续学习记忆"),
         _resource("rs://model-card/p07-v2", "P07 模型卡 v2", "烟台 2025 试点模型卡摘要（截断）", "text/markdown"),
+        _resource("rs://layers/yantai/registry", "烟台多源槽位注册表", "L1–L8 活跃版本、数据日期与缺失字段摘要"),
     ]
 
 
@@ -133,6 +134,11 @@ def list_resource_templates() -> list[dict]:
         "name": "事件冻结快照",
         "description": "按区域（yantai|hengzhou）与事件号读取事件快照和四态信息",
         "mimeType": "application/json",
+    }, {
+        "uriTemplate": "rs://skills/{name}",
+        "name": "本地 Skill SOP",
+        "description": "读取与 AgentArts 控制台同源的 SKILL.md（disturbance-triage/counter-evidence/legal-gap-check/field-dispatch）",
+        "mimeType": "text/markdown",
     }]
 
 
@@ -197,6 +203,36 @@ def read_resource(uri: str, user: dict, caller: ToolCaller) -> dict:
         })
     if uri == "rs://model-card/p07-v2":
         text, truncated = _read_text(MODEL_CARD_PATH, MODEL_CARD_LIMIT)
+        return _contents(uri, text, "text/markdown")
+    if uri == "rs://layers/yantai/registry":
+        from app import yantai_layers
+
+        overview = yantai_layers.layers_overview()
+        slots = []
+        for item in overview.get("layers") or []:
+            slots.append({
+                "slot_id": item.get("slot_id"),
+                "label": item.get("label"),
+                "status": item.get("status"),
+                "status_label": item.get("status_label"),
+                "active_version": item.get("active_version"),
+                "data_date": item.get("data_date"),
+                "limitations": (item.get("limitations") or [])[:3],
+            })
+        return _contents(uri, {
+            "slots": slots,
+            "snapshot": overview.get("snapshot"),
+            "disclaimer": overview.get("disclaimer"),
+        })
+    if uri.startswith("rs://skills/"):
+        from app import agent_skills
+
+        name = uri[len("rs://skills/"):].strip().strip("/")
+        skill = agent_skills.by_name(name)
+        if not skill:
+            raise LookupError(f"未知 Skill：{name}")
+        path = config.ROOT / skill["path"]
+        text, truncated = _read_text(path, 40000)
         return _contents(uri, text, "text/markdown")
     if uri.startswith("rs://events/"):
         parts = uri[len("rs://events/"):].split("/")

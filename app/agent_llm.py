@@ -44,7 +44,8 @@ def _endpoint() -> str:
     return url + "/v1/chat/completions"
 
 
-def refine(question: str, draft: str, tool_results: list[dict]) -> str | None:
+def refine(question: str, draft: str, tool_results: list[dict],
+           skill_boundaries: str = "") -> str | None:
     if not enabled():
         return None
     system = (
@@ -53,6 +54,8 @@ def refine(question: str, draft: str, tool_results: list[dict]) -> str | None:
         "必须保留草稿中的不确定性、降级说明和“草稿法条需法制复核”的边界；"
         "用中文分点回答，简洁，不写空话。"
     )
+    if skill_boundaries:
+        system += "\n必须遵守以下本地 Skill 禁用边界：\n" + skill_boundaries
     payload = {
         "model": os.getenv("POLICE_AGENT_LLM_MODEL", "").strip(),
         "temperature": 0.1,

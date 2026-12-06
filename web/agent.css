@@ -204,3 +204,8 @@
 @media (max-width:900px){
   .agent-board-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+.agent-learning{
+  margin-top:8px;padding:8px 10px;border-radius:8px;font-size:11px;line-height:1.6;
+  background:rgba(18,183,106,.08);color:#067647;border:1px solid rgba(18,183,106,.2);
+}

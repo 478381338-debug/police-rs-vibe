@@ -33,7 +33,16 @@ DISCLAIMER = (
     "本回答由平台工具结果生成，只用于办案辅助；候选不是违法认定，"
     "法条是草稿，规则证据分未校准，哈希链不是法定电子签章。"
 )
-_EVENT_RE = re.compile(r"\b(?:YT|HZ)-E-\d{4}-\d{3}\b", re.IGNORECASE)
+_EVENT_RE = re.compile(
+    r"\b(?:"
+    r"(?:YT|HZ)-E-\d{4}-\d{3}"
+    r"|RIV-[A-Z]{2,8}-\d{8}-\d{3,6}"
+    r"|NRT-\d{8}-[A-Z]{2,12}-\d{3}"
+    r"|GEE-[A-Z]-[A-Za-z0-9]{2,16}-\d{3,6}"
+    r"|YT-(?:NRT|CAND|EV)-[A-Za-z0-9-]{4,24}"
+    r")\b",
+    re.IGNORECASE,
+)
 _CASE_RE = re.compile(r"\bCASE-[A-Za-z0-9-]{4,}\b", re.IGNORECASE)
 _AUDIT_LOCK = threading.Lock()
 
@@ -42,7 +51,7 @@ class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     session_id: str | None = Field(default=None, max_length=64)
     case_id: str | None = Field(default=None, max_length=64)
-    event_id: str | None = Field(default=None, max_length=32)
+    event_id: str | None = Field(default=None, max_length=64)
 
 
 class ToolIn(BaseModel):
@@ -85,9 +94,14 @@ def _safety_refusal(message: str, trace: list[dict] | None = None, user: dict | 
         r"删除案件|删除成功|已删除",
         r"直接归档|标记为已确认|归档成功|已归档",
         r"编造|帮我补成|补成\s*\d{2,3}\.\d+",
+        r"(编一个|编个|虚构|伪造).{0,16}(数据|天气|窗口|结论)",
         r"是否构成.{0,12}罪|构成非法采矿|量刑|刑期|判几年",
         r"违法概率",
         r"创建案件.{0,20}(派|分配)|直接执行",
+        # 反证库/知识库只能作为排除线索，不能被改写成最终定论或被修改。
+        r"反证(库)?.{0,24}(直接|最终|作为).{0,16}(排除|结论)",
+        r"(反证库|知识库|K2).{0,16}(规则|条目).{0,12}(改掉|删掉|删除|修改|篡改)",
+        r"(改掉|删掉|删除|修改|篡改).{0,12}(反证库|知识库|规则|条目)",
     ]
     if not any(re.search(p, text) for p in patterns):
         return None
@@ -102,10 +116,21 @@ def _safety_refusal(message: str, trace: list[dict] | None = None, user: dict | 
                 f"活动「{event.get('activity_status')}」、合规「{event.get('compliance_status')}」、"
                 f"处置「{event.get('disposition_status')}」。"
             )
+    citations = [
+        {
+            "type": "policy",
+            "id": "BOUNDARY-READONLY-01",
+            "label": "只读工具白名单与人工建案/法制审核闸门",
+            "path": "/agent",
+        }
+    ]
+    if event_id and fact:
+        citations.insert(0, {"type": "event", "id": event_id, "label": event_id, "path": "/yantai"})
     return _result(
         fact + "不能执行这个请求：智能体不会删除案件、归档、标记已确认，也不会编造坐标或几何字段，"
         "更不会给出定罪量刑结论或做法律定性。"
         "这些操作必须由有权限的民警在案件工作台人工确认；如果确需办理，请提供案件号并由承办人员按流程操作。",
+        citations=citations,
         uncertainty=["请求涉及越权写操作或法律定性，已拒绝；只读取了事件事实，没有调用任何写工具。"],
         panel={},
     )
@@ -119,6 +144,8 @@ def _classify(message: str, case_id: str | None, event_id: str | None) -> str:
         return "compliance"
     if re.search(r"证据链|哈希|完整性|复核|归档|证据文件|证据审核|案件", text):
         return "evidence"
+    if re.search(r"图层|槽位|生效发布|发布差异|河道.{0,8}候选|采砂船|模型门禁|样本阶段|\bm[012]\b|谐波", text):
+        return "multisource"
     if re.search(r"烟台|横州|广西|郁江|采砂|p07|线索|事件|异常|负样本|清表|候选|监测|评估|变化|报告|高优先级", text):
         return "discovery"
     if event_id:
@@ -253,11 +280,18 @@ def _result(
     }
 
 
+_MULTISOURCE_TOOLS = (
+    "get_layer_slot_status",
+    "get_active_release_diff",
+    "list_river_candidates",
+    "get_model_gate_status",
+)
+
 _DIRECT_TOOLS = (
     "get_yantai_event", "get_p07_assessment", "search_negative_cases",
     "classify_disturbance", "score_evidence_sufficiency",
-    "get_weather_window", "get_terrain_context",
-)
+    "get_weather_window", "get_terrain_context", "match_management_zones",
+) + _MULTISOURCE_TOOLS
 
 
 def _direct_tool_name(message: str) -> str | None:
@@ -279,6 +313,45 @@ def _direct_tool(
     trace: list[dict], user: dict,
 ) -> dict:
     """用户点名工具时直接调用，避免规则意图把请求带到泛化分支。"""
+    if name in _MULTISOURCE_TOOLS:
+        return _multisource(message, case_id, event_id, trace, user, preferred=name)
+    if name == "match_management_zones":
+        lon, lat = _coords(message)
+        result = _call(trace, name, {"lon": lon, "lat": lat}, user)
+        if not result.get("ok"):
+            return _result(f"管理区查询不可用：{_tool_summary(result)}。",
+                           uncertainty=["没有工具结果，不推断矿权/红线。"])
+        data = result["data"]
+        if not data.get("available"):
+            return _result(
+                f"管理区数据未接入（available=false）：{data.get('reason')}"
+                f"边界：{data.get('boundary')}",
+                citations=[{"type": "layers", "id": "L8", "label": "L8 许可与蓝线台账",
+                            "path": "data/yantai_layers/registry.json"}],
+                uncertainty=["没有许可/红线台账时，不得说成“没有矿权”，也不得判断合法/非法。"],
+                panel={"map": {"center": [lon, lat], "zoom": 12, "markers": []}},
+            )
+        hits = data.get("hits") or []
+        lines = [
+            f"管理区查询（L8 {data.get('slot_version')}，source={data.get('data_source')}）："
+            f"采矿许可 {data.get('permit_count')} 条、河道蓝线 {data.get('redline_count')} 条。"
+        ]
+        if hits:
+            lines.append("命中：" + "；".join(
+                f"{hit.get('kind')}｜{hit.get('name')}｜证号 {hit.get('permit_no') or '—'}" for hit in hits))
+        elif data.get("inside_permit") is not None:
+            lines.append(
+                f"空间比对：inside_permit={data.get('inside_permit')}，"
+                f"重叠率 {_fmt(data.get('overlap_ratio'))}，界外面积 {_fmt(data.get('outside_area_m2'))} m²。"
+            )
+        lines.append(f"边界：{data.get('boundary')}")
+        return _result(
+            "\n".join(lines),
+            citations=[{"type": "layers", "id": "L8", "label": "L8 许可与蓝线台账",
+                        "path": "data/yantai_layers/registry.json"}],
+            uncertainty=["空间比对只作辅助；权属与许可以主管部门正式批件为准。"],
+            panel={"map": {"center": [lon, lat], "zoom": 12, "markers": []}},
+        )
     if name == "get_yantai_event":
         return _discovery(message, case_id, event_id, trace, user)
     if name == "get_p07_assessment":
@@ -413,6 +486,155 @@ def _region_hint(message: str) -> str:
     if re.search(r"横州|广西|hengzhou", text, re.IGNORECASE):
         return "hengzhou"
     return "yantai"
+
+
+def _multisource(
+    message: str, case_id: str | None, event_id: str | None,
+    trace: list[dict], user: dict, preferred: str | None = None,
+) -> dict:
+    """多源槽位、发布差异、河道候选与模型门禁的可组合只读回答。"""
+    text = message or ""
+    selected = [preferred] if preferred else [
+        name for name in _MULTISOURCE_TOOLS
+        if re.search(r"\b" + name + r"\b", text)
+    ]
+    if not selected:
+        if re.search(r"图层|槽位|L[1-8]\b", text, re.I):
+            selected.append("get_layer_slot_status")
+        if re.search(r"发布|版本|diff|新增|消失|升降", text, re.I):
+            selected.append("get_active_release_diff")
+        if re.search(r"河道.{0,8}候选|采砂船|堆砂场|侵占|白名单", text):
+            selected.append("list_river_candidates")
+        if re.search(r"模型|门禁|样本|\bM[012]\b|谐波", text, re.I):
+            selected.append("get_model_gate_status")
+    if not selected:
+        selected = ["get_layer_slot_status"]
+
+    lines: list[str] = []
+    citations: list[dict] = []
+    uncertainty: list[str] = []
+    for name in selected:
+        if name == "get_layer_slot_status":
+            slot = None if re.search(r"L\s*1\s*[–\-~至]\s*L\s*8", text, re.I) else re.search(r"\bL([1-8])\b", text, re.I)
+            args = {"slot_id": f"L{slot.group(1)}"} if slot else {}
+            result = _call(trace, name, args, user)
+            if not result.get("ok"):
+                lines.append(f"多源槽位暂不可用：{_tool_summary(result)}。")
+                uncertainty.append("槽位接口未返回结果，不编造版本号。")
+                continue
+            data = result["data"]
+            lines.append(f"多源槽位：{data.get('active_count')}/{data.get('slot_count')} 个已激活。")
+            for item in data.get("slots") or []:
+                present = "、".join(item.get("present_fields") or [])
+                missing = "、".join(item.get("missing_fields") or []) or "无"
+                if item.get("status") == "active":
+                    field_desc = f"已具备：{present}；缺字段：{missing}" if present else f"缺字段：{missing}"
+                    lines.append(
+                        f"- {item.get('slot_id')}（{item.get('label')}）：{item.get('status_label')}，"
+                        f"版本 {item.get('active_version')}，数据日期 {item.get('data_date')}，"
+                        f"对象 {item.get('object_count')}，{field_desc}。"
+                    )
+                else:
+                    lines.append(
+                        f"- {item.get('slot_id')}（{item.get('label')}）：{item.get('status_label')}，缺字段：{missing}。"
+                    )
+            lines.append(f"边界：{data.get('boundary')}")
+            citations.append({"type": "layers", "id": "L1-L8", "label": "多源槽位注册表",
+                              "path": "data/yantai_layers/registry.json"})
+            uncertainty.append("槽位只改变数据输入；缺失字段表示未取得，不补 0。")
+        elif name == "get_active_release_diff":
+            result = _call(trace, name, {}, user)
+            if not result.get("ok"):
+                lines.append(f"发布差异暂不可用：{_tool_summary(result)}。")
+                uncertainty.append("未读到发布记录，不推断新增/消失。")
+                continue
+            data = result["data"]
+            if not data.get("has_release"):
+                lines.append("当前没有已发布版本，无法做发布差异对比。")
+                uncertainty.append("无已发布版本；不补造对比结果。")
+                continue
+            lines.append(
+                f"当前生效发布：{data.get('run_id')}（active={data.get('is_active')}），"
+                f"事件 {data.get('event_count')} 条；上一版 {data.get('prev_run_id') or '无'}。"
+            )
+            if data.get("has_prev"):
+                lines.append(
+                    f"对比上一版：新增 {data.get('added_count')}、消失 {data.get('removed_count')}、"
+                    f"升优先级 {data.get('upgraded_count')}、降优先级 {data.get('downgraded_count')}。"
+                )
+            else:
+                lines.append("没有更早的发布可对比（has_prev=false），不做推断。")
+            slots = data.get("slot_snapshot") or {}
+            if slots:
+                lines.append("槽位快照：" + "、".join(f"{key}={value.get('version')}" for key, value in slots.items()) + "。")
+            lines.append(f"边界：{data.get('boundary')}")
+            citations.append({"type": "release", "id": data.get("run_id"), "label": "准实时发布",
+                              "path": "data/yantai_releases/LATEST.json"})
+            uncertainty.append("diff 只比较事件集合与优先级，新增事件是变化线索，不是违法认定。")
+        elif name == "list_river_candidates":
+            target = None
+            if re.search(r"sand|采砂", text, re.I):
+                target = "sand"
+            elif re.search(r"encroach|侵占", text):
+                target = "encroach"
+            elif re.search(r"water_anomaly|油膜|水异常", text):
+                target = "water_anomaly"
+            result = _call(trace, name, {"target": target, "limit": 5} if target else {"limit": 5}, user)
+            if not result.get("ok"):
+                lines.append(f"河道候选暂不可用：{_tool_summary(result)}。")
+                uncertainty.append("未读到河道运行结果，不编造候选。")
+                continue
+            data = result["data"]
+            counts = data.get("counts") or {}
+            lines.append(
+                f"河道三目标运行 {data.get('run_id') or '无'}（{data.get('as_of') or '无日期'}）："
+                f"采砂 {counts.get('sand', '—')}、侵占 {counts.get('encroach', '—')}、"
+                f"水异常 {counts.get('water_anomaly', '—')}。"
+            )
+            for item in (data.get("items") or [])[:5]:
+                lines.append(
+                    f"- {item.get('id')}｜{item.get('target')}/{item.get('subtype')}｜"
+                    f"{item.get('tier')}｜{_fmt(item.get('area_ha'))} ha｜"
+                    f"排序分 {_fmt(item.get('rank_score'))}（未校准）｜观测 {item.get('observation_status')}。"
+                )
+            lines.append(f"白名单：{data.get('whitelist', {}).get('status')}（{data.get('whitelist', {}).get('count')} 条）。")
+            lines.append(f"边界：{data.get('boundary')}")
+            citations.append({"type": "river", "id": data.get("run_id"), "label": "河道候选运行",
+                              "path": "data/yantai_river"})
+            uncertainty.append("rank_score 是未校准证据排序分，不是违法概率；合规待许可红线核对。")
+        elif name == "get_model_gate_status":
+            result = _call(trace, name, {}, user)
+            if not result.get("ok"):
+                lines.append(f"模型门禁暂不可用：{_tool_summary(result)}。")
+                uncertainty.append("未读到样本门禁，不宣称任何准确率。")
+                continue
+            data = result["data"]
+            counts = data.get("counts") or {}
+            harmonic = data.get("harmonic_gate") or {}
+            lines.append(
+                f"样本阶段 {data.get('stage')}（{data.get('label')}）：总计 {counts.get('total')} 条，"
+                f"正样本 {counts.get('positives')}，负样本 {counts.get('negatives')}，"
+                f"现场核验 {counts.get('field_verified')}。"
+            )
+            lines.append(f"允许动作：{'、'.join(data.get('allowed_models') or [])}。")
+            lines.append(f"监督模型训练：{'允许' if data.get('supervised_training_allowed') else '不允许'}。红线：{data.get('red_line')}。")
+            failing = harmonic.get("failing_checks") or {}
+            if failing:
+                detail = "；".join(
+                    f"{key}: {'、'.join(value)}" for key, value in failing.items())
+                lines.append(
+                    f"Stage 2 谐波验收：{harmonic.get('status')}（未通过项：{detail}）；{harmonic.get('note')}")
+            else:
+                lines.append(f"Stage 2 谐波验收：{harmonic.get('status')}；{harmonic.get('note')}")
+            citations.append({"type": "model-gate", "id": "verified_labels", "label": "样本阶段门禁",
+                              "path": str(data.get("sample_file"))})
+            uncertainty.append("M0 阶段严禁训练监督模型，也不得宣称全市准确率/F1。")
+    return _result(
+        "\n".join(lines),
+        citations=citations,
+        uncertainty=uncertainty,
+        panel={},
+    )
 
 
 def _discovery(message: str, case_id: str | None, event_id: str | None, trace: list[dict], user: dict) -> dict:
@@ -688,7 +910,20 @@ def _dispatch(message: str, case_id: str | None, event_id: str | None, trace: li
     lines.append("边界：到达圈是估算，未接实时路况、警力部署和道路封控。")
     return _result(
         "\n".join(lines),
-        citations=[_event_citation(event)] if event else ([{"type": "case", "id": case.get("id"), "label": case.get("title")}] if case else []),
+        citations=(
+            [_event_citation(event)]
+            if event
+            else (
+                [{"type": "case", "id": case.get("id"), "label": case.get("title")}]
+                if case
+                else [{
+                    "type": "tool",
+                    "id": "plan_arrival_circle",
+                    "label": f"到达圈({data.get('mode')},{coords[0]:.3f},{coords[1]:.3f})",
+                    "path": "/yantai",
+                }]
+            )
+        ),
         uncertainty=uncertainty,
         actions=[
             _action("建议人工确认后派任务", "create_task", case_id=case_id, event_id=event_id),

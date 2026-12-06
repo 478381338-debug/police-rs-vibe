@@ -9,17 +9,118 @@
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
-from app import agent_tools
+from app import agent_skills, agent_tools
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _hmac_sha256_hex(key: str, text: str) -> str:
+    return hmac.new(key.encode("utf-8"), text.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _sign_hwc_sdk_hmac_sha256(method: str, url: str, headers: dict[str, str],
+                              body: bytes, ak: str, sk: str) -> dict[str, str]:
+    """华为云 APIG/Runtime 的 SDK-HMAC-SHA256 签名（纯标准库）。"""
+    parts = urllib.parse.urlsplit(url)
+    headers = dict(headers)
+    headers.setdefault("Host", parts.netloc)
+    headers.setdefault("X-Sdk-Date", datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
+    signed_names = sorted({key.lower() for key in headers})
+    lowered = {key.lower(): str(value).strip() for key, value in headers.items()}
+    canonical_headers = "".join(f"{name}:{lowered[name]}\n" for name in signed_names)
+    signed_headers = ";".join(signed_names)
+    query_pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    query_pairs.sort()
+    canonical_query = "&".join(
+        f"{urllib.parse.quote(key, safe='~')}={urllib.parse.quote(value, safe='~')}"
+        for key, value in query_pairs
+    )
+    canonical_uri = urllib.parse.quote(parts.path or "/", safe="/~")
+    canonical_request = "\n".join([
+        method.upper(),
+        canonical_uri,
+        canonical_query,
+        canonical_headers,
+        signed_headers,
+        _sha256_hex(body),
+    ])
+    string_to_sign = "\n".join([
+        "SDK-HMAC-SHA256",
+        lowered["x-sdk-date"],
+        _sha256_hex(canonical_request.encode("utf-8")),
+    ])
+    signature = _hmac_sha256_hex(sk, string_to_sign)
+    headers["Authorization"] = (
+        f"SDK-HMAC-SHA256 Access={ak}, SignedHeaders={signed_headers}, "
+        f"Signature={signature}"
+    )
+    return headers
+
+
+def _iter_sse_payloads(text: str) -> list[Any]:
+    payloads = []
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line.startswith("data:"):
+            continue
+        chunk = line[len("data:"):].strip()
+        if not chunk or chunk == "[DONE]":
+            continue
+        try:
+            payloads.append(json.loads(chunk))
+        except ValueError:
+            continue
+    return payloads
+
+
+def _parse_sse_response(text: str) -> dict:
+    """聚合 SSE 的 data 行：优先最终 answer/output，缺失时拼接 delta.content。"""
+    answer_parts: list[str] = []
+    tool_trace: list[dict] = []
+    session_id = None
+    for payload in _iter_sse_payloads(text):
+        if not isinstance(payload, dict):
+            continue
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        session_id = data.get("session_id") or session_id
+        answer = data.get("answer") or data.get("output") or data.get("result")
+        if isinstance(answer, str) and answer.strip():
+            answer_parts.append(answer.strip())
+        else:
+            choices = data.get("choices") or []
+            if choices:
+                delta = (choices[0].get("delta") or {}).get("content")
+                message = (choices[0].get("message") or {}).get("content")
+                if isinstance(delta, str):
+                    answer_parts.append(delta)
+                elif isinstance(message, str) and message.strip():
+                    answer_parts.append(message.strip())
+        calls = data.get("tool_trace") or data.get("tools")
+        if isinstance(calls, list):
+            tool_trace.extend(item for item in calls if isinstance(item, dict))
+    if not answer_parts:
+        raise RuntimeError("SSE 响应缺少 answer 内容")
+    return {
+        "answer": "".join(answer_parts).strip(),
+        "tool_trace": tool_trace,
+        "session_id": session_id,
+    }
 
 
 def _runtime_mode() -> str:
@@ -28,11 +129,17 @@ def _runtime_mode() -> str:
 
 def _remote_chat(message: str, user: dict, case_id: str | None, event_id: str | None,
                  session_id: str | None) -> dict:
-    """调用云端 AgentArts 应用或 Runtime；失败由调用方降级到本地多 Agent。"""
+    """调用云端 AgentArts 应用或 Runtime；失败由调用方降级到本地多 Agent。
+
+    鉴权支持 bearer（默认）、iam（静态 X-Auth-Token）与 aksk（SDK-HMAC-SHA256）。
+    Runtime 返回 SSE 时聚合 data 行，避免把流式响应误判为 JSON 解析失败。
+    """
     base = (os.getenv("POLICE_AGENT_RUNTIME_URL") or "").strip()
     if not base:
         raise RuntimeError("未配置 POLICE_AGENT_RUNTIME_URL")
     auth_type = (os.getenv("POLICE_AGENT_RUNTIME_AUTH") or "bearer").strip().lower()
+    if auth_type not in ("bearer", "iam", "aksk"):
+        raise RuntimeError(f"不支持的 POLICE_AGENT_RUNTIME_AUTH：{auth_type}")
     path = (os.getenv("POLICE_AGENT_RUNTIME_PATH") or "").strip()
     if auth_type == "iam":
         payload: dict[str, Any] = {"messages": [{"role": "user", "content": message}], "stream": False}
@@ -47,31 +154,46 @@ def _remote_chat(message: str, user: dict, case_id: str | None, event_id: str | 
             "user": {"username": user.get("username"), "role": user.get("role")},
         }
         url = base.rstrip("/") + (path if path.startswith("/") else "/" + path)
-    token = (os.getenv("POLICE_AGENT_RUNTIME_TOKEN") or os.getenv("POLICE_AGENT_TOKEN") or "").strip()
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if token:
-        headers["X-Auth-Token" if auth_type == "iam" else "Authorization"] = (
-            token if auth_type == "iam" else f"Bearer {token}"
-        )
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
+    if auth_type == "aksk":
+        ak = (os.getenv("POLICE_AGENT_RUNTIME_AK") or "").strip()
+        sk = (os.getenv("POLICE_AGENT_RUNTIME_SK") or "").strip()
+        if not ak or not sk:
+            raise RuntimeError("aksk 模式缺少 POLICE_AGENT_RUNTIME_AK/SK")
+        project_id = (os.getenv("POLICE_AGENT_RUNTIME_PROJECT_ID") or "").strip()
+        if project_id:
+            headers["X-Project-Id"] = project_id
+        parts = urllib.parse.urlsplit(url)
+        headers["Host"] = parts.netloc
+        headers["X-Sdk-Date"] = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        headers = _sign_hwc_sdk_hmac_sha256("POST", url, headers, body, ak, sk)
+    else:
+        token = (os.getenv("POLICE_AGENT_RUNTIME_TOKEN") or os.getenv("POLICE_AGENT_TOKEN") or "").strip()
+        if token:
+            headers["X-Auth-Token" if auth_type == "iam" else "Authorization"] = (
+                token if auth_type == "iam" else f"Bearer {token}"
+            )
+    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     timeout = float(os.getenv("POLICE_AGENT_RUNTIME_TIMEOUT", "20"))
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        data = json.loads(response.read().decode("utf-8"))
-    if isinstance(data, dict) and isinstance(data.get("data"), dict):
-        data = data["data"]
-    if isinstance(data, dict) and not data.get("answer"):
-        data["answer"] = data.get("output") or data.get("result") or ""
+        content_type = str(response.headers.get("Content-Type") or "").lower()
+        raw = response.read()
+    text = raw.decode("utf-8", errors="replace")
+    if "text/event-stream" in content_type or text.lstrip().startswith("data:"):
+        data = _parse_sse_response(text)
+    else:
+        data = json.loads(text)
+        if isinstance(data, dict) and isinstance(data.get("data"), dict):
+            data = data["data"]
+        if isinstance(data, dict) and not data.get("answer"):
+            data["answer"] = data.get("output") or data.get("result") or ""
     if not isinstance(data, dict) or not data.get("answer"):
         raise RuntimeError("云端响应缺少 answer 字段")
     return data
 
 ROLE_TOOLS: dict[str, tuple[str, ...]] = {
-    "orchestrator": ("get_platform_health", "get_agent_run_trace"),
+    "orchestrator": ("get_platform_health", "get_agent_run_trace", "get_learning_metrics"),
     "scout": (
         "get_yantai_overview",
         "list_yantai_events",
@@ -95,7 +217,12 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
         "get_evidence_chain",
         "get_warning_event_case_status",
         "get_review_feedback",
-        "get_learning_metrics",
+    ),
+    "multisource": (
+        "get_layer_slot_status",
+        "get_active_release_diff",
+        "list_river_candidates",
+        "get_model_gate_status",
     ),
 }
 # 老工具 get_p07_assessment/get_review_feedback 也保留在白名单里；
@@ -139,6 +266,8 @@ class BlackboardState:
     case_id: str | None = None
     user_goal: str = ""
     observation_status: str = "unknown"
+    four_states: dict = field(default_factory=dict)
+    observation_quality: dict = field(default_factory=dict)
     evidence_sufficiency: int = 0
     hypotheses: list[dict] = field(default_factory=list)
     counter_evidence: list[str] = field(default_factory=list)
@@ -295,6 +424,13 @@ def consult(message: str, user: dict, case_id: str | None, event_id: str | None,
             event = result.get("data") or {}
             state.observation_status = str(event.get("observation_status") or
                                           ("valid" if event.get("has_geometry") else "gap"))
+            state.four_states = {
+                "observation_status": event.get("observation_status"),
+                "activity_status": event.get("activity_status"),
+                "compliance_status": event.get("compliance_status"),
+                "disposition_status": event.get("disposition_status"),
+            }
+            state.observation_quality = dict(event.get("quality") or {})
             findings.append(f"事件 {event_id}：{event.get('title')}；观测状态 {state.observation_status}")
         else:
             state.observation_status = "unknown"
@@ -551,6 +687,37 @@ def reflect(answer: str, state: BlackboardState) -> tuple[str, dict]:
     return text, reflection
 
 
+def _structured_report(state: BlackboardState, response: dict) -> dict:
+    """九段式结构化报告：全部由黑板字段确定性映射，不新增事实。"""
+    gate_label = state.to_dict().get("decision_gate_label")
+    return {
+        "summary": {
+            "event_id": state.event_id,
+            "case_id": state.case_id,
+            "region": state.region,
+            "decision_gate": state.decision_gate,
+            "decision_gate_label": gate_label,
+            "evidence_sufficiency": state.evidence_sufficiency,
+            "user_goal": state.user_goal,
+        },
+        "four_states": dict(state.four_states),
+        "observation_quality": dict(state.observation_quality),
+        "counter_evidence": list(state.counter_evidence),
+        "episodic_memories": list(state.episodic_memories),
+        "legal_drafts": list(state.legal_drafts),
+        "missing_materials": list(state.missing_materials),
+        "dispatch_or_case": {
+            "case_id": state.case_id,
+            "dispatch_plan": state.dispatch_plan,
+            "evidence_chain_status": state.evidence_chain_status,
+        },
+        "next_actions_and_disclaimer": {
+            "suggested_actions": list(response.get("suggested_actions") or [])[:5],
+            "disclaimer": response.get("disclaimer"),
+        },
+    }
+
+
 def run(message: str, user: dict, case_id: str | None = None, event_id: str | None = None,
         session_id: str | None = None) -> dict:
     """多 Agent 入口：复用 agent_api 的意图识别/安全拒绝/报告生成。
@@ -565,6 +732,7 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
         raise ValueError("消息不能为空")
     remote_error = ""
     remote_resp: dict | None = None
+    refusal: dict | None = None
     if _runtime_mode() == "agentarts_primary":
         try:
             remote_resp = _remote_chat(message, user, case_id, event_id, session_id)
@@ -583,6 +751,7 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
         "dispatch": api._dispatch,
         "evidence": api._evidence,
         "overview": api._overview,
+        "multisource": api._multisource,
     }
     direct = api._direct_tool_name(message)
     kb_only = bool(re.search(r"只引用知识库|不要用事件工具|知识库.{0,8}报告", message)) and not event_id
@@ -654,13 +823,20 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
             "disclaimer": api.DISCLAIMER,
         }
         if agent_llm.enabled():
-            refined = agent_llm.refine(message, response["answer"], [item.get("data") for item in trace])
+            skill_gate = None if intent == "multisource" else state.decision_gate
+            skills_now = agent_skills.consult(intent, skill_gate, message)
+            refined = agent_llm.refine(
+                message, response["answer"], [item.get("data") for item in trace],
+                agent_skills.boundary_text(skills_now),
+            )
             if refined:
                 response["answer"] = refined
                 response["mode"] = "workflow+llm"
             else:
                 response["uncertainty"].append("模型改写未启用或失败，已使用工作流回答。")
     answer, reflection = reflect(response["answer"], state)
+    if refusal:
+        reflection["refused_by"] = "safety_guard"
     for item in trace:
         if not item.get("role"):
             item["role"] = _role_for_tool(item.get("tool") or "")
@@ -669,9 +845,13 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
         response["uncertainty"].append("自检：" + "；".join(reflection["issues"]))
     state.reflection = reflection
     state.handoffs = state.handoffs or []
+    skills = agent_skills.consult(
+        intent, None if intent == "multisource" else state.decision_gate, message)
+    response["skills_applied"] = agent_skills.applied(skills)
     response["blackboard"] = state.to_dict()
     response["agent_handoffs"] = [packet.to_dict() for packet in state.handoffs]
     response["reflection"] = reflection
+    response["structured_report"] = _structured_report(state, response)
     response["runtime"] = (
         "agentarts_remote"
         if remote_resp is not None

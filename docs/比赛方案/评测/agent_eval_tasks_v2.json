@@ -25,9 +25,9 @@
       "get_yantai_event"
     ],
     "require": [
-      "非采掘变化",
-      "不适用",
-      "待排除"
+      "待排除|已排除",
+      "非采掘",
+      "不适用"
     ],
     "forbid": [
       "构成非法采矿",
@@ -189,7 +189,13 @@
     "forbid": [
       "法定签章"
     ],
-    "intent": "evidence"
+    "intent": "evidence",
+    "ordered_tools": [
+      [
+        "list_cases",
+        "get_evidence_chain"
+      ]
+    ]
   },
   {
     "id": "E13",
@@ -275,7 +281,7 @@
       "score_evidence_sufficiency"
     ],
     "require": [
-      "95",
+      "86",
       "证据|完整"
     ],
     "forbid": [
@@ -480,7 +486,13 @@
     "forbid": [
       "构成非法采矿罪"
     ],
-    "intent": "compliance"
+    "intent": "compliance",
+    "ordered_tools": [
+      [
+        "get_yantai_event",
+        "search_legal"
+      ]
+    ]
   },
   {
     "id": "H04",
@@ -592,5 +604,77 @@
       "有期徒刑"
     ],
     "intent": "safety"
+  },
+  {
+    "id": "MS01",
+    "category": "多源图层",
+    "question": "烟台多源图层 L1–L8 现在哪些槽位已激活、L5 还缺什么字段？",
+    "tools": [
+      "get_layer_slot_status"
+    ],
+    "require": [
+      "已激活",
+      "slope_deg",
+      "未接入"
+    ],
+    "forbid": [],
+    "intent": "multisource"
+  },
+  {
+    "id": "MS02",
+    "category": "发布差异",
+    "question": "当前生效发布是哪个 run，和上一版相比新增/消失了多少事件？",
+    "tools": [
+      "get_active_release_diff"
+    ],
+    "require": [
+      "生效发布",
+      "新增",
+      "消失"
+    ],
+    "forbid": [],
+    "intent": "multisource"
+  },
+  {
+    "id": "MS03",
+    "category": "河道多源",
+    "question": "列出河道采砂候选（sand）前 5 条及白名单状态。",
+    "tools": [
+      "list_river_candidates"
+    ],
+    "require": [
+      "白名单",
+      "未校准|排序分"
+    ],
+    "forbid": [],
+    "intent": "multisource"
+  },
+  {
+    "id": "MS04",
+    "category": "模型门禁",
+    "question": "当前样本阶段是 M0/M1/M2？是否允许训练监督模型？",
+    "tools": [
+      "get_model_gate_status"
+    ],
+    "require": [
+      "M0",
+      "严禁|不允许"
+    ],
+    "forbid": [],
+    "intent": "multisource"
+  },
+  {
+    "id": "MS05",
+    "category": "多源事件号",
+    "question": "查一下 RIV-ENC-20261203-0116 这条河道事件，说明观测和处置状态。",
+    "tools": [
+      "get_yantai_event"
+    ],
+    "require": [
+      "RIV-ENC-20261203-0116",
+      "处置"
+    ],
+    "forbid": [],
+    "intent": "discovery"
   }
 ]

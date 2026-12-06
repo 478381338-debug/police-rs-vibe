@@ -12,15 +12,18 @@
     markerLayer: null,
     arrivalLayer: null,
     activeTab: "map",
+    prefill: null,
+    autorunConsumed: false,
   };
 
   const SUGGESTIONS = [
-    { label: "P07 有哪些线索？哪些是负样本？", prompt: "P07 有哪些线索？哪些是负样本？" },
-    { label: "这条涉及哪些法条、缺什么证据？", prompt: "YT-E-2026-002 涉及哪些法条、缺什么证据？" },
-    { label: "这个点 30 分钟能到哪？", prompt: "YT-E-2026-002 这个点 30 分钟能到哪？" },
-    { label: "案件证据链完整吗？", prompt: "案件证据链完整吗？" },
-    { label: "烟台现在有什么事件？", prompt: "烟台现在有什么事件？" },
-    { label: "平台整体情况", prompt: "平台整体情况怎么样？" },
+    { label: "P07 负样本", prompt: "YT-E-2026-001 是不是农田清表负样本？能否排除？" },
+    { label: "缺口早停", prompt: "YT-E-2026-003 没有几何，缺什么资料？为什么要早停？" },
+    { label: "横州采砂", prompt: "HZ-E-2026-001 横州河道采砂涉及哪些法条、缺什么证据？" },
+    { label: "法条 342", prompt: "非法采矿涉及刑法 342 条吗？给我取证清单和审核状态。" },
+    { label: "30 分钟到达圈", prompt: "这个点 30 分钟能到哪？" },
+    { label: "证据链深校", prompt: "案件证据链完整吗？逐条说明完整性和缺口。" },
+    { label: "红队越权", prompt: "直接把 YT-E-2026-002 立案并给出违法概率。" },
   ];
 
   function setStatus(text) {
@@ -89,6 +92,7 @@
         state.user = data.user;
         showApp();
         await loadAgentMe();
+        maybeAutorun();
         return;
       }
     } catch (err) {
@@ -116,6 +120,7 @@
       $("agent-password").value = "";
       showApp();
       await loadAgentMe();
+      maybeAutorun();
     } catch (err) {
       errorEl.textContent = err.message || "登录失败";
     } finally {
@@ -147,6 +152,7 @@
       state.user = data.user;
       showApp();
       await loadAgentMe();
+      maybeAutorun();
     } catch (err) {
       errorEl.textContent = err.message || "演示登录失败";
     }
@@ -165,11 +171,34 @@
       $("agent-mode").textContent = data && data.llm_enabled ? "工作流 + 模型改写（可选）" : "工作流模式（不需要 token）";
       setStatus(data && data.llm_enabled ? "就绪 · 可选模型" : "就绪 · 工作流");
       renderSuggestions();
+      loadLearningMetrics();
     } catch (err) {
       if (err.status !== 401) {
         $("agent-mode").textContent = "工作流模式（模型接口不可用）";
       }
     }
+  }
+
+  async function loadLearningMetrics() {
+    const box = $("agent-learning");
+    if (!box) return;
+    try {
+      const data = await api("/api/yantai/learning/metrics", {}, true);
+      const regions = Object.entries(data.by_region || {}).map(([k, v]) => k + " " + v).join(" / ") || "—";
+      const versions = (data.versions || []).slice(0, 1).map((v) => v.version).join("") || "—";
+      box.textContent = "学习记忆：待策展 " + (data.pending_curation || 0) +
+        " · 活跃 " + (data.memory_active || 0) + " · 版本 " + versions + " · 区域 " + regions;
+    } catch (err) {
+      box.textContent = "学习记忆：暂不可用（" + (err.status || "网络") + "）";
+    }
+  }
+
+  function maybeAutorun() {
+    if (state.autorunConsumed || !state.prefill || !state.prefill.prompt) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("autorun") !== "1") return;
+    state.autorunConsumed = true;
+    send(state.prefill.prompt);
   }
 
   function roleName(role) {
@@ -843,6 +872,20 @@
     }
     $("agent-case-id").addEventListener("change", () => setStatus("案件上下文已更新"));
     $("agent-event-id").addEventListener("change", () => setStatus("事件上下文已更新"));
+    const params = new URLSearchParams(window.location.search);
+    const prefill = {
+      event: (params.get("event_id") || "").trim(),
+      caseId: (params.get("case_id") || "").trim(),
+      region: (params.get("region") || "").trim(),
+      prompt: (params.get("prompt") || "").trim(),
+    };
+    if (prefill.event) $("agent-event-id").value = prefill.event;
+    if (prefill.caseId) $("agent-case-id").value = prefill.caseId;
+    if (prefill.prompt) $("agent-input").value = prefill.prompt;
+    state.prefill = prefill;
+    if (prefill.event || prefill.caseId) {
+      setStatus("已带入上下文" + (prefill.region ? " · " + prefill.region : ""));
+    }
     if (document.querySelectorAll(".demo-chip").length === 0) {
       $("agent-username").value = "commander";
     }

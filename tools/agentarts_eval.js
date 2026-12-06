@@ -5,9 +5,9 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('E:/警务遥感/_tmp/node_modules/playwright-core');
+const { chromium } = require(path.join(__dirname, '..', '_tmp', 'node_modules', 'playwright-core'));
 
-const ROOT = 'E:/警务遥感';
+const ROOT = path.resolve(__dirname, '..');
 const APP_URL = 'https://console.huaweicloud.com/agentarts/?region=cn-southwest-2#/home/agent-center/app-agent/detail?agentId=59cdce29-5071-4103-9dbf-c539540b97d9';
 const OUT = path.join(ROOT, 'docs/比赛方案/评测');
 const V2 = path.join(OUT, 'agent_eval_tasks_v2.json');

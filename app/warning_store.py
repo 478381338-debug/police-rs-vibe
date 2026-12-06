@@ -982,6 +982,7 @@ def record_review_feedback(
     note: str | None = None,
     evidence_ids: list[str] | None = None,
     evidence_hashes: list[str] | None = None,
+    kb_candidate: bool = False,
 ) -> dict:
     if verdict not in VERDICTS:
         raise ValueError("复核结论只能是 confirmed/excluded/inconclusive")
@@ -1019,7 +1020,7 @@ def record_review_feedback(
                 actor.get("id"),
                 actor.get("display_name") or actor.get("username"),
                 created,
-                0,
+                1 if kb_candidate else 0,
                 None,
                 None,
                 created,

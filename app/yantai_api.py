@@ -1250,6 +1250,7 @@ class FeedbackIn(BaseModel):
     reason_code: str = Field(max_length=40)
     note: str | None = Field(default=None, max_length=2000)
     case_id: str | None = Field(default=None, max_length=60)
+    kb_candidate: bool = False
 
 
 class CurateIn(BaseModel):
@@ -1804,8 +1805,38 @@ def observations():
 
 @router.get("/permits")
 def permits():
-    return {"items": [], "status": "未取得",
-            "note": "正式采矿权、采砂许可、禁采期与河道管理范围未取得，不生成违法结论。"}
+    """L8 台账即插即用：未激活/无条目时保持“未取得”，不补造。"""
+    from mining_watch import layer_features
+
+    info = layer_features.active_layers().get("L8_permits_boundary")
+    if not info:
+        return {"items": [], "status": "未取得",
+                "note": "正式采矿权、采砂许可、禁采期与河道管理范围未取得，不生成违法结论。"}
+    directory = Path(str(info.get("dir")))
+    items = []
+    for filename, kind in (("mining_permits.geojson", "mining_permit"),
+                           ("river_redline.geojson", "river_redline")):
+        path = directory / filename
+        if not path.is_file():
+            continue
+        payload = _read_json(path, {})
+        for feature in payload.get("features") or []:
+            props = feature.get("properties") or {}
+            items.append({
+                "kind": kind,
+                "name": props.get("name") or props.get("permit_id") or props.get("river"),
+                "permit_no": props.get("permit_no"),
+                "valid_from": props.get("valid_from") or props.get("start_date"),
+                "valid_to": props.get("valid_to") or props.get("valid_until")
+                            or props.get("expire_date"),
+                "source": props.get("_source") or props.get("source"),
+            })
+    if not items:
+        return {"items": [], "status": "未取得", "slot_version": info.get("version"),
+                "note": "L8 已激活但尚未导入采矿许可/河道蓝线多边形，不补造条目。"}
+    return {"items": items, "status": "已接入", "slot_version": info.get("version"),
+            "count": len(items),
+            "note": "台账条目只用于空间比对；权属与许可以主管部门正式批件为准。"}
 
 
 @router.get("/coverage")
@@ -2461,6 +2492,7 @@ def write_event_feedback(event_id: str, body: FeedbackIn, request: Request):
             event_id=event_id,
             case_id=body.case_id,
             note=body.note,
+            kb_candidate=body.kb_candidate,
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc

@@ -13,11 +13,19 @@ from typing import Any, Callable
 
 import requests
 
-from app import arrival, cache, case_store, config, db, legal, storage, warning_store, yantai_api
+from app import arrival, cache, case_store, config, db, legal, storage, warning_store, yantai_api, yantai_release
 
 MAX_ITEMS = 20
 MAX_TEXT = 2000
 MAX_RESULT_CHARS = 12000
+# 与 agent_api._EVENT_RE 保持同一事件号口径：手工样区 + 12 月多源 NRT/河道/GEE 事件。
+EVENT_ID_PATTERN = (
+    r"^(?:(?:YT|HZ)-E-\d{4}-\d{3}"
+    r"|RIV-[A-Z]{2,8}-\d{8}-\d{3,6}"
+    r"|NRT-\d{8}-[A-Z]{2,12}-\d{3}"
+    r"|GEE-[A-Z]-[A-Za-z0-9]{2,16}-\d{3,6}"
+    r"|YT-(?:NRT|CAND|EV)-[A-Za-z0-9-]{4,24})$"
+)
 NEGATIVE_CASES_PATH = config.ROOT / "data" / "agent_knowledge" / "negative_cases.json"
 
 
@@ -29,6 +37,45 @@ class ToolError(Exception):
         self.code = code
         self.message = message
         self.retry_after = retry_after
+
+
+def _om_get(url: str, params: dict, timeout: int = 8) -> dict:
+    """共享长连接会话请求 Open-Meteo，减少重复 TLS 握手耗时。"""
+    global _OM_SESSION
+    session = _OM_SESSION
+    if session is None:
+        session = requests.Session()
+        session.trust_env = False
+        _OM_SESSION = session
+    resp = session.get(url, params=params, timeout=timeout)
+    resp.raise_for_status()
+    return resp.json() or {}
+
+
+_OM_SESSION: requests.Session | None = None
+
+
+def _disk_cached(cache_name: str, ttl: float, fn: Callable[[], Any]) -> Any:
+    """进程内缓存 + 磁盘 TTL 缓存（供天气/地形等跨重启稳定的外部只读接口）。"""
+    hit = cache.get_json(f"agent:{cache_name}")
+    if hit is not None:
+        return hit
+    path = config.DATA / "cache" / f"agent_{re.sub(r'[^A-Za-z0-9_.-]+', '_', cache_name)}.json"
+    try:
+        if path.is_file() and (time.time() - path.stat().st_mtime) <= ttl:
+            value = json.loads(path.read_text(encoding="utf-8"))
+            cache.set_json(f"agent:{cache_name}", value, max(1, int(ttl)))
+            return value
+    except (OSError, ValueError):
+        pass
+    value = fn()
+    cache.set_json(f"agent:{cache_name}", value, max(1, int(ttl)))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return value
 
 
 def _cached(key: str, ttl: float, fn: Callable[[], Any]) -> Any:
@@ -228,8 +275,9 @@ def get_weather_window(lon: float, lat: float, days: int = 14) -> dict:
     if not (73 <= lon <= 135 and 3 <= lat <= 54):
         raise ToolError("bad_request", "坐标超出中国范围")
     days = max(7, min(int(days or 14), 30))
-    key = f"weather:{lon:.4f}:{lat:.4f}:{days}"
-    return _cached(key, 1800, lambda: _weather_window(lon, lat, days))
+    # Open-Meteo 气象格网分辨率 ~1–11 km，按 0.01°（~1.1 km）对齐以复用缓存。
+    key = f"weather:{lon:.2f}:{lat:.2f}:{days}"
+    return _disk_cached(key, 1800, lambda: _weather_window(lon, lat, days))
 
 
 def _weather_window(lon: float, lat: float, days: int) -> dict:
@@ -243,11 +291,7 @@ def _weather_window(lon: float, lat: float, days: int) -> dict:
         "timezone": "Asia/Shanghai",
     }
     try:
-        session = requests.Session()
-        session.trust_env = False
-        resp = session.get(url, params=params, timeout=12)
-        resp.raise_for_status()
-        daily = (resp.json() or {}).get("daily") or {}
+        daily = _om_get(url, params, timeout=8).get("daily") or {}
     except Exception as exc:  # noqa: BLE001
         raise ToolError("upstream_error", f"天气服务不可用：{exc}") from exc
     rain = [float(x or 0) for x in daily.get("precipitation_sum") or []]
@@ -331,6 +375,8 @@ def score_evidence_sufficiency(event_id: str) -> dict:
         "event_id": event.get("id"),
         "title": event.get("title"),
         "score": score,
+        "earned": earned,
+        "total_weight": total,
         "band": band,
         "checks": checks,
         "missing": event.get("missing") or [],
@@ -420,8 +466,8 @@ def get_terrain_context(lon: float, lat: float) -> dict:
         raise ToolError("bad_request", "lon/lat 必须是数字") from exc
     if not (73 <= lon <= 135 and 3 <= lat <= 54):
         raise ToolError("bad_request", "坐标超出中国范围")
-    key = f"terrain:{lon:.4f}:{lat:.4f}"
-    return _cached(key, 86400, lambda: _terrain_context(lon, lat))
+    key = f"terrain:{lon:.3f}:{lat:.3f}"
+    return _disk_cached(key, 86400, lambda: _terrain_context(lon, lat))
 
 
 def _terrain_context(lon: float, lat: float) -> dict:
@@ -431,11 +477,7 @@ def _terrain_context(lon: float, lat: float) -> dict:
         "longitude": f"{lon},{lon},{lon},{lon + 0.01},{lon - 0.01}",
     }
     try:
-        session = requests.Session()
-        session.trust_env = False
-        resp = session.get(url, params=params, timeout=12)
-        resp.raise_for_status()
-        values = [float(x) for x in (resp.json() or {}).get("elevation") or []]
+        values = [float(x) for x in _om_get(url, params, timeout=8).get("elevation") or []]
     except Exception as exc:  # noqa: BLE001
         raise ToolError("upstream_error", f"地形服务不可用：{exc}") from exc
     if not values:
@@ -546,14 +588,102 @@ def get_agent_run_trace(
     return data
 
 
-def match_management_zones(lon: float, lat: float) -> dict:
-    """矿权/用地/红线数据尚未接入，明确返回不可用，避免模型猜测。"""
-    return {
-        "available": False,
-        "location": {"lon": lon, "lat": lat},
-        "reason": "平台尚未接入采矿权、用地审批、生态红线、自然保护地数据。",
-        "boundary": "不得把“没有数据”说成“没有矿权”，也不得据此判断合法/非法。",
+def match_management_zones(lon: float, lat: float, geometry_wgs84: dict | None = None) -> dict:
+    """L8 即插即用：有激活台账时做真实空间比对，无数据时明确不可用。"""
+    from mining_watch import layer_features
+
+    layers = layer_features.active_layers()
+    info = layers.get("L8_permits_boundary")
+    location = {"lon": lon, "lat": lat, "has_geometry": bool(geometry_wgs84)}
+    if not info:
+        return {
+            "available": False,
+            "location": location,
+            "reason": "平台尚未接入采矿权、用地审批、生态红线、自然保护地数据（L8 未激活）。",
+            "boundary": "不得把“没有数据”说成“没有矿权”，也不得据此判断合法/非法。",
+        }
+    from pathlib import Path
+
+    directory = Path(info["dir"])
+    permits = []
+    redlines = []
+    for filename, bucket in (("mining_permits.geojson", permits),
+                             ("river_redline.geojson", redlines)):
+        path = directory / filename
+        if not path.is_file():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        bucket.extend(payload.get("features") or [])
+    if not permits and not redlines:
+        return {
+            "available": False,
+            "location": location,
+            "slot_version": info.get("version"),
+            "reason": "L8 已激活，但尚未导入采矿许可/河道蓝线多边形。",
+            "boundary": "没有多边形不等于没有许可；不得据此判断合法/非法。",
+        }
+
+    manifest = info.get("manifest") or {}
+    markers = [str(manifest.get("source") or "")]
+    for feature in permits + redlines:
+        props = feature.get("properties") or {}
+        markers.extend(str(props.get(key) or "") for key in ("_source", "source", "dataset"))
+    marker_text = " ".join(markers).lower()
+    data_source = "synthetic_demo" if ("synthetic" in marker_text or "demo" in marker_text) else "official"
+
+    target_geom = geometry_wgs84 or {"type": "Point", "coordinates": [lon, lat]}
+    try:
+        from shapely.geometry import shape
+
+        target = shape(target_geom)
+        if target.is_empty:
+            raise ValueError("空几何")
+    except Exception as exc:  # noqa: BLE001 - 非法几何要明确报错，不静默当点处理
+        raise ToolError("bad_request", f"geometry_wgs84 不是合法 GeoJSON：{exc}") from exc
+
+    base = {
+        "available": True,
+        "location": location,
+        "slot_version": info.get("version"),
+        "data_source": data_source,
+        "target_type": target.geom_type,
+        "permit_count": len(permits),
+        "redline_count": len(redlines),
+        "boundary": "辅助空间比对；权属与许可以自然资源/水利部门正式批件为准，不据此作合法性结论。",
     }
+
+    if target.geom_type == "Point":
+        hits = []
+        for kind, features in (("mining_permit", permits), ("river_redline", redlines)):
+            for feature in features:
+                try:
+                    polygon = shape(feature.get("geometry") or {})
+                except Exception:  # noqa: BLE001 - 单条坏几何跳过，不影响其他条目
+                    continue
+                if not polygon.is_valid:
+                    polygon = polygon.buffer(0)
+                if polygon.covers(target):
+                    props = feature.get("properties") or {}
+                    hits.append({
+                        "kind": kind,
+                        "name": props.get("name") or props.get("permit_id") or props.get("river"),
+                        "permit_no": props.get("permit_no"),
+                        "valid_from": props.get("valid_from") or props.get("start_date"),
+                        "valid_to": props.get("valid_to") or props.get("valid_until")
+                                    or props.get("expire_date"),
+                    })
+        return {**base, "hits": hits,
+                "inside_permit": any(hit["kind"] == "mining_permit" for hit in hits),
+                "in_river_redline": any(hit["kind"] == "river_redline" for hit in hits),
+                "overlap_ratio": None, "outside_area_m2": None,
+                "max_encroach_dist_m": None}
+
+    match = layer_features._permit_match(
+        {"geometry": target_geom, "observed_at": None}, layers) or {}
+    return {**base, **match}
 
 
 def get_yantai_overview() -> dict:
@@ -589,17 +719,46 @@ def get_yantai_overview() -> dict:
     }
 
 
+def _scoped_events(region: str, scope: str, run_id: str) -> list[dict]:
+    """按冻结样区/当前生效发布/全历史三种口径取事件，供列表与统计分列。"""
+    if run_id:
+        return yantai_api._events(region, run=run_id)
+    if scope == "all":
+        return yantai_api._events(region)
+    base = yantai_api._events(region, run="base")
+    if scope == "curated":
+        return base
+    active_run_id = (yantai_release.latest() or {}).get("active_run_id")
+    if not active_run_id:
+        return base
+    active = yantai_api._events(region, run=active_run_id)
+    seen = {str(event.get("id") or "") for event in base}
+    return base + [event for event in active if str(event.get("id") or "") not in seen]
+
+
 def list_yantai_events(
     region: str | None = None,
     priority: str | None = None,
     domain: str | None = None,
     status: str | None = None,
     limit: int = MAX_ITEMS,
+    scope: str = "active",
+    run_id: str | None = None,
 ) -> dict:
     region = (region or "yantai").strip().lower()
     if region not in ("yantai", "hengzhou", "all"):
         raise ToolError("bad_request", "region 只能是 yantai、hengzhou 或 all")
-    events = _cached(f"yantai:events:{region}", 30, lambda: yantai_api._events(region))
+    scope = (scope or "active").strip().lower()
+    if scope not in ("active", "curated", "all"):
+        raise ToolError("bad_request", "scope 只能是 active、curated 或 all")
+    explicit_run = (run_id or "").strip()
+    active_run_id = (yantai_release.latest() or {}).get("active_run_id")
+    used_scope = "run" if explicit_run else scope
+    cache_run = explicit_run or (active_run_id if scope == "active" else "") or ""
+    events = _cached(
+        f"yantai:events:{region}:{used_scope}:{cache_run}", 30,
+        lambda: _scoped_events(region, scope, explicit_run),
+    )
     # 原版三条 P07 事件始终排在前面；准实时批次追加在后，避免多源事件把
     # 原版台账挤出 limit，导致“只看最新版本就看不到历史人工事件”。
     base_runs = {spec["run_id"] for spec in yantai_api.REGION_RUNS.values()}
@@ -625,16 +784,51 @@ def list_yantai_events(
             if status not in fields:
                 continue
         items.append(_event_summary(event))
-    return {"region": region, "total": len(events), "count": len(items), "items": items[:limit]}
+    return {
+        "region": region,
+        "total": len(events),
+        "count": len(items),
+        "items": items[:limit],
+        "scope": used_scope,
+        "run_id": explicit_run or None,
+        "active_run_id": active_run_id,
+        "truncated": len(items) > limit,
+        "boundary": (
+            "curated=仅试点冻结人工样区事件；active=冻结样区 + 当前生效发布（准实时）；"
+            "all=全部历史运行。两类事件只能分列展示，禁止混算统计口径。"
+        ),
+    }
+
+
+_EVENT_INDEX_CACHE: tuple[float, dict[str, dict]] = (0.0, {})
 
 
 def get_yantai_event(event_id: str) -> dict:
+    global _EVENT_INDEX_CACHE
     event_id = (event_id or "").strip().upper()
     if not event_id:
         raise ToolError("bad_request", "缺少 event_id")
-    for event in _cached("yantai:events:all", 30, lambda: yantai_api._events("all")):
-        if str(event.get("id", "")).upper() == event_id:
-            return _event_summary(event, include_geometry=True)
+    cache_key = f"yantai:event:{event_id}"
+    cached_one = cache.get_json(f"agent:{cache_key}")
+    if isinstance(cached_one, dict):
+        return cached_one
+    now = time.monotonic()
+    exp, by_id = _EVENT_INDEX_CACHE
+    if now >= exp or not by_id:
+        events = yantai_api._events("all")
+        by_id = {str(ev.get("id", "")).upper(): ev for ev in events if ev.get("id")}
+        _EVENT_INDEX_CACHE = (now + 30.0, by_id)
+    event = by_id.get(event_id)
+    if event is None:
+        # 缓存可能刚更新，强制刷新一次再判 not_found
+        events = yantai_api._events("all")
+        by_id = {str(ev.get("id", "")).upper(): ev for ev in events if ev.get("id")}
+        _EVENT_INDEX_CACHE = (time.monotonic() + 30.0, by_id)
+        event = by_id.get(event_id)
+    if event is not None:
+        summary = _event_summary(event, include_geometry=True)
+        cache.set_json(f"agent:{cache_key}", summary, 30)
+        return summary
     raise ToolError("not_found", f"事件不存在：{event_id}")
 
 
@@ -908,6 +1102,289 @@ def get_learning_metrics(user: dict) -> dict:
     return data
 
 
+# ---------------------------------------------------------------- 多源槽位/发布
+_LAYER_EXPECTED_FIELDS: dict[str, tuple[str, ...]] = {
+    "L2_dynamic_lulc": ("dw_crops_p50", "dw_bare_p50", "dw_trees_p50"),
+    "L3_alphaearth_emb": ("ae_cosine_dist", "ae_mine_similarity"),
+    "L4_sar_insar": ("vel_mm_yr", "coherence"),
+    "L5_terrain_dem": ("slope_deg", "tpi"),
+    "L6_history_night": ("viirs", "hist_bare_years"),
+    "L7_highres_verify": ("highres", "sensor_gsd_m"),
+    "L8_permits_boundary": ("mining_permits", "river_redline"),
+}
+
+
+def _layer_payload(entry: dict | None) -> tuple[int | None, set[str]]:
+    """读取槽位首个数据文件的条目数与字段集合；缺失返回 (None, set())。"""
+    if not entry:
+        return None, set()
+    from pathlib import Path
+
+    for name in entry.get("files") or []:
+        if name in ("manifest.json", "checksums.sha256"):
+            continue
+        path = Path(entry["directory"]) / name
+        if path.suffix.lower() not in (".json", ".geojson") or not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if name.endswith(".geojson") or (isinstance(data, dict) and data.get("type") == "FeatureCollection"):
+            features = data.get("features") if isinstance(data, dict) else None
+            props = [f.get("properties") or {} for f in (features or []) if isinstance(f, dict)]
+            fields = {str(k) for p in props for k, v in p.items() if v is not None}
+            return len(features or []), fields
+        if isinstance(data, list):
+            fields = {str(k) for item in data[:50] if isinstance(item, dict)
+                      for k, v in item.items() if v is not None}
+            return len(data), fields
+        if isinstance(data, dict):
+            for key in ("items", "by_id", "aois"):
+                value = data.get(key)
+                if isinstance(value, dict):
+                    rows = [v for v in value.values() if isinstance(v, dict)]
+                    fields = {str(k) for row in rows[:50] for k, v in row.items() if v is not None}
+                    return len(value), fields
+                if isinstance(value, list):
+                    fields = {str(k) for row in value[:50] if isinstance(row, dict)
+                              for k, v in row.items() if v is not None}
+                    return len(value), fields
+    return None, set()
+
+
+def get_layer_slot_status(slot_id: str | None = None) -> dict:
+    """读取 L1–L8 槽位版本、对象数与缺失字段；缺失表示未取得，不补 0。"""
+    from app import yantai_layers
+
+    slot_ids = list(yantai_layers.SLOT_IDS)
+    requested = (slot_id or "").strip()
+    if requested:
+        if requested in slot_ids:
+            slot_ids = [requested]
+        elif re.fullmatch(r"L[1-8]", requested, re.IGNORECASE):
+            matched = [sid for sid in slot_ids if sid.startswith(requested.upper() + "_")]
+            if not matched:
+                raise ToolError("bad_request", f"未知槽位：{requested}")
+            slot_ids = matched
+        else:
+            raise ToolError("bad_request", "slot_id 只能是 L1–L8 或完整槽位名")
+
+    slots = []
+    for sid in slot_ids:
+        status = yantai_layers.slot_status(sid)
+        entry = yantai_layers.active_entry(sid)
+        count, fields = _layer_payload(entry)
+        expected = _LAYER_EXPECTED_FIELDS.get(sid, ())
+        present = [name for name in expected if name in fields]
+        missing = [name for name in expected if name not in fields]
+        slots.append({
+            "slot_id": sid,
+            "label": status.get("label"),
+            "status": status.get("status"),
+            "status_label": status.get("status_label"),
+            "active_version": status.get("active_version"),
+            "data_date": status.get("data_date"),
+            "object_count": count,
+            "present_fields": present,
+            "missing_fields": missing,
+            "limitations": (status.get("limitations") or [])[:3],
+            "warnings": (status.get("warnings") or [])[:3],
+            "versions": (status.get("versions") or [])[:3],
+        })
+    active_count = sum(1 for item in slots if item["status"] == "active")
+    return {
+        "slot_count": len(slots),
+        "active_count": active_count,
+        "slots": slots,
+        "snapshot": yantai_layers.snapshot(),
+        "boundary": "槽位缺失/字段缺失表示未取得，不补 0；字段齐全不等于可用，仍需门禁校验。",
+    }
+
+
+def get_active_release_diff(run_id: str | None = None, prev_run_id: str | None = None) -> dict:
+    """对比当前生效发布与上一版事件集：新增/消失/优先级升降；无历史时诚实标 has_prev=false。"""
+    active_run_id = (yantai_release.latest() or {}).get("active_run_id")
+    target = (run_id or active_run_id or "").strip()
+    if not target:
+        return {
+            "has_release": False,
+            "active_run_id": None,
+            "has_prev": False,
+            "note": "尚无已发布版本。",
+        }
+    try:
+        current = yantai_release.get_release(target)
+    except (LookupError, ValueError) as exc:
+        raise ToolError("not_found", str(exc)) from exc
+    releases = yantai_release.list_releases(50)
+    ids = [item.get("run_id") for item in releases]
+    previous_id = (prev_run_id or "").strip()
+    if not previous_id and target in ids:
+        index = ids.index(target)
+        previous_id = ids[index + 1] if index + 1 < len(ids) else ""
+    previous = None
+    if previous_id:
+        try:
+            previous = yantai_release.get_release(previous_id)
+        except (LookupError, ValueError):
+            previous = None
+    cur_items = ((current.get("events") or {}).get("items") or [])
+    prev_items = ((previous or {}).get("events") or {}).get("items") or []
+    cur_map = {str(item.get("id")): item for item in cur_items if item.get("id")}
+    prev_map = {str(item.get("id")): item for item in prev_items if item.get("id")}
+    added = [key for key in cur_map if key not in prev_map]
+    removed = [key for key in prev_map if key not in cur_map]
+    rank = {"P1": 3, "P2": 2, "P3": 1, "Q": 0}
+    upgraded, downgraded = [], []
+    for key in (set(cur_map) & set(prev_map)):
+        before = rank.get(str(prev_map[key].get("priority") or "Q"), 0)
+        after = rank.get(str(cur_map[key].get("priority") or "Q"), 0)
+        if after > before:
+            upgraded.append(key)
+        elif after < before:
+            downgraded.append(key)
+    manifest = current.get("manifest") or {}
+    return {
+        "has_release": True,
+        "run_id": target,
+        "active_run_id": active_run_id,
+        "is_active": target == active_run_id,
+        "has_prev": previous is not None,
+        "prev_run_id": previous_id or None,
+        "event_count": len(cur_map),
+        "prev_event_count": len(prev_map) if previous is not None else None,
+        "added_count": len(added),
+        "removed_count": len(removed),
+        "upgraded_count": len(upgraded),
+        "downgraded_count": len(downgraded),
+        "added": sorted(added)[:20],
+        "removed": sorted(removed)[:20],
+        "upgraded": sorted(upgraded)[:20],
+        "downgraded": sorted(downgraded)[:20],
+        "slot_snapshot": manifest.get("slot_snapshot") or {},
+        "gate": {"ok": (current.get("gate") or {}).get("ok"),
+                 "errors": (current.get("gate") or {}).get("errors") or []},
+        "checksums_ok": current.get("checksums_ok"),
+        "boundary": "diff 只比较事件集合与优先级；新增事件是变化线索，不是违法认定。无历史版本时不做推断。",
+    }
+
+
+def list_river_candidates(target: str | None = None, limit: int = 20) -> dict:
+    """读取河道三目标候选摘要、CFAR/HAND 约束与白名单状态；不返回几何。"""
+    from app import river_api
+    from fastapi import HTTPException
+
+    target = (target or "").strip().lower() or None
+    limit = max(1, min(int(limit or 20), 50))
+    try:
+        payload = river_api.candidates(target=target, limit=limit)
+    except HTTPException as exc:
+        raise ToolError("bad_request", str(exc.detail)) from exc
+    status = river_api.status()
+    whitelist = river_api.whitelist()
+    items = []
+    seen_ids = set()
+    for feature in payload.get("items") or []:
+        props = feature.get("properties") or {}
+        candidate_id = props.get("id")
+        if candidate_id in seen_ids:
+            continue
+        seen_ids.add(candidate_id)
+        observation = props.get("observation") or {}
+        compliance = props.get("compliance") or {}
+        items.append({
+            "id": props.get("id"),
+            "target": props.get("target"),
+            "subtype": props.get("subtype"),
+            "tier": props.get("tier"),
+            "area_ha": props.get("area_ha"),
+            "center_lonlat": props.get("center_lonlat"),
+            "observed_at": props.get("observed_at"),
+            "rank_score": props.get("rank_score"),
+            "observation_status": observation.get("observation_status"),
+            "valid_ratio": observation.get("valid_ratio"),
+            "compliance_status": compliance.get("status"),
+        })
+    return {
+        "status": payload.get("status"),
+        "run_id": payload.get("run_id") or status.get("run_id"),
+        "as_of": payload.get("as_of") or status.get("as_of"),
+        "count": payload.get("count"),
+        "counts": payload.get("counts") or status.get("counts"),
+        "items": items,
+        "constraints": {
+            "cfar_pfa": 1e-4,
+            "hand_max_m": 5.0,
+            "note": "SAR 水面 CFAR 按 Pfa=1e-4；HAND≤5 m 用于低滩涂约束，无 HAND 时不强加。",
+        },
+        "whitelist": {
+            "status": whitelist.get("status"),
+            "count": whitelist.get("count"),
+            "note": whitelist.get("note"),
+        },
+        "coverage_note": status.get("coverage_note"),
+        "boundary": "候选是物理活动线索；rank_score 是未校准证据排序分，不是违法概率；合规需许可红线与现场核查。",
+    }
+
+
+def _harmonic_gate_status() -> dict:
+    from pathlib import Path
+
+    base = Path(config.DATA) / "yantai_stage2"
+    reports = []
+    if base.is_dir():
+        for directory in sorted(p for p in base.iterdir() if p.is_dir()):
+            path = directory / "report" / "report.json"
+            if not path.is_file():
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            checks = data.get("checks") or {}
+            failed = [key for key, value in checks.items()
+                      if isinstance(value, dict) and value.get("pass") is False]
+            reports.append({
+                "date": directory.name,
+                "generated_at": data.get("generated_at"),
+                "passed": not failed,
+                "failed_checks": failed,
+            })
+    if not reports:
+        return {"status": "not_run", "dates": [], "failing_checks": {},
+                "note": "尚无 Stage 2 验收报告；生产 NRT 默认回退 same_date_baseline。"}
+    failing = {item["date"]: item["failed_checks"] for item in reports if not item["passed"]}
+    return {
+        "status": "pending_tuning" if failing else "passed",
+        "dates": [item["date"] for item in reports],
+        "failing_checks": failing,
+        "note": ("谐波基线尚未通过 A/B 验收，生产 NRT 应保持 POLICE_YANTAI_DISABLE_HARMONIC=1 "
+                 "并回退 same_date_baseline。" if failing else "谐波基线已通过现有验收项。"),
+    }
+
+
+def get_model_gate_status() -> dict:
+    """读取样本阶段门禁与 Stage 2 谐波验收状态；M0 明确禁止训练监督模型。"""
+    from pathlib import Path
+    from mining_watch import model_stage
+
+    labels = Path(config.ROOT) / "data" / "yantai_samples" / "verified_labels.csv"
+    report = model_stage.stage_report(labels)
+    stage = report.get("stage")
+    return {
+        "sample_file": labels.relative_to(config.ROOT).as_posix() if labels.is_relative_to(config.ROOT) else labels.as_posix(),
+        "stage": stage,
+        "label": report.get("label"),
+        "counts": report.get("counts"),
+        "allowed_models": report.get("allowed_models"),
+        "supervised_training_allowed": stage != model_stage.M0,
+        "red_line": report.get("red_line"),
+        "harmonic_gate": _harmonic_gate_status(),
+        "boundary": "M0 只允许物理机理与规则排序，严禁训练监督模型、严禁宣称准确率/F1；任何阶段都不输出违法概率。",
+    }
+
+
 TOOL_SPECS: dict[str, dict] = {
     "get_platform_health": {
         "description": "读取平台案件/证据统计与数据库、存储、缓存健康状态，用于判断平台是否可用。",
@@ -920,7 +1397,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": get_yantai_overview,
     },
     "list_yantai_events": {
-        "description": "列出事件（默认烟台，可选横州或全部区域），可按 region/priority/domain/status 过滤；返回摘要而不是完整几何。",
+        "description": "列出事件（默认烟台，可选横州或全部区域），默认 active=冻结样区+当前生效发布；可按 region/priority/domain/status 过滤。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -929,6 +1406,8 @@ TOOL_SPECS: dict[str, dict] = {
                 "domain": {"type": "string", "description": "领域过滤，如 mining、river、agriculture 等"},
                 "status": {"type": "string", "description": "待排除/待补资料/无法判断等"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_ITEMS, "default": MAX_ITEMS, "description": "返回最大条数"},
+                "scope": {"type": "string", "enum": ["active", "curated", "all"], "default": "active", "description": "curated=冻结样区；active=冻结样区+当前生效发布；all=全历史"},
+                "run_id": {"type": "string", "maxLength": 64, "description": "显式按某次运行过滤，优先级高于 scope"},
             },
             "additionalProperties": False,
         },
@@ -939,7 +1418,7 @@ TOOL_SPECS: dict[str, dict] = {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "event_id": {"type": "string", "pattern": "^(YT|HZ)-E-\\d{4}-\\d{3}$", "description": "事件编号，如 YT-E-2026-001 或 HZ-E-2026-001"},
+                "event_id": {"type": "string", "pattern": EVENT_ID_PATTERN, "description": "事件编号，如 YT-E-2026-001、RIV-ENC-20261203-0116 或 NRT-20261201-QIXIA-002"},
             },
             "required": ["event_id"],
             "additionalProperties": False,
@@ -1063,7 +1542,7 @@ TOOL_SPECS: dict[str, dict] = {
         "description": "按观测质量、时间、面积、反证和缺失项给单条事件做证据完整度评分；不是违法概率。",
         "inputSchema": {
             "type": "object",
-            "properties": {"event_id": {"type": "string", "pattern": "^(YT|HZ)-E-\\d{4}-\\d{3}$", "description": "事件编号，如 YT-E-2026-001 或 HZ-E-2026-001"}},
+            "properties": {"event_id": {"type": "string", "pattern": EVENT_ID_PATTERN, "description": "事件编号，如 YT-E-2026-001、RIV-ENC-20261203-0116 或 NRT-20261201-QIXIA-002"}},
             "required": ["event_id"],
             "additionalProperties": False,
         },
@@ -1073,7 +1552,7 @@ TOOL_SPECS: dict[str, dict] = {
         "description": "对单条事件做规则版差异诊断：采矿候选/农田/建设/自然灾害/观测缺口，输出支持、反证、缺失和三态建议。",
         "inputSchema": {
             "type": "object",
-            "properties": {"event_id": {"type": "string", "pattern": "^(YT|HZ)-E-\\d{4}-\\d{3}$", "description": "事件编号，如 YT-E-2026-001 或 HZ-E-2026-001"}},
+            "properties": {"event_id": {"type": "string", "pattern": EVENT_ID_PATTERN, "description": "事件编号，如 YT-E-2026-001、RIV-ENC-20261203-0116 或 NRT-20261201-QIXIA-002"}},
             "required": ["event_id"],
             "additionalProperties": False,
         },
@@ -1102,12 +1581,13 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": get_review_feedback,
     },
     "match_management_zones": {
-        "description": "查询矿权/用地/红线/自然保护地；当前未接入数据，明确返回 available=false，禁止猜测。",
+        "description": "查询矿权/用地/红线/自然保护地（L8）：无激活台账时返回 available=false；有台账时做点/多边形空间比对。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "lon": {"type": "number", "minimum": 73, "maximum": 135, "description": "经度"},
                 "lat": {"type": "number", "minimum": 3, "maximum": 54, "description": "纬度"},
+                "geometry_wgs84": {"type": "object", "description": "可选 GeoJSON 多边形；不传则按点查询"},
             },
             "required": ["lon", "lat"],
             "additionalProperties": False,
@@ -1119,7 +1599,7 @@ TOOL_SPECS: dict[str, dict] = {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "event_id": {"type": "string", "pattern": "^(YT|HZ)-E-\\d{4}-\\d{3}$", "description": "事件编号，如 YT-E-2026-001 或 HZ-E-2026-001"},
+                "event_id": {"type": "string", "pattern": EVENT_ID_PATTERN, "description": "事件编号，如 YT-E-2026-001、RIV-ENC-20261203-0116 或 NRT-20261201-QIXIA-002"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10, "description": "返回时间线节点上限"},
             },
             "required": ["event_id"],
@@ -1132,7 +1612,7 @@ TOOL_SPECS: dict[str, dict] = {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "event_id": {"type": "string", "pattern": "^(YT|HZ)-E-\\d{4}-\\d{3}$", "description": "事件编号，如 YT-E-2026-001 或 HZ-E-2026-001"},
+                "event_id": {"type": "string", "pattern": EVENT_ID_PATTERN, "description": "事件编号，如 YT-E-2026-001、RIV-ENC-20261203-0116 或 NRT-20261201-QIXIA-002"},
             },
             "required": ["event_id"],
             "additionalProperties": False,
@@ -1170,6 +1650,46 @@ TOOL_SPECS: dict[str, dict] = {
         "description": "读取持续学习闭环指标：已激活记忆、区域/结论分布、待策展反馈和版本。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "fn": get_learning_metrics,
+    },
+    "get_layer_slot_status": {
+        "description": "读取 L1–L8 多源槽位的活跃版本、数据日期、对象数与缺失字段；缺失表示未取得，不补 0。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "slot_id": {"type": "string", "maxLength": 32, "description": "可选：L1–L8 或完整槽位名，如 L5_terrain_dem"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": get_layer_slot_status,
+    },
+    "get_active_release_diff": {
+        "description": "对比当前生效发布与上一版的事件集合：新增/消失/优先级升降、槽位快照与门禁；无历史时标 has_prev=false。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "maxLength": 64, "description": "默认当前 active_run_id"},
+                "prev_run_id": {"type": "string", "maxLength": 64, "description": "默认按发布时间取上一版"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": get_active_release_diff,
+    },
+    "list_river_candidates": {
+        "description": "读取河道三目标（采砂船/堆砂/侵占）候选摘要、CFAR/HAND 约束与白名单状态；不返回几何。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "enum": ["sand", "encroach", "water_anomaly"], "description": "目标类型；不填返回全部"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20, "description": "返回条数上限"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": list_river_candidates,
+    },
+    "get_model_gate_status": {
+        "description": "读取样本阶段 M0/M1/M2、允许动作、监督训练门禁与 Stage 2 谐波验收状态。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "fn": get_model_gate_status,
     },
 }
 

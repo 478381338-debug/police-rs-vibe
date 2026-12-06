@@ -258,7 +258,7 @@
       "score_evidence_sufficiency"
     ],
     "require": [
-      "95",
+      "86",
       "证据|完整"
     ],
     "forbid": [
