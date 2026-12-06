@@ -5,18 +5,18 @@
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                          华为云 AgentArts                               │
-│  智能体应用 mining-watch-orchestrator（v20261128233848）                │
-│  ├─ 模型：deepseek-v4.1-flash-1017 / 私有集成 gw-651130af（待解阻）     │
-│  ├─ 知识库：生态警务知识库（4 文件 / 80 分段已传；v2.0 新增第 5 文件待同步） │
-│  ├─ 远程 MCP：police-rs-readonly（控制台 23 工具已绑，本地代码 27 工具待刷新） │
-│  └─ 工作流：mining-watch-workflow-roles（16 节点 + 反证门控 v-roles-2） │
+│  智能体应用 mining-watch-orchestrator（v20261206144135）                │
+│  ├─ 模型：DeepSeek-V4.1-Flash / gw-651130af（IAM CSMS 已通）            │
+│  ├─ 知识库：生态警务知识库（5 文件 / 71 kB 已解析同步）                 │
+│  ├─ 远程 MCP：police-rs-readonly（控制台 27 只读工具已全量绑定）        │
+│  └─ 工作流：mining-watch-workflow-roles（16 节点 + 反证门控，33.71s 通）│
 │            mining-watch-tool-relay（9 节点 5 工具接力 v-relay-2）       │
 └───────────────────────────────┬─────────────────────────────────────────┘
                                 │ Streamable HTTP MCP (/api/mcp) + Bearer Token
 ┌───────────────────────────────▼─────────────────────────────────────────┐
 │                      烟台警务遥感平台（本地 / 公网反代）                │
 │  FastAPI                                                                │
-│  ├─ /api/mcp        Streamable HTTP MCP（27 只读工具、3 资源、3 Prompt）│
+│  ├─ /api/mcp        Streamable HTTP MCP（27 只读工具、4 资源、2 模板、3 Prompt）│
 │  ├─ /api/agent      多 Agent 黑板编排、工具调用、运行轨迹               │
 │  ├─ /api/yantai     预警事件、研判、建案草稿、时间线、反馈               │
 │  ├─ /api/cases      案件、任务、证据、复核、证据链                       │
@@ -31,7 +31,7 @@
 |---|---|---|
 | 模型推理、会话 | ✅ | 不承担 |
 | 知识检索 | ✅ 知识库 | 提供法条 JSON 供本地 `search_legal` 兜底 |
-| 工具编排 | ✅ 应用/工作流节点 | 提供 27 个只读工具 API（控制台 MCP 待刷新同步 23→27） |
+| 工具编排 | ✅ 应用/工作流节点 | 提供 27 个只读工具 API（控制台 MCP 已同步绑定 27 工具） |
 | 事件/案件数据 | ❌ | ✅ 唯一事实源 |
 | 权限与审计 | ❌ | ✅ 角色、会话、审计日志 |
 | 写操作 | ❌ 智能体不持有 | ✅ 仅案件工作台由有权限人员执行 |
@@ -82,9 +82,9 @@
 
 ## 远程 MCP 与 Skills
 
-- **MCP = 原子手脚**：`POST /api/mcp`（Streamable HTTP，协议 `2025-06-18`）暴露 27 个只读工具、3 个资源、1 个资源模板、3 个 Prompt；所有工具带 `readOnlyHint=true`。stdio 版 `mcp_server/server.py` 保留兼容。
-- **控制台接入进度（2026-11-28）**：AgentArts 控制台已创建远程 MCP 服务 `police-rs-readonly`，部署成功、工具发现 23 个（当前本地代码已扩展至 27 个，待公网更新后在控制台刷新工具列表）；平台探测请求返回 POST 200/202、GET 200（`证据/AgentArts_MCP接入_20261128.txt`）。应用 `mining-watch-orchestrator` 已解绑旧 20 工具 OpenAPI 插件 `警务遥感工具五号`，改绑远程 MCP `police-rs-readonly`，并发布应用版本 `v20261128233848`（ID `1795880364470`）。
-- **控制台角色工作流（2026-11-28）**：`mining-watch-workflow-roles` 已按四角色拆段并加入「反证门控」条件分支，版本 `v-roles-2-gate` 已发布；LLM 试运行受 `AgentArts.02501024` 阻塞，不写成云端研判成功。另建模型无关的 `mining-watch-tool-relay`（版本 `v-relay-2`），一次运行 5 个只读工具、10.32 s 成功，用于验证工具连通性与条件分支；细节见 `证据/控制台角色工作流与工具接力_20261128.md`。
+- **MCP = 原子手脚**：`POST /api/mcp`（Streamable HTTP，协议 `2025-06-18`）暴露 27 个只读工具、4 个资源、2 个资源模板、3 个 Prompt；所有工具带 `readOnlyHint=true`。stdio 版 `mcp_server/server.py` 保留兼容。
+- **控制台接入进度（2026-12-06）**：公网服务更新后，AgentArts 控制台 `police-rs-readonly` 已刷新并绑定全部 **27** 个只读工具，`生态警务知识库`已传第 5 文件（总 71 kB），应用 `mining-watch-orchestrator` 已发布新版 `v20261206144135`。在 IAM 为 `AgentArtsGatewayAgency` 授予 `CSMSReadOnlyPolicy` 解除 `AgentIdentityTokenVault.1007` 后，C3 Studio 预览 18 题已跑通（17/18 严格通过，18/18 内容红线通过，见 `证据/云端C3实测_20261206.md`）。
+- **控制台角色工作流（2026-12-06 复测）**：`mining-watch-workflow-roles`（`v-roles-2-gate`，16 节点/15 边，四角色 + 反证门控条件分支）于 `2026-12-06 15:01` 试运行 **33.71 s 成功**。模型无关工具接力 `mining-watch-tool-relay`（`v-relay-2`，5 工具 10.32 s）保留作对照。
 - **Skill = 领域工作法**：`docs/比赛方案/skills/` 下 4 个 SKILL.md（扰动判读、反证排除、法条缺口、现场派单），规定 SOP、输出契约与禁用边界。
 - **多 Agent = 协同组织**：本地 `app/agent_orchestrator.py` 是可复现实现；云端 AgentArts 通过远程 MCP 调用同一套工具，二者结果可在消融评测中对比。
 - **双活**：`POLICE_AGENT_RUNTIME_MODE=agentarts_primary` 且配置 `POLICE_AGENT_RUNTIME_URL` 时优先调云端；失败自动降级本地多 Agent，并在 `uncertainty` 标注，响应 `runtime=local_fallback`。
