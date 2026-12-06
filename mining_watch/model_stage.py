@@ -42,11 +42,9 @@ class SampleCounts:
 
     @property
     def stage(self) -> str:
-        if self.total < 20:
+        if self.total < 20 or self.positives < 10 or self.negatives < 10:
             return M0
-        if self.total < 100 or self.positives < 10 or self.negatives < 10:
-            return M1
-        if self.field_verified < 30:
+        if self.total < 100 or self.field_verified < 30:
             return M1
         return M2
 
@@ -68,7 +66,12 @@ def read_verified_counts(path: str | Path) -> SampleCounts:
                     positives += 1
                 elif label in {"negative", "false", "0", "control"}:
                     negatives += 1
-                source = str(row.get("source") or row.get("verify_type") or "").lower()
+                source = str(
+                    row.get("truth_source")
+                    or row.get("source")
+                    or row.get("verify_type")
+                    or ""
+                ).lower()
                 if "field" in source or "现场" in source or "无人机" in source:
                     field += 1
     except (OSError, csv.Error):
@@ -80,7 +83,7 @@ def assert_training_allowed(stage: str, model: str = "supervised") -> None:
     """M0 严禁训练监督学习分类器；M1 只允许轻量原型/线性模型。"""
     if stage == M0:
         raise ModelStageError(
-            "verified_count < 20：M0 只允许物理规则，严禁训练监督学习分类器")
+            "verified_count < 20 或正负样本任一类 < 10：M0 只允许物理规则，严禁训练监督学习分类器")
     if stage == M1 and model not in {"centroid", "logistic", "prototype"}:
         raise ModelStageError(f"M1 不允许 {model}；只允许收缩原型/正则逻辑回归")
 

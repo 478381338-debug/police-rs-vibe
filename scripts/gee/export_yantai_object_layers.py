@@ -148,7 +148,7 @@ def main() -> int:
     parser.add_argument("--run-id", default=f"object-{date.today():%Y%m%d}")
     parser.add_argument("--drive-folder", default="yantai_object_layers_20261204")
     parser.add_argument("--target-start", default="2025-01-01")
-    parser.add_argument("--target-end", default="2026-12-31")
+    parser.add_argument("--target-end", default=date.today().isoformat())
     parser.add_argument("--baseline-start", default="2022-01-01")
     parser.add_argument("--baseline-end", default="2024-12-31")
     parser.add_argument("--ae-base-year", type=int, default=2024)

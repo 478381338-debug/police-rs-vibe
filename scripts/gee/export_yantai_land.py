@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -252,7 +253,7 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--drive-folder", default="yantai-gee")
     parser.add_argument("--start", default="2025-01-01")
-    parser.add_argument("--end", default="2026-12-31")
+    parser.add_argument("--end", default=date.today().isoformat())
     parser.add_argument("--no-start", action="store_true", help="只建任务不启动")
     args = parser.parse_args()
 

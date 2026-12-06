@@ -325,8 +325,10 @@ def _ingest_gee_batch(batch: Path, slots: list[str], job_id: str, *,
     if not batch_files and not raw_candidates:
         raise PipelineError(f"GEE 批次 {batch.name} 没有识别到标准文件")
     source_manifest = _read_manifest_file(batch)
-    data_date = str(source_manifest.get("data_date")
-                    or source_manifest.get("as_of") or "")[:10] or None
+    data_date = _clamp_past_date(
+        str(source_manifest.get("data_date")
+            or source_manifest.get("as_of") or "")[:10] or None
+    )
     ingest_dir: Path | None = None
     if raw_candidates or ("L1_optical_change" in slots
                           and "candidates_land.geojson" in batch_files):
@@ -349,8 +351,10 @@ def _ingest_gee_batch(batch: Path, slots: list[str], job_id: str, *,
         batch_files.update(_batch_canonical_files(ingest_dir))
         if not data_date:
             run_manifest = multisource.read_json(ingest_dir / "manifest.json", {})
-            data_date = str(run_manifest.get("as_of")
-                            or run_manifest.get("data_date") or "")[:10] or None
+            data_date = _clamp_past_date(
+                str(run_manifest.get("as_of")
+                    or run_manifest.get("data_date") or "")[:10] or None
+            )
     mapping = {
         "L1_optical_change": ("candidates_land.geojson", "candidates_river.geojson",
                               "river_observations.json"),
@@ -803,13 +807,31 @@ def _features(path: Path) -> list[dict]:
     return data.get("features") or []
 
 
+def _clamp_past_date(value: str | None, *, fallback: str | None = None) -> str | None:
+    """防止导出时间窗上界（如 2026-12-31）作为未来 data_date/source_as_of 污染槽位与发布。"""
+    text = str(value or "").strip()[:10]
+    if len(text) != 10:
+        return fallback
+    try:
+        parsed = datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return fallback
+    today = _now().astimezone().date()
+    if parsed > today:
+        return fallback or today.isoformat()
+    return text
+
+
 def _max_observed(features: list[dict]) -> str | None:
+    today = _now().astimezone().date().isoformat()
     values = []
     for feature in features:
         props = feature.get("properties") or {}
         value = str(props.get("observed_at") or "")[:10]
         if len(value) == 10:
-            values.append(value)
+            clamped = _clamp_past_date(value, fallback=today)
+            if clamped:
+                values.append(clamped)
     return max(values) if values else None
 
 

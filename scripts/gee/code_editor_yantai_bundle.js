@@ -26,8 +26,8 @@
 // ============================================================================
 
 var TARGET_START = '2025-01-01';
-var TARGET_END   = '2026-12-31';
-var EXPORT_TAG   = '20261203';
+var TARGET_END   = new Date().toISOString().slice(0, 10); // 纯客户端当日日期，避免未来日期污染且无 getInfo() 开销
+var EXPORT_TAG   = TARGET_END.replace(/-/g, '');
 
 // ------------------------------------------------------------------ 常量
 var SCALE = 0.0001;

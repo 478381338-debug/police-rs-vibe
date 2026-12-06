@@ -69,5 +69,36 @@ class ModelStageTest(unittest.TestCase):
         self.assertGreater(ms.average_precision(scores, y), 0.9)
 
 
+    def test_m1_requires_balanced_classes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "verified_labels.csv"
+            _write_labels(path, 0, 25)
+            self.assertEqual(ms.stage_report(path)["stage"], ms.M0)
+            _write_labels(path, 22, 5)
+            self.assertEqual(ms.stage_report(path)["stage"], ms.M0)
+            _write_labels(path, 10, 10)
+            self.assertEqual(ms.stage_report(path)["stage"], ms.M1)
+
+    def test_truth_source_column_counted_as_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "verified_labels.csv"
+            rows = [
+                {"event_id": f"P{i}", "label": "positive",
+                 "truth_source": "field_survey" if i < 32 else "highres_visual_wayback"}
+                for i in range(60)
+            ] + [
+                {"event_id": f"N{i}", "label": "negative",
+                 "truth_source": "highres_visual_wayback"}
+                for i in range(50)
+            ]
+            with path.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=["event_id", "label", "truth_source"])
+                w.writeheader()
+                w.writerows(rows)
+            report = ms.stage_report(path)
+        self.assertEqual(report["counts"]["field_verified"], 32)
+        self.assertEqual(report["stage"], ms.M2)
+
+
 if __name__ == "__main__":
     unittest.main()

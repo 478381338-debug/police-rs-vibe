@@ -371,6 +371,23 @@ class LayerPipelineTest(unittest.TestCase):
                      if n["id"] == "N02"]
         self.assertEqual(n02_notes, [])
 
+    def test_clamp_past_date_blocks_future_window_end(self):
+        from datetime import date, timedelta
+        from app import yantai_layer_pipeline as lp
+
+        today = date.today().isoformat()
+        future = (date.today() + timedelta(days=30)).isoformat()
+        past = "2025-11-15"
+        self.assertEqual(lp._clamp_past_date(future), today)
+        self.assertEqual(lp._clamp_past_date(future, fallback=past), past)
+        self.assertEqual(lp._clamp_past_date(past), past)
+        self.assertIsNone(lp._clamp_past_date("bad-date"))
+        feats = [
+            {"properties": {"observed_at": past}},
+            {"properties": {"observed_at": future}},
+        ]
+        self.assertEqual(lp._max_observed(feats), today)
+
 
 if __name__ == "__main__":
     unittest.main()
