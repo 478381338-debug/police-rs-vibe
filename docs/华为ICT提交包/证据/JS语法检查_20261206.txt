@@ -1,0 +1,7 @@
+﻿OK: web\agent.js
+OK: web\yantai-workspace.js
+OK: web\workspace.js
+OK: web\yantai-climate.js
+OK: web\yantai-assessment.js
+OK: web\yantai-2025.js
+OK: web\yantai.js

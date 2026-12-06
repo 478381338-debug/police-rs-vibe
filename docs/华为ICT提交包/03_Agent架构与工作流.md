@@ -7,8 +7,8 @@
 │                          华为云 AgentArts                               │
 │  智能体应用 mining-watch-orchestrator（v20261128233848）                │
 │  ├─ 模型：deepseek-v4.1-flash-1017 / 私有集成 gw-651130af（待解阻）     │
-│  ├─ 知识库：生态警务知识库（4 文件 / 80 分段：法条/模型卡/报告/反证库） │
-│  ├─ 远程 MCP：police-rs-readonly（23 只读工具；旧插件五号已解绑）       │
+│  ├─ 知识库：生态警务知识库（4 文件 / 80 分段已传；v2.0 新增第 5 文件待同步） │
+│  ├─ 远程 MCP：police-rs-readonly（控制台 23 工具已绑，本地代码 27 工具待刷新） │
 │  └─ 工作流：mining-watch-workflow-roles（16 节点 + 反证门控 v-roles-2） │
 │            mining-watch-tool-relay（9 节点 5 工具接力 v-relay-2）       │
 └───────────────────────────────┬─────────────────────────────────────────┘
@@ -16,7 +16,7 @@
 ┌───────────────────────────────▼─────────────────────────────────────────┐
 │                      烟台警务遥感平台（本地 / 公网反代）                │
 │  FastAPI                                                                │
-│  ├─ /api/mcp        Streamable HTTP MCP（23 只读工具、3 资源、3 Prompt）│
+│  ├─ /api/mcp        Streamable HTTP MCP（27 只读工具、3 资源、3 Prompt）│
 │  ├─ /api/agent      多 Agent 黑板编排、工具调用、运行轨迹               │
 │  ├─ /api/yantai     预警事件、研判、建案草稿、时间线、反馈               │
 │  ├─ /api/cases      案件、任务、证据、复核、证据链                       │
@@ -31,7 +31,7 @@
 |---|---|---|
 | 模型推理、会话 | ✅ | 不承担 |
 | 知识检索 | ✅ 知识库 | 提供法条 JSON 供本地 `search_legal` 兜底 |
-| 工具编排 | ✅ 应用/工作流节点 | 提供 23 个只读工具 API |
+| 工具编排 | ✅ 应用/工作流节点 | 提供 27 个只读工具 API（控制台 MCP 待刷新同步 23→27） |
 | 事件/案件数据 | ❌ | ✅ 唯一事实源 |
 | 权限与审计 | ❌ | ✅ 角色、会话、审计日志 |
 | 写操作 | ❌ 智能体不持有 | ✅ 仅案件工作台由有权限人员执行 |
@@ -82,8 +82,8 @@
 
 ## 远程 MCP 与 Skills
 
-- **MCP = 原子手脚**：`POST /api/mcp`（Streamable HTTP，协议 `2025-06-18`）暴露 23 个只读工具、3 个资源、1 个资源模板、3 个 Prompt；所有工具带 `readOnlyHint=true`。stdio 版 `mcp_server/server.py` 保留兼容。
-- **控制台接入进度（2026-11-28）**：AgentArts 控制台已创建远程 MCP 服务 `police-rs-readonly`，部署成功、工具发现 23 个；平台探测请求返回 POST 200/202、GET 200（`证据/AgentArts_MCP接入_20261128.txt`）。应用 `mining-watch-orchestrator` 已解绑旧 20 工具 OpenAPI 插件 `警务遥感工具五号`，改绑远程 MCP `police-rs-readonly` 全部 23 个工具（含 `retrieve_similar_feedback_cases` 与 `get_learning_metrics`），并发布应用版本 `v20261128233848`（ID `1795880364470`）。
+- **MCP = 原子手脚**：`POST /api/mcp`（Streamable HTTP，协议 `2025-06-18`）暴露 27 个只读工具、3 个资源、1 个资源模板、3 个 Prompt；所有工具带 `readOnlyHint=true`。stdio 版 `mcp_server/server.py` 保留兼容。
+- **控制台接入进度（2026-11-28）**：AgentArts 控制台已创建远程 MCP 服务 `police-rs-readonly`，部署成功、工具发现 23 个（当前本地代码已扩展至 27 个，待公网更新后在控制台刷新工具列表）；平台探测请求返回 POST 200/202、GET 200（`证据/AgentArts_MCP接入_20261128.txt`）。应用 `mining-watch-orchestrator` 已解绑旧 20 工具 OpenAPI 插件 `警务遥感工具五号`，改绑远程 MCP `police-rs-readonly`，并发布应用版本 `v20261128233848`（ID `1795880364470`）。
 - **控制台角色工作流（2026-11-28）**：`mining-watch-workflow-roles` 已按四角色拆段并加入「反证门控」条件分支，版本 `v-roles-2-gate` 已发布；LLM 试运行受 `AgentArts.02501024` 阻塞，不写成云端研判成功。另建模型无关的 `mining-watch-tool-relay`（版本 `v-relay-2`），一次运行 5 个只读工具、10.32 s 成功，用于验证工具连通性与条件分支；细节见 `证据/控制台角色工作流与工具接力_20261128.md`。
 - **Skill = 领域工作法**：`docs/比赛方案/skills/` 下 4 个 SKILL.md（扰动判读、反证排除、法条缺口、现场派单），规定 SOP、输出契约与禁用边界。
 - **多 Agent = 协同组织**：本地 `app/agent_orchestrator.py` 是可复现实现；云端 AgentArts 通过远程 MCP 调用同一套工具，二者结果可在消融评测中对比。
@@ -102,7 +102,7 @@
 
 ## 工具白名单
 
-- 智能体可调用的 23 个工具全部是 `GET`/只读查询语义，无 `create_case`、`dispatch_task`、`upload_evidence`、`review_case`。
+- 智能体可调用的 27 个工具全部是 `GET`/只读查询语义，无 `create_case`、`dispatch_task`、`upload_evidence`、`review_case`。
 - MCP 层为每个工具补 `annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true}`；`tools/list` 可被第三方直接校验。
 - 工具层再做一次权限校验：`get_case`、`list_cases`、`get_evidence_chain`、`get_review_feedback`、`get_warning_event_timeline`、`get_warning_event_case_status`、`get_agent_run_trace`、`get_learning_metrics` 都接收当前用户并按 `can_view` / 角色过滤。
 - 远程 MCP 用 `Authorization: Bearer <POLICE_AGENT_TOKEN>`，可加 `X-Act-As-Role` 模拟指挥员/审核员/民警；网页会话仍走 Cookie，两套凭据分离。
@@ -130,9 +130,9 @@
 | 工作流 A | `mining-watch-workflow-roles` / `caaa0bf3-66fd-44c3-800b-a757dfb95dbc` | 16 节点 / 15 边；Scout→Skeptic→[反证门控]/Jurist→Inspector；版本 `v-roles-2-gate`（2026-11-28）已发布；LLM 试运行受 `02501024` 阻塞，插件与分支画布校验通过 |
 | 工作流 B | `mining-watch-tool-relay` / `dd6014fc-1709-44f0-b23d-9ee6f8f60700` | 9 节点 / 8 边；四角色工具段 + 观测缺口条件分支；版本 `v-relay-2`（2026-11-28）已发布；一次运行 5 工具、10.32 s 成功（模型无关演示） |
 | 知识库 | `生态警务知识库` / `c8dc0f8f520e47f2b75151c308105ea0` | 已绑定；4 文件/80 分段（2026-11-29 18:29 重传补全条号别名；`刑法 342` 语义/混合/关键词三模式均 Top-1，Score `0.99`，见 `证据/截图_MCP与知识库复测_20261129/`） |
-| 本地工具 | 23 个 | 已实现并测试 |
-| 应用绑定工具 | 23 个（MCP） | 已改绑远程 MCP `police-rs-readonly`，突破原 OpenAPI 插件 20 工具上限，包含 `match_management_zones`、`retrieve_similar_feedback_cases`、`get_learning_metrics` |
-| 远程 MCP | `https://police-yantai-ai.tailcda52b.ts.net/api/mcp` | 控制台已创建 `police-rs-readonly` 并部署成功，23 个工具已全量绑定至 `mining-watch-orchestrator`（2026-11-28） |
+| 本地工具 | 27 个 | 已实现并测试（含多源槽位/发布差异/河道三目标/门禁 4 个新工具） |
+| 应用绑定工具 | 23 个（MCP，待刷新至 27） | 已改绑远程 MCP `police-rs-readonly`，突破原 OpenAPI 插件 20 工具上限；公网更新后刷新即可同步至 27 工具 |
+| 远程 MCP | `https://police-yantai-ai.tailcda52b.ts.net/api/mcp` | 控制台已创建 `police-rs-readonly` 并部署成功，23 个工具已绑定至 `mining-watch-orchestrator`（2026-11-28），待刷新同步 27 工具 |
 
 ## 版本与可复现性
 
