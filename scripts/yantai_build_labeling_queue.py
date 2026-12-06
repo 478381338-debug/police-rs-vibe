@@ -27,9 +27,9 @@ RIVER_DIR = ROOT / "data" / "yantai_river" / "nrt_latest"
 ACONTROL_CANDIDATES = ROOT / "data" / "yantai_stage2" / "_final_0520" / "2025-05-20" / "harmonic" / "candidates.geojson"
 ACONTROL_FALLBACK = ROOT / "data" / "yantai_stage2" / "_wp2_smoke" / "2025-05-20" / "same-date" / "candidates.geojson"
 KNOWN_SITES_COORDS = {
-    "YT-007": (120.4310, 37.3810, "zhaoyuan", "存量老采坑（annual_positive=true，轨3 boundary=67.1 m Top-1）"),
-    "B-quarry-1": (120.2360, 37.2430, "laizhou", "坡地条带状裸带（7月大部返绿，待高分复核中心）"),
-    "B-quarry-2": (120.2140, 37.1360, "laizhou", "梯田/大棚镶嵌（6-7月快返绿，WP-1判相邻农事清表）"),
+    "YT-007": (120.23434, 37.13838, "laizhou", "存量老采坑（annual_positive=true，轨3 boundary=67.1 m Top-1）"),
+    "B-quarry-1": (120.30465, 37.11278, "laizhou", "坡地条带状裸带（7月大部返绿，待高分复核中心）"),
+    "B-quarry-2": (120.33115, 37.11626, "laizhou", "梯田/大棚镶嵌（6-7月快返绿，WP-1判相邻农事清表）"),
 }
 
 

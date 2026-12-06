@@ -17,7 +17,7 @@
 | `L4_sar_insar` | 微波极化与干涉形变（10–20 m） | ASF HyP3 `INSAR_GAMMA`（ASC 171 10 对，5.67 mm/yr） | 21/27 候选有 `F10_disp/F10_ccd`；单轨 LOS 且未做 GACOS/ERA5 大气校正 |
 | `L5_terrain_dem` | 地形坡度与地形位置指数（20 m） | GEE COPERNICUS/DEM + 本地 SRTM 合并栅格（EPSG:32651） | 已回填全部 29 个陆地候选 `slope_deg`（1.18°–7.67°）与 `tpi` |
 | `L6_history_night` | 历史老坑本底与夜光异常（~463 m） | NOAA VIIRS DNB 月度产品 | 空壳及未来日期已清理，待简化 `VIIRS`（`cf_cvg >= 3`）重入槽 |
-| `L7_highres_verify` | 高分目视复核与亚米/米级切片（0.8–2 m） | `gscloud` GF-1/GF-2 + 60 条分层目视队列 `labeling_queue_60.csv` | 现为 `planned`；待人工判读填入 `verified_labels.csv` 后激活 |
+| `L7_highres_verify` | 高分目视复核与亚米/米级切片（0.31–0.5 m） | Wayback 亚米前后对比目视核验（`labeling_queue_60.csv` / `verified_labels.csv` 已核验 `42` 条：`14` 正 `28` 负，`field_verified=0`） | 已解锁 **M1**；每事件 F07/GF `hr_factors.json` 仍待 `gscloud` 激活 L7 槽位 |
 | `L8_permits_boundary` | 采矿权/采砂许可与生态红线边界 | 未接入（`available=false`） | 合规判断严格返回“暂不评估/缺资料”，严禁猜测无证 |
 
 ---
@@ -46,7 +46,7 @@
 ## 4. 样本门禁（M0 / M1 / M2）定义
 
 - **M0（物理机理与分模态规则期）**：`verified_count < 20` 或正/负样本任一类 `< 10`；严禁训练任何监督学习分类器，不报全市准确率/F1。
-- **M1（小样本原型与正则化线性校准期）**：`20 <= total < 100` 且正负各 `>= 10`（或 `field_verified < 30`）；只允许收缩类原型与强 L2 逻辑回归，强制 Spatial Block CV（按 AOI 留一），仅用于候选排序与难负样本压制。
+- **M1（小样本原型与正则化线性校准期，当前生效 ✅）**：`20 <= total < 100` 且正负各 `>= 10`（或 `field_verified < 30`）；当前 `verified_labels.csv` 已积累 **42 条** Wayback 亚米目视核验样本（`14 positive / 28 negative / 0 field_verified`），**已解锁 M1**。只允许收缩类原型与强 L2 逻辑回归，强制 Spatial Block CV（10 AOI 留一实测：`centroid` `PR-AUC 0.8204 / Top-20 0.7857`；`logistic` `PR-AUC 0.7556 / Top-20 0.7857`），仅用于候选排序与难负样本压制。
 - **M2（物理约束 GBDT + 可解释双轨期）**：`total >= 100` 且 `positives >= 10`、`negatives >= 10` 且 `field_verified >= 30`（必须来自实地/无人机核查）；单调约束 GBDT + SHAP 与物理规则双轨并跑。
 
 ---

@@ -99,6 +99,26 @@ class ModelStageTest(unittest.TestCase):
         self.assertEqual(report["counts"]["field_verified"], 32)
         self.assertEqual(report["stage"], ms.M2)
 
+    def test_predict_centroid_handles_missing_modality_nans(self):
+        rng = np.random.default_rng(7)
+        x = rng.normal(size=(24, 4))
+        y = np.array([1] * 12 + [0] * 12)
+        x[y == 1] += 1.5
+        x[:4, 1] = np.nan
+        centroids = ms.fit_shrinkage_centroid(x, y)
+        scores = ms.predict_centroid(centroids, x)
+        self.assertTrue(np.all(np.isfinite(scores)))
+
+    def test_live_verified_labels_unlock_m1(self):
+        from app import agent_tools
+        res = agent_tools.get_model_gate_status()
+        self.assertEqual(res["stage"], ms.M1)
+        self.assertTrue(res["supervised_training_allowed"])
+        self.assertGreaterEqual(res["counts"]["positives"], 10)
+        self.assertGreaterEqual(res["counts"]["negatives"], 10)
+        self.assertEqual(res["counts"]["field_verified"], 0)
+        self.assertIn("Spatial Block CV", res["boundary"])
+
 
 if __name__ == "__main__":
     unittest.main()

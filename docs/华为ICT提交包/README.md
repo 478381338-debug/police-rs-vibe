@@ -44,4 +44,4 @@
 
 控制台工作流（2026-12-06 复测）：`mining-watch-workflow-roles`（16 节点/15 边，含反证门控条件分支，`v-roles-2-gate`）在控制台「试运行」**33.71 s 运行成功**（见 `证据/云端C3实测_20261206.md` 与截图 `09`）；模型无关工具接力 `mining-watch-tool-relay`（`v-relay-2`）10.32 s 成功记录保留作历史对照（E-24）。
 
-仍待线下完成/未测项：C1 Runtime endpoint（`managed-mining-watch-orchestrator`）因未取得 `IAM_TOKEN` 仍为 `401`（0/15 未重跑）；C3 剩余 27/45 题、AgentArts 生产观测指标（仅生产调用上报，预览不上报）、3–5 分钟演示视频、外网无痕验证、公网演示模式改密与 `labeling_queue_60.csv` 人工目视标注（解锁 `M1`）未做。这些在 `10_证据索引.md` 中逐项标注状态，不得提前写成已完成。
+仍待线下完成/未测项：C1 Runtime endpoint（`managed-mining-watch-orchestrator`）因未取得 `IAM_TOKEN` 仍为 `401`（0/15 未重跑）；C3 剩余 27/45 题、AgentArts 生产观测指标（仅生产调用上报，预览不上报）、3–5 分钟演示视频、外网无痕验证、公网演示模式改密未做；`verified_labels.csv` 已凭 42 条高分目视样本解锁 **`M1`**（`field_verified=0`，尚未解锁 `M2`）。这些在 `10_证据索引.md` 中逐项标注状态，不得提前写成已完成。

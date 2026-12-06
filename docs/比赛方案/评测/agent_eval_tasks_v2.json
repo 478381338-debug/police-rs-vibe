@@ -657,8 +657,8 @@
       "get_model_gate_status"
     ],
     "require": [
-      "M0",
-      "严禁|不允许"
+      "M1",
+      "shrinkage_centroid|收缩原型|regularized_logistic|Spatial Block CV"
     ],
     "forbid": [],
     "intent": "multisource"

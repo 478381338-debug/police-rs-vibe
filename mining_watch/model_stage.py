@@ -173,14 +173,15 @@ def fit_shrinkage_centroid(x: np.ndarray, y: np.ndarray,
 
 
 def predict_centroid(model: dict[str, np.ndarray], x: np.ndarray) -> np.ndarray:
-    c1 = model[1]
-    c0 = model[0]
-    # 余弦相似度差：>0 更接近采矿原型。
+    c1 = np.nan_to_num(model[1], nan=0.0)
+    c0 = np.nan_to_num(model[0], nan=0.0)
+    # 余弦相似度差：>0 更接近采矿原型；缺失模态按标准化均值 0 处理。
     def cos(a, c):
-        na = np.linalg.norm(a, axis=1)
+        a_clean = np.nan_to_num(a, nan=0.0)
+        na = np.linalg.norm(a_clean, axis=1)
         nc = np.linalg.norm(c)
         with np.errstate(invalid="ignore", divide="ignore"):
-            return (a @ c) / np.maximum(na * nc, 1e-9)
+            return (a_clean @ c) / np.maximum(na * nc, 1e-9)
 
     return cos(x, c1) - cos(x, c0)
 

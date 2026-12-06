@@ -628,7 +628,7 @@ def _multisource(
                 lines.append(f"Stage 2 谐波验收：{harmonic.get('status')}；{harmonic.get('note')}")
             citations.append({"type": "model-gate", "id": "verified_labels", "label": "样本阶段门禁",
                               "path": str(data.get("sample_file"))})
-            uncertainty.append("M0 阶段严禁训练监督模型，也不得宣称全市准确率/F1。")
+            uncertainty.append(data.get("boundary") or f"{data.get('stage')} 阶段：{data.get('red_line')}，严禁宣称全市准确率/F1或违法概率。")
     return _result(
         "\n".join(lines),
         citations=citations,

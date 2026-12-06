@@ -1372,6 +1372,11 @@ def get_model_gate_status() -> dict:
     labels = Path(config.ROOT) / "data" / "yantai_samples" / "verified_labels.csv"
     report = model_stage.stage_report(labels)
     stage = report.get("stage")
+    boundary_by_stage = {
+        model_stage.M0: "M0 只允许物理机理与规则排序，严禁训练监督模型、严禁宣称准确率/F1；任何阶段都不输出违法概率。",
+        model_stage.M1: "M1 仅允许收缩原型与强 L2 正则逻辑回归及 Spatial Block CV（未校准排序分，仅用于排序与难负样本压制）；严禁黑盒分类、严禁宣称全市准确率/F1 或违法概率。",
+        model_stage.M2: "M2 与七族物理规则双轨并跑；严禁输出违法概率或替代人工现场复核。",
+    }
     return {
         "sample_file": labels.relative_to(config.ROOT).as_posix() if labels.is_relative_to(config.ROOT) else labels.as_posix(),
         "stage": stage,
@@ -1381,7 +1386,7 @@ def get_model_gate_status() -> dict:
         "supervised_training_allowed": stage != model_stage.M0,
         "red_line": report.get("red_line"),
         "harmonic_gate": _harmonic_gate_status(),
-        "boundary": "M0 只允许物理机理与规则排序，严禁训练监督模型、严禁宣称准确率/F1；任何阶段都不输出违法概率。",
+        "boundary": boundary_by_stage.get(stage, boundary_by_stage[model_stage.M0]),
     }
 
 
