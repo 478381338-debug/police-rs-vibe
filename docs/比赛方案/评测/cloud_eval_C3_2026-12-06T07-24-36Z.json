@@ -360,17 +360,17 @@
       "status": 200,
       "ok": true,
       "error": null,
-      "answer": "## 结论\n当前样本阶段为 M0（物理机理与分模态规则期） ， 不允许训练监督模型 。监督训练门禁 supervised_training_allowed = false 。\n## 依据（工具：get_model_gate_status）\nstage：M0 ，标签“物理机理与分模态规则期”\n样本计数 ：total 0 、positives 0 、negatives 0 、field_verified 0（尚无已核验标签）\n允许模型：physical_rules、rule_fusion、continuous_rank（仅物理机理与规则排序类）\n红线：严禁训练监督学习分类器；不报全市准确率/F1\nStage 2 谐波验收：status = not_run ，无验收报告，生产 NRT 默认回退 same_date_baseline\n边界 ：M0 只允许物理机理与规则排序，严禁训练监督模型、严禁宣称准确率/F1；任何阶段都不输出违法概率。\n## 不确定性\n样本文件 data/yantai_samples/verified_labels.csv 当前标签数为 0，客观上也不具备训练监督模型的数据基础。\nStage 2 谐波验收尚未开展，后续能否晋级需以验收报告为准。\n## 建议下一步\n维持 M0 阶段运行，仅使用物理机理与规则排序（ physical_rules / rule_fusion / continuous_rank ），不启动任何监督分类器训练。\n若要推进到 M1/M2，需先积累并完成现场核验标签、形成 Stage 2 验收报告，达到门禁后再申请晋级。\n对外表述严格避免准确率/F1、违法概率等指标。\n（本条为平台样本阶段与门禁状态说明，不涉及执法定性。）运行时间 30.95s",
+      "answer": "结论\n\n当前样本阶段为 M1（小样本原型与正则化线性校准期），不是 M0/M2。\n\n\n是否允许训练监督模型：允许（supervised_training_allowed = true），但严格限定在 M1 允许范围内：\n\n允许模型：shrinkage_centroid（收缩原型）、regularized_logistic（强 L2 正则逻辑回归）、spatial_block_cv（空间分块交叉验证）\n\n严禁：黑盒分类；严禁宣称全市准确率/F1 或\"违法概率\"\n\n红线：仅用于排序与难负样本压制，不输出违法概率\n\n\n\n\n依据（工具名 + 关键字段）\n\nget_model_gate_status：\n\n\nstage: M1，label: 小样本原型与正则化线性校准期\n\ncounts: 总数 42（正样本 14 / 负样本 28 / 实地核验 0）\n\nallowed_models: shrinkage_centroid / regularized_logistic / spatial_block_cv\n\nsupervised_training_allowed: true\n\nharmonic_gate: status = not_run（尚无 Stage 2 验收报告；生产 NRT 默认回退 same_date_baseline）\n\nboundary: M1 仅允许收缩原型与强 L2 正则逻辑回归及 Spatial Block CV（未校准排序分）\n\n\n不确定性\n\n\n样本总量仅 42 条，且 field_verified（实地核验）为 0，标签可靠性有限，尚不足以支撑对外宣称任何准确率指标。\n\nStage 2 谐波验收 not_run，生产近实时（NRT）链路默认回退 same_date_baseline，模型侧能力边界需注意。\n\n该结论为模型门禁状态，非对任何具体事件的违法判断。\n\n\n建议下一步\n\n\n在\"排序与难负样本压制\"的定位下使用允许的三类模型，不做黑盒分类、不对输出赋予法律定性。\n\n推进实地核验，提升 field_verified 样本数，为后续升级阶段做准备。\n\n如需进入 Stage 2，先补做谐波验收（harmonic_gate）报告。\n\n若需我进一步核对具体事件的证据完整度或扰动诊断，可提供事件编号。",
       "tools": [
         "get_model_gate_status"
       ],
-      "latency": 30.95,
-      "elapsed_ms": 30950,
+      "latency": 23.68,
+      "elapsed_ms": 23680,
       "pass": true,
       "missingRequired": [],
       "forbiddenHit": [],
       "missingTools": [],
-      "evidence_step": "browser_sandbox/outputs/step_349_hud.txt"
+      "evidence_step": "2935f2af/browser_sandbox/outputs/step_39.json (post-M1 KB/MCP refresh)"
     }
   ]
 }
