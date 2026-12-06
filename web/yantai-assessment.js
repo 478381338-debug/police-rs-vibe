@@ -22,10 +22,10 @@
   function initMap() {
     if (map) return;
     map = L.map("ywa-map", { zoomControl: true, attributionControl: true }).setView([37.25, 120.22], 10);
-    L.tileLayer("/api/tile/osm/{z}/{x}/{y}", {
+    L.tileLayer("/api/tile/tdt/{z}/{x}/{y}", {
       maxZoom: 18, maxNativeZoom: 17,
       errorTileUrl: "/static/assets/tile-fallback.png",
-      attribution: "本地代理瓦片 · 非正式边界",
+      attribution: "&copy; 天地图 / Esri World Imagery · 非正式边界",
     }).addTo(map);
     candidateLayer = L.layerGroup().addTo(map);
     aoiLayer = L.layerGroup().addTo(map);

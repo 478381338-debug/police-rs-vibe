@@ -26,7 +26,8 @@ AOI_NAME = "大青山自然保护区"
 # 历史检测结果：优先使用项目内副本，保证工程自包含；缺失时回退到原青山卫士项目。
 _LOCAL_SOURCE = DATA / "source_task2_pred.geojson"
 SOURCE_INCIDENTS = _LOCAL_SOURCE if _LOCAL_SOURCE.exists() else (
-    Path(r"E:/15853550631-35580")
+    ROOT.parent
+    / "15853550631-35580"
     / "爱杨戮蛋队_青山卫士生态异常监测预警系统_20261015"
     / "算法源码"
     / "03_预测输出"

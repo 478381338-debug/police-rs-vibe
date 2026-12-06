@@ -44,6 +44,7 @@
   <nav class="yw-nav">
     <a href="/">遥感地图</a>
     <a href="/workspace">案件工作台</a>
+    <a href="/agent">智能体</a>
     <button type="button" id="yw-plan-open" class="yw-btn small">建设方案</button>
     <a href="/yantai/p07" class="yw-btn small">P07 动态沙盘</a>
     <a href="/yantai/p07/real" class="yw-btn small">P07 实景沙盘</a>
@@ -79,6 +80,11 @@
       <span class="yw-count" id="yw-event-count">0</span>
     </div>
     <div class="yw-filters">
+      <select id="yw-filter-region" aria-label="样区">
+        <option value="yantai">烟台试点</option>
+        <option value="hengzhou">横州郁江</option>
+        <option value="all">全部区域</option>
+      </select>
       <select id="yw-filter-domain" aria-label="领域">
         <option value="">全部领域</option>
         <option value="mining">露天采矿</option>
@@ -564,9 +570,9 @@
 <script src="/vendor/three.min.js?v=20261116H"></script>
 <script src="/vendor/OrbitControls.js?v=20261116Z"></script>
 <script src="/static/yantai-geo3d.js?v=20261122p07"></script>
-<script src="/static/yantai-workspace.js?v=20261203layers1"></script>
-<script src="/static/yantai-assessment.js?v=20261116tile3"></script>
-<script src="/static/yantai-2025.js?v=20261116tile3"></script>
-<script src="/static/yantai-climate.js?v=20261116tile3"></script>
+<script src="/static/yantai-workspace.js?v=20261206aoi"></script>
+<script src="/static/yantai-assessment.js?v=20261206tdt"></script>
+<script src="/static/yantai-2025.js?v=20261206tdt"></script>
+<script src="/static/yantai-climate.js?v=20261206tdt"></script>
 </body>
 </html>

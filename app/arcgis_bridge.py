@@ -6,7 +6,7 @@ from pathlib import Path
 
 from app import config
 
-ARCGIS_PY = Path(r"C:/Program Files/ArcGIS/Pro/bin/Python/envs/arcgispro-py3/python.exe")
+ARCGIS_PY = Path(r"C:/Users/YJQ/AppData/Local/Programs/ArcGIS/Pro/bin/Python/envs/arcgispro-py3/python.exe")
 
 
 def _decode(bs: bytes) -> str:

@@ -164,6 +164,7 @@ for mount_path, directory, name in (
     ("/assets", config.ASSETS, "assets"),
     ("/vendor", WEB / "vendor", "vendor"),
     ("/static", WEB, "static"),
+    ("/basemap", DATA / "basemap_tiles", "basemap-tiles"),
     ("/demo", ROOT / "docs" / "video" / "public", "demo-video"),
 ):
     if Path(directory).exists():
@@ -582,6 +583,7 @@ def zhangqiu_page():
     return RedirectResponse(url="/", status_code=307)
 
 
+TIANDITU_TK = os.getenv("TIANDITU_TK", "").strip()
 TILE_SOURCES = {
     "esri": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     "eox": "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg",
@@ -589,8 +591,20 @@ TILE_SOURCES = {
     "osm_org": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     "osm_fr": "https://a.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png",
     "opentopo": "https://a.tile.opentopomap.org/{z}/{x}/{y}.png",
+    # 天地图影像 WMTS；tk 从 .env 的 TIANDITU_TK 注入，未配置时该源直接跳过。
+    "tdt_img": (
+        "https://t0.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0"
+        "&LAYER=img&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles"
+        "&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk={tk}"
+    ),
+    # 天地图影像注记（透明 PNG），单独一层叠在影像上
+    "tdt_cia": (
+        "https://t0.tianditu.gov.cn/cia_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0"
+        "&LAYER=cia&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles"
+        "&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk={tk}"
+    ),
 }
-# 前端只认 osm / esri / esri_topo / opentopo 四个样式；每个样式按顺序试上游，全挂了返回本地占位瓦片。
+# 前端可用 osm / esri / esri_topo / opentopo / tdt 五个样式；每个样式按顺序试上游，全挂了返回本地占位瓦片。
 # ArcGIS 对 python-requests 的请求直接 403，影像链因此必须有 EOX 兜底，否则整片灰块。
 # 街道图只用 openstreetmap.org（z18 仍有真实瓦片）+ openstreetmap.fr（z≤17）：
 #   - tile.openstreetmap.de 已对普通请求返回 404；
@@ -601,6 +615,10 @@ TILE_CHAINS = {
     "esri": ("esri", "eox"),
     "esri_topo": ("esri_topo", "osm_org", "osm_fr", "eox"),
     "opentopo": ("opentopo", "osm_org", "osm_fr", "eox"),
+    # 天地图优先；未配 tk 时自动落到 Esri 真实影像，再退 EOX。
+    "tdt": ("tdt_img", "esri", "eox"),
+    # 注记层只来自天地图，没有可用兜底。
+    "tdt_label": ("tdt_cia",),
 }
 # 底图代理缓存：内存 LRU + 磁盘落盘。演示机出网带宽有限，深缩放级别的瓦片必须能复用，
 # 否则每次换视角都要重新拉取，录制与现场演示都会出现一半黑图。
@@ -665,17 +683,23 @@ def _fetch_tile(src: str, z: int, x: int, y: int):
     不能据此冻结整条链路，否则一张海面瓦片就能让之后 90 秒的所有瓦片都变占位图。
     429 是限流，属于暂时现象：先退避重试一次，仍被拒就放弃这张瓦片但不熔断。
     """
-    url = TILE_SOURCES[src].format(z=z, x=x, y=y)
-    # 多个上游（openstreetmap.org / eox / opentopomap）会按 User-Agent 分流：
-    # 自定义 UA 拿到的是 200 + 103 字节纯色"假瓦片"，浏览器 UA 才是真图。
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        ),
-        "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*",
-        "Referer": "http://127.0.0.1:8080/",
-    }
+    if src.startswith("tdt") and not TIANDITU_TK:
+        return None, False
+    url = TILE_SOURCES[src].format(z=z, x=x, y=y, tk=TIANDITU_TK)
+    if src.startswith("tdt"):
+        # 天地图「服务端」key 会拒绝浏览器 UA/Referer（403），必须用普通客户端 UA。
+        headers = {"User-Agent": "PoliceRS/1.0", "Accept": "image/*"}
+    else:
+        # 多个上游（openstreetmap.org / eox / opentopomap）会按 User-Agent 分流：
+        # 自定义 UA 拿到的是 200 + 103 字节纯色"假瓦片"，浏览器 UA 才是真图。
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            ),
+            "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*",
+            "Referer": "http://127.0.0.1:8080/",
+        }
     limiter = _TILE_LIMITS.get(src)
     for attempt in (0, 1):
         if limiter is not None:
@@ -700,6 +724,11 @@ def _fetch_tile(src: str, z: int, x: int, y: int):
         if not r.ok:
             return None, r.status_code in (401, 403) or r.status_code >= 500
         ctype = (r.headers.get("content-type") or "").split(";")[0].strip()
+        if src == "tdt_cia":
+            # 注记瓦片大部分是整块透明 PNG，按颜色数判空会误杀，只校验 PNG 头。
+            if r.content[:8] == b"\x89PNG\r\n\x1a\n":
+                return (r.content, ctype or "image/png"), False
+            return None, False
         if not _tile_usable(r.content, ctype):
             return None, False
         return (r.content, ctype), False
@@ -776,6 +805,38 @@ def tile_proxy(style: str, z: int, x: int, y: int):
         "Cache-Control": "no-store",
         "X-Tile-Source": "placeholder",
     })
+
+
+@app.get("/api/basemap/latest")
+def basemap_latest():
+    """返回最近一次自建 Sentinel-2 底图（scripts/basemap_build.py 的产物）。"""
+    root = DATA / "basemap_tiles"
+    # 只认写完 manifest 的完整目录：构建中途被中断时不会把半个版本当成最新。
+    dirs = sorted(d for d in root.iterdir()
+                  if d.is_dir() and (d / "manifest.json").exists()) if root.exists() else []
+    if not dirs:
+        return {"available": False}
+    latest = dirs[-1]
+    meta: dict = {}
+    manifest = latest / "manifest.json"
+    if manifest.exists():
+        try:
+            meta = json.loads(manifest.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+    zoom = meta.get("zoom") or [10, 14]
+    return {
+        "available": True,
+        "date": latest.name,
+        "tile_url": f"/basemap/{latest.name}/{{z}}/{{x}}/{{y}}.png",
+        "min_zoom": zoom[0],
+        "max_zoom": zoom[1],
+        "days": meta.get("days"),
+        "tianditu": bool(TIANDITU_TK),
+        "source": meta.get("source"),
+        "built_at": meta.get("built_at"),
+        "attribution": meta.get("attribution"),
+    }
 
 
 @app.get("/favicon.ico")

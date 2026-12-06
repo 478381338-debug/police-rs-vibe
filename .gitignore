@@ -68,3 +68,12 @@ _zcode_内部说明.md
 # OS
 Thumbs.db
 .DS_Store
+
+# Secrets / local-only artifacts (must never be committed)
+.evidence_key
+deploy/nginx/certs/
+deploy/huggingface/space/data/
+~$*
+.tmp/
+outputs/
+_qoder_site_dist/

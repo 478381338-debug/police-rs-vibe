@@ -14,7 +14,7 @@
     split: 50,
     compareMode: "swipe",
     blinkTimer: null,
-    filter: { domain: "", priority: "" },
+    filter: { region: "yantai", domain: "", priority: "" },
     regions: [],
     region: null,
     regionId: null,
@@ -96,11 +96,66 @@
       attributionControl: true,
       preferCanvas: true,
     }).setView([37.18, 120.32], 10);
-    L.tileLayer("/api/tile/osm/{z}/{x}/{y}", {
+    const baseLayer = L.tileLayer("/api/tile/tdt/{z}/{x}/{y}", {
       maxZoom: 18, maxNativeZoom: 17,
       errorTileUrl: "/static/assets/tile-fallback.png",
-      attribution: "&copy; OpenStreetMap contributors",
-    }).addTo(map);
+      attribution: "&copy; 天地图 / Esri World Imagery",
+    });
+    baseLayer.addTo(map);
+    // 自有 Sentinel-2 真彩色底图（scripts/basemap_build.py 生成，按发布更新）
+    fetch("/api/basemap/latest").then((r) => r.json()).then((d) => {
+      if (!d || !d.available) return;
+      const tileOpts = {
+        minZoom: d.min_zoom || 10,
+        maxZoom: 18,
+        maxNativeZoom: d.max_zoom || 14,
+        errorTileUrl: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        attribution: "Sentinel-2 L2A &copy; Copernicus / ESA",
+      };
+      // 只在建图 AOI 范围内铺瓦片：视野落在 AOI 间隙时不请求不存在的瓦片。
+      const s2 = L.layerGroup().addTo(map);
+      fetch(`/basemap/${d.date}/manifest.json`).then((r) => (r.ok ? r.json() : null)).then((m) => {
+        const aois = (m && m.aois) || [];
+        if (!aois.length) {
+          L.tileLayer(d.tile_url, tileOpts).addTo(s2);
+          return;
+        }
+        aois.forEach((a) => {
+          const b = a.bbox || [];
+          if (b.length !== 4) return;
+          L.tileLayer(d.tile_url, Object.assign({}, tileOpts, {
+            bounds: [[b[1], b[0]], [b[3], b[2]]],
+          })).addTo(s2);
+        });
+      }).catch(() => {
+        L.tileLayer(d.tile_url, tileOpts).addTo(s2);
+      });
+      if (d.tianditu) {
+        // 天地图影像注记（村镇/道路名）：单独 pane，压在影像之上、业务图层之下
+        if (!map.getPane("tdtLabels")) {
+          map.createPane("tdtLabels");
+          map.getPane("tdtLabels").style.zIndex = "350";
+        }
+        L.tileLayer("/api/tile/tdt_label/{z}/{x}/{y}", {
+          pane: "tdtLabels",
+          maxZoom: 18, maxNativeZoom: 17,
+          attribution: "注记 &copy; 天地图",
+        }).addTo(map);
+      }
+      L.control.layers(
+        { "影像兜底（天地图/Esri）": baseLayer, [`自有影像 ${d.date}`]: s2 },
+        null,
+        { position: "topright", collapsed: false }
+      ).addTo(map);
+      const badge = L.control({ position: "bottomright" });
+      badge.onAdd = () => {
+        const div = L.DomUtil.create("div", "yw-basemap-date");
+        div.textContent = `影像：Sentinel-2 无云合成 · 近 ${d.days || 60} 天（构建 ${d.date}）`;
+        div.style.cssText = "background:rgba(17,24,39,.85);color:#e5e7eb;padding:2px 8px;border-radius:4px;font-size:12px";
+        return div;
+      };
+      badge.addTo(map);
+    }).catch(() => {});
     state.map = map;
     state.layers = {
       events: L.layerGroup().addTo(map),
@@ -1478,19 +1533,25 @@
         (c.verdict ? '<li>复核结论：' + esc(c.verdict) + '</li>' : '') +
         '</ul><div class="yw-review-actions"><a class="yw-btn" href="/workspace?case=' + encodeURIComponent(c.id) + '">打开案件工作台</a></div></div>';
     }
+    const agentLink = '<a class="yw-btn" href="/agent?event_id=' + encodeURIComponent(event.id) + '">智能体研判</a>';
     const action = canDraftCase()
-      ? '<div class="yw-review-actions"><button type="button" class="yw-btn" id="yw-case-draft">创建案件草稿</button></div>'
-      : '<p class="yw-state-note">当前角色不能建案草稿；需指挥员或管理员在案件工作台确认。</p>';
+      ? '<div class="yw-review-actions"><button type="button" class="yw-btn" id="yw-case-draft">创建案件草稿</button>' + agentLink + '</div>'
+      : '<p class="yw-state-note">当前角色不能建案草稿；需指挥员或管理员在案件工作台确认。</p><div class="yw-review-actions">' + agentLink + '</div>';
     return '<div class="yw-block"><h3>关联案件</h3><p class="yw-state-note">尚未建案。智能体只提供研判建议，正式建案需有权限人员确认。</p>' + action + '</div>';
   }
 
   function feedbackBlock(event) {
     const items = event.feedback || [];
-    const rows = items.map((f) =>
-      '<li><b>' + esc(f.verdict) + '</b> · ' + esc(f.reason_code) +
-      (f.note ? ' · ' + esc(f.note) : '') +
-      ' · ' + esc(f.reviewer_name || '审核员') +
-      ' · ' + esc(String(f.reviewed_at || '').replace('T', ' ').slice(0, 19)) + '</li>').join("");
+    const rows = items.map((f) => {
+      const canCurate = canReviewWarning() && Number(f.kb_candidate) === 1 && !f.curated_at;
+      return '<li><b>' + esc(f.verdict) + '</b> · ' + esc(f.reason_code) +
+        (f.note ? ' · ' + esc(f.note) : '') +
+        ' · ' + esc(f.reviewer_name || '审核员') +
+        ' · ' + esc(String(f.reviewed_at || '').replace('T', ' ').slice(0, 19)) +
+        (f.curated_at ? ' · 已策展 ' + esc(String(f.curated_at).replace('T', ' ').slice(0, 19)) : '') +
+        (canCurate ? ' <button type="button" class="yw-btn small" data-curate="' + esc(f.id) + '">晋升为反证记忆</button>' : '') +
+        '</li>';
+    }).join("");
     const form = canReviewWarning()
       ? '<div class="yw-feedback-form">' +
         '<select id="yw-feedback-verdict">' +
@@ -1553,10 +1614,30 @@
     const note = ($("yw-feedback-note") || {}).value || "";
     try {
       await api("/api/yantai/events/" + encodeURIComponent(eventId) + "/feedback", {
-        method: "POST", body: { verdict, reason_code: reason, note },
+        method: "POST", body: { verdict, reason_code: reason, note, kb_candidate: true },
       });
       toast("复核反馈已提交；待人工策展后才进入反证库");
       await refreshEvent(eventId);
+    } catch (err) {
+      toast(err.message + (err.status === 403 ? "（当前角色无权限）" : ""));
+    }
+  }
+
+  async function curateFeedback(feedbackId) {
+    const item = ((state.event && state.event.feedback) || []).find((f) => f.id === feedbackId);
+    if (!item) { toast("反馈记录已变化，请刷新后重试"); return; }
+    if (!window.confirm("确认把这条人工反馈晋升为反证记忆？晋升后可被相似检索引用，也可按版本回滚。")) return;
+    const title = window.prompt("记忆标题（可编辑）", item.reason_code || "人工复核反证");
+    if (title === null) return;
+    const rule = window.prompt("排除规则（可编辑，可留空）", item.note || item.reason_code || "");
+    if (rule === null) return;
+    try {
+      await api("/api/yantai/feedback/" + encodeURIComponent(feedbackId) + "/curate", {
+        method: "POST",
+        body: { title: title.trim() || null, exclusion_rule: rule.trim() || null },
+      });
+      toast("已晋升为反证记忆；可在学习指标查看活跃记忆数");
+      await refreshEvent(state.event.id);
     } catch (err) {
       toast(err.message + (err.status === 403 ? "（当前角色无权限）" : ""));
     }
@@ -1624,6 +1705,9 @@
     if (draftBtn) draftBtn.addEventListener("click", () => submitCaseDraft(event.id));
     const feedbackBtn = $("yw-feedback-submit");
     if (feedbackBtn) feedbackBtn.addEventListener("click", () => submitFeedback(event.id));
+    $("yw-detail").querySelectorAll("[data-curate]").forEach((btn) => {
+      btn.addEventListener("click", () => curateFeedback(btn.dataset.curate));
+    });
     const timelineBtn = $("yw-timeline-load");
     if (timelineBtn) timelineBtn.addEventListener("click", () => loadTimeline(event.id));
     renderObservations();
@@ -1674,6 +1758,12 @@
     let resizeTimer = null;
     $("yw-filter-domain").addEventListener("change", (e) => { state.filter.domain = e.target.value; renderQueue(); });
     $("yw-filter-priority").addEventListener("change", (e) => { state.filter.priority = e.target.value; renderQueue(); });
+    const regionFilter = $("yw-filter-region");
+    if (regionFilter) {
+      regionFilter.addEventListener("change", (e) => {
+        applyRegionFilter(e.target.value).catch((err) => toast(err.message));
+      });
+    }
     const nrtLoad = $("yw-nrt-load");
     if (nrtLoad) {
       nrtLoad.addEventListener("click", async () => {
@@ -1810,6 +1900,25 @@
     });
   }
 
+  async function applyRegionFilter(region) {
+    state.filter.region = region;
+    const params = new URLSearchParams({ region });
+    // 横州/全部区域没有当前烟台运行批次的事件；切区时不用烟台 run 过滤，避免误显示 0 条。
+    if (state.run && region === "yantai") params.set("run", state.run);
+    const payload = await api("/api/yantai/events?" + params.toString());
+    state.data.events = payload.items || [];
+    state.event = null;
+    state.selectedPatch = null;
+    state.focusPatches = [];
+    renderQueue();
+    renderMap();
+    renderCoverage();
+    fitAll();
+    if (state.events.length) selectEvent(state.events[0].id, true, true);
+    toast("已切换样区：" + ({ yantai: "烟台", hengzhou: "横州", all: "全部" }[region] || region) +
+      "，共 " + state.data.events.length + " 条事件");
+  }
+
   async function load() {
     const qs = state.run ? "?run=" + encodeURIComponent(state.run) : "";
     const [data, me, regionData, riverData] = await Promise.all([
@@ -1847,6 +1956,8 @@
       if (state.region) renderRegionEvidence();
     } else if (state.regions.length) setRegion(state.regions[0].id);
     else fitAll();
+    // 页面初次加载与切区可能并发：加载完成后按当前样区再收敛一次，避免被烟台全量覆盖。
+    if (state.filter.region !== "yantai") await applyRegionFilter(state.filter.region);
   }
 
   // ---------------------------------------------------- 数据更新与图层管理

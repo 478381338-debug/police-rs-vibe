@@ -68,10 +68,10 @@
       maxZoom: 16,
     }).setView([37.35, 120.35], 9);
     state.map = map;
-    L.tileLayer("/api/tile/osm/{z}/{x}/{y}", {
+    L.tileLayer("/api/tile/tdt/{z}/{x}/{y}", {
       maxZoom: 18, maxNativeZoom: 17,
       errorTileUrl: "/static/assets/tile-fallback.png",
-      attribution: "&copy; OpenStreetMap contributors",
+      attribution: "&copy; 天地图 / Esri World Imagery",
     }).addTo(map);
 
     // 工作范围只是示意，不冒充烟台行政边界。

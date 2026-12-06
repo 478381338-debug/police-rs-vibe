@@ -47,6 +47,10 @@
     excluded: "排除",
     inconclusive: "无法判定",
   };
+  const FEEDBACK_REASONS = [
+    "农田清表", "温室作业", "道路施工", "水利施工", "自然灾害",
+    "云影或观测质量不足", "合法采掘", "疑似违法待核", "无法判定", "其他",
+  ];
   const HAZARD_LABELS = {
     fire_risk: "火灾", flood: "洪涝", flood_risk: "洪涝", drought: "干旱",
     geohazard: "地质灾害", geohazard_risk: "地质灾害", landslide: "滑坡",
@@ -594,6 +598,24 @@
         <div class="section-body" id="warning-source-body"><p class="empty-small">正在读取事件详情…</p></div>
       </section>` : ""}
 
+      <section class="section" id="agent-trace-section">
+        <div class="section-head"><h3>智能体轨迹</h3><span class="hint">本地只读运行 · 写操作需人工确认</span></div>
+        <div class="section-body" id="agent-trace-body"><p class="empty-small">正在读取轨迹…</p></div>
+        ${canReview() && !closed ? `<div class="section-body" id="case-feedback-block">
+          <div class="inline-form two">
+            <select id="case-feedback-verdict">
+              <option value="confirmed">confirmed 属实</option>
+              <option value="excluded">excluded 排除</option>
+              <option value="inconclusive">inconclusive 无法判定</option>
+            </select>
+            <select id="case-feedback-reason">${FEEDBACK_REASONS.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join("")}</select>
+            <textarea id="case-feedback-note" class="span2" maxlength="2000" rows="2" placeholder="复核反馈说明（可选）；排除时写明排除理由"></textarea>
+            <button class="btn btn-primary btn-sm span2" type="button" id="case-feedback-submit">提交复核反馈</button>
+          </div>
+          <p class="empty-small">反馈只记录人工结论，不自动改写遥感活动判断；可作为反证记忆候选。</p>
+        </div>` : ""}
+      </section>
+
       <div class="dual-note" id="dual-note">
         <span class="tag">双分数</span>
         <div><b>历史优先级</b>来自 53 个历史异常图斑的 AHP 加权排序，用来决定核查顺序，不是灾害概率；
@@ -818,6 +840,47 @@
     layoutCase();
     bindCaseEvents(c);
     if (c.warning_event_id) loadWarningSource(c);
+    loadAgentTrace(c);
+  }
+
+  async function loadAgentTrace(c) {
+    const box = $("#agent-trace-body");
+    if (!box) return;
+    try {
+      const data = await api(`/api/cases/${encodeURIComponent(c.id)}/agent-trace`);
+      const runs = data.runs || [];
+      if (!runs.length) {
+        box.innerHTML = `<p class="empty-small">尚无智能体运行记录。可在 <a href="/agent?case_id=${encodeURIComponent(c.id)}">智能体</a> 带案件上下文发起研判。</p>`;
+        return;
+      }
+      box.innerHTML = runs.map((run) => {
+        const calls = (run.tool_calls || []).map((call) =>
+          `<li>#${call.sequence_no} ${esc(call.tool_name)}${call.role ? " · " + esc(call.role) : ""} · ${call.ok ? "成功" : "失败"}${call.elapsed_ms != null ? " · " + call.elapsed_ms + " ms" : ""}${call.error_code ? " · " + esc(call.error_code) : ""}</li>`).join("");
+        return `<details class="item-card" style="margin-bottom:8px">
+          <summary><b>${esc(run.id)}</b> · ${esc(run.status)} · ${fmtTime(run.created_at)}</summary>
+          <div class="item-meta"><span>平台 ${esc(run.platform || "—")}</span><span>模型 ${esc(run.model_name || "—")}</span><span>耗时 ${run.elapsed_ms || 0} ms</span></div>
+          ${calls ? `<ul class="mini-list">${calls}</ul>` : "<p class='empty-small'>本次未调用工具。</p>"}
+        </details>`;
+      }).join("");
+    } catch (err) {
+      box.innerHTML = `<p class="empty-small">轨迹读取失败：${esc(err.message)}</p>`;
+    }
+  }
+
+  async function submitCaseFeedback(c) {
+    const verdict = $("#case-feedback-verdict").value;
+    const reason = $("#case-feedback-reason").value;
+    const note = ($("#case-feedback-note").value || "").trim();
+    try {
+      await api(`/api/cases/${encodeURIComponent(c.id)}/feedback`, {
+        method: "POST",
+        body: { verdict, reason_code: reason, note },
+      });
+      toast("复核反馈已提交；待人工策展后进入反证记忆");
+      selectCase(c.id);
+    } catch (err) {
+      toast(err.message || "提交失败");
+    }
   }
 
   function layoutCase() {
@@ -954,6 +1017,8 @@
     if (reviewBtn) reviewBtn.addEventListener("click", () => submitReview(c));
     const verificationForm = $("#verification-form");
     if (verificationForm) verificationForm.addEventListener("submit", (ev) => saveVerification(ev, c));
+    const feedbackSubmit = $("#case-feedback-submit");
+    if (feedbackSubmit) feedbackSubmit.addEventListener("click", () => submitCaseFeedback(c));
     const arrivalForm = $("#arrival-form");
     if (arrivalForm) arrivalForm.addEventListener("submit", (ev) => issueArrivalToken(ev, c));
     loadArrivalTokens(c.id);

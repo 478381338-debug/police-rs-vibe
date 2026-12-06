@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -72,6 +73,32 @@ def run_mode(mode: str, days: int = 3) -> dict:
         cache.release_lock("yantai:nrt", cache_token)
 
 
+def _refresh_basemap_if_published(modes: list[str], results: list[dict]) -> None:
+    """CDSE 发布出新版本后，刷新自有 Sentinel-2 底图并推送到公网服务器。
+
+    底图重建约 10 分钟；失败不影响 NRT 结果，只在新版本真正发布时触发。
+    """
+    for mode, result in zip(modes, results):
+        if mode != "cdse" or not result.get("ok"):
+            continue
+        if result.get("status") not in ("published", "baseline"):
+            continue
+        script = ROOT / "scripts" / "yantai_basemap_refresh.py"
+        log_path = ROOT / "logs" / "basemap_refresh.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] "
+                         f"trigger after run_id={result.get('run_id')}\n")
+                fh.flush()
+                subprocess.run([sys.executable, str(script)], stdout=fh, stderr=fh, timeout=1800)
+        except Exception as exc:  # noqa: BLE001
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] "
+                         f"refresh error {type(exc).__name__}: {exc}\n")
+        return
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="烟台准实时新景检查与版本发布")
     parser.add_argument("--mode", choices=["cdse", "gee", "gscloud-inbox", "all"],
@@ -86,12 +113,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.daemon:
         interval = max(0.1, float(args.interval_hours)) * 3600
         while True:
+            results = []
             for mode in modes:
-                print(json.dumps(run_mode(mode, args.days), ensure_ascii=False, default=str), flush=True)
+                result = run_mode(mode, args.days)
+                results.append(result)
+                print(json.dumps(result, ensure_ascii=False, default=str), flush=True)
+            _refresh_basemap_if_published(modes, results)
             time.sleep(interval)
     results = [run_mode(mode, args.days) for mode in modes]
     for result in results:
         print(json.dumps(result, ensure_ascii=False, default=str), flush=True)
+    _refresh_basemap_if_published(modes, results)
     return 0 if all(item.get("ok") for item in results) else 1
 
 
