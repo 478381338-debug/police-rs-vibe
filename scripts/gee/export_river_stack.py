@@ -260,7 +260,9 @@ def _s2_composite(ee, geom, window: list[str], cloud_max: float,
     else:
         image = joined.select(S2_BANDS).median().clip(geom)
         scenes = joined.aggregate_array("system:index")
-    return image, scenes, collection.size()
+    # 中值/单景都可能保持 float64；不转 float32 会让 0.85M px × 8 band 请求
+    # 达到 ~54 MB 而超 50 MB 报文上限（2026-12-07 实测 composite 失败原因）。
+    return image.toFloat(), scenes, collection.size()
 
 
 def _s1_composite(ee, geom, window: list[str]):
@@ -275,13 +277,15 @@ def _s1_composite(ee, geom, window: list[str]):
     pass_dir = base.first().get("orbitProperties_pass")
     same = base.filter(ee.Filter.eq("relativeOrbitNumber_start", orbit)) \
                .filter(ee.Filter.eq("orbitProperties_pass", pass_dir))
-    image = same.select(["VV", "VH"]).median().clip(geom)
+    image = same.select(["VV", "VH"]).median().clip(geom).toFloat()
     return image, same.aggregate_array("system:index"), orbit, pass_dir
 
 
 def _static_image(ee, geom):
     jrc = ee.Image(DATASETS["jrc"]).select(["occurrence", "seasonality"])
-    dem = ee.Image(DATASETS["dem"]).select("DEM").rename("elevation")
+    # GLO30 是 ImageCollection（含 _AVE/_MED），不是 Image；先 mosaic 再取 DEM。
+    dem = (ee.ImageCollection(DATASETS["dem"]).select("DEM")
+           .mosaic().rename("elevation"))
     slope = ee.Terrain.slope(dem).rename("slope")
     hand = ee.Image(DATASETS["hand"]).select("hnd").rename("hnd")
     return ee.Image.cat([jrc, dem, slope, hand]).clip(geom)

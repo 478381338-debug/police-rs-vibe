@@ -255,6 +255,82 @@ class RiverModelTests(unittest.TestCase):
         self.assertEqual(current["properties"]["tier"], "一级")
 
 
+class RiverSarEvidenceTests(unittest.TestCase):
+    """G-1：光学候选必须带候选级 SAR 证据（ΔVV / 水面背景对比度）。"""
+
+    def test_a1_a2_candidates_carry_delta_vv(self):
+        inputs = _inputs()
+        vv_post = np.asarray(inputs.vv_post, dtype="float32").copy()
+        vv_post[36:41, 50:61] = -10.0   # A2 浑浊斑块同比增亮 +6 dB
+        vv_post[20:29, 15:26] = -2.0    # A1 裸砂同比增亮 +6 dB
+        result = river_models.analyze_river_models(replace(inputs, vv_post=vv_post))
+        a2 = [f for f in result["candidates"]
+              if f["properties"]["subtype"] == "A2_dredging"]
+        a1 = [f for f in result["candidates"]
+              if f["properties"]["subtype"] == "A1_beach_sand"]
+        self.assertTrue(a2)
+        self.assertTrue(a1)
+        for feature in (a2[0], a1[0]):
+            props = feature["properties"]
+            self.assertIsNotNone(props["evidence"]["sar"])
+            self.assertAlmostEqual(props["metrics"]["delta_vv_db"], 6.0, places=2)
+            self.assertAlmostEqual(props["delta_vv_db"], 6.0, places=2)
+
+    def test_c2_candidate_carries_delta_vv(self):
+        from mining_watch.river_balance import compute_water_balance
+
+        pre, vv_pre, vv_post, jrc, corridor = _base_scene()
+        post = {key: value.copy() for key, value in pre.items()}
+        post["red"][36:41, 50:61] = 0.14
+        vv_post[36:41, 50:61] = -10.0
+        inputs = river_models.RiverModelInputs(
+            corridor_mask=corridor, transform=TRANSFORM, crs=CRS,
+            pixel_size_m=10.0, observed_at="2026-10-01",
+            bands_pre={k: v for k, v in pre.items() if k != "scl"},
+            bands_post={k: v for k, v in post.items() if k != "scl"},
+            scl_pre=pre["scl"], scl_post=post["scl"], jrc_occ=jrc,
+            vv_pre=vv_pre, vv_post=vv_post, rain_7d_mm=0.0, wind_ms=5.0)
+        post_idx = river_models._index_arrays(inputs.bands_post, inputs.scl_post,
+                                              inputs.valid_post)
+        pre_idx = river_models._index_arrays(inputs.bands_pre, inputs.scl_pre,
+                                             inputs.valid_pre)
+        balance = compute_water_balance(
+            corridor, pixel_size_m=10.0, vv_pre=vv_pre, vv_post=vv_post,
+            ndwi_pre=pre_idx["ndwi"], mndwi_pre=pre_idx["mndwi"],
+            mndwi_post=post_idx["mndwi"],
+            dndvi=post_idx["ndvi"] - pre_idx["ndvi"],
+            opt_valid_pre=pre_idx["valid"], opt_valid_post=post_idx["valid"],
+            jrc_occ=jrc, mmu_px=8)
+        out = river_models._model_c(
+            inputs, river_models.RiverModelConfig(), balance,
+            post_idx, pre_idx, {"penalty": 0.0}, {"valid_ratio": 0.9}, [], [])
+        c2 = [f for f in out if f["properties"]["subtype"] == "C2_turbidity"]
+        self.assertTrue(c2)
+        self.assertIsNotNone(c2[0]["properties"]["evidence"]["sar"])
+        self.assertAlmostEqual(c2[0]["properties"]["metrics"]["delta_vv_db"], 6.0,
+                               places=2)
+
+    def test_negative_delta_not_filled_with_zero(self):
+        inputs = _inputs()
+        mask = np.zeros((H, W), bool)
+        mask[36:41, 50:61] = True
+        vv_post = np.asarray(inputs.vv_post, dtype="float32").copy()
+        vv_post[mask] = -20.0  # 同比变暗 4 dB：SAR 不提供同向佐证
+        sar, metrics = river_models._sample_sar_evidence(
+            replace(inputs, vv_post=vv_post), mask, np.zeros((H, W), bool),
+            river_models.RiverModelConfig())
+        self.assertIsNone(sar)
+        self.assertAlmostEqual(metrics["delta_vv_db"], -4.0, places=2)
+
+    def test_missing_s1_keeps_sar_null(self):
+        result = river_models.analyze_river_models(_inputs(vv_pre=None, vv_post=None))
+        self.assertTrue(result["candidates"])
+        for feature in result["candidates"]:
+            props = feature["properties"]
+            self.assertIsNone(props["evidence"]["sar"])
+            self.assertIsNone(props["metrics"].get("delta_vv_db"))
+
+
 class RiverPipelineTests(unittest.TestCase):
     def _write_scene(self, directory: Path):
         pre, vv_pre, vv_post, jrc, _ = _base_scene()

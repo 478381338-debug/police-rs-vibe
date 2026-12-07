@@ -610,6 +610,9 @@ def _model_a1(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalanc
             "isolated_pit_adjacent": pit_touch,
             "isolated_pit_ha": round(float((comp_mask & pit_dil).sum()) * (inp.pixel_size_m ** 2) / 10000.0, 3),
         }
+        sar_value, sar_metrics = _sample_sar_evidence(
+            inp, comp_mask, balance.w_core, cfg)
+        metrics.update(sar_metrics)
         lonlat = _point_centroid_lonlat(comp_mask, inp.transform, inp.crs)
         hit = _whitelist_hit(lonlat, inp.observed_at, whitelist)
         compliance = _compliance(hit, authorized)
@@ -622,7 +625,7 @@ def _model_a1(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalanc
             target="sand", subtype="A1_beach_sand", comp=comp,
             transform=inp.transform, crs=inp.crs, observed_at=inp.observed_at,
             metrics=metrics,
-            evidence={"opt": round(min(1.0, strength), 3), "sar": None,
+            evidence={"opt": round(min(1.0, strength), 3), "sar": sar_value,
                       "persist": _persist_evidence(inp, cfg), "hr": None,
                       "persistence_scenes": _persistence_scenes(inp)},
             gating=gating, quality=quality, compliance=compliance,
@@ -670,6 +673,9 @@ def _model_a2(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalanc
                     "z_ndti": z,
                     "zone_share": round(area_px / zone_px, 4),
                 }
+                sar_value, sar_metrics = _sample_sar_evidence(
+                    inp, comp_mask, zone_w, cfg)
+                metrics.update(sar_metrics)
                 lonlat = _point_centroid_lonlat(comp_mask, inp.transform, inp.crs)
                 hit = _whitelist_hit(lonlat, inp.observed_at, whitelist)
                 compliance = _compliance(hit, authorized)
@@ -684,7 +690,7 @@ def _model_a2(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalanc
                     target="sand", subtype="A2_dredging", comp=comp,
                     transform=inp.transform, crs=inp.crs, observed_at=inp.observed_at,
                     metrics=metrics,
-                    evidence={"opt": round(opt, 3), "sar": None,
+                    evidence={"opt": round(opt, 3), "sar": sar_value,
                               "persist": _persist_evidence(inp, cfg), "hr": None,
                               "persistence_scenes": _persistence_scenes(inp)},
                     gating=gating, quality=quality, compliance=compliance,
@@ -905,11 +911,14 @@ def _model_c(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalance
             for key in list(local_metrics):
                 if isinstance(local_metrics[key], np.ndarray):
                     local_metrics[key] = round(float(_nanmean(local_metrics[key], comp_mask) or 0), 4)
+            sar_value, sar_metrics = _sample_sar_evidence(
+                inp, comp_mask, zone_w, cfg)
+            local_metrics.update(sar_metrics)
             out.append(_candidate(
                 target="water_anomaly", subtype=subtype, comp=comp,
                 transform=inp.transform, crs=inp.crs, observed_at=inp.observed_at,
                 metrics=local_metrics,
-                evidence={"opt": round(min(1.0, max(0.0, opt_value)), 3), "sar": None,
+                evidence={"opt": round(min(1.0, max(0.0, opt_value)), 3), "sar": sar_value,
                           "persist": _persist_evidence(inp, cfg), "hr": None,
                           "persistence_scenes": _persistence_scenes(inp)},
                 gating=gating, quality=quality, compliance=compliance,
@@ -1057,6 +1066,44 @@ def _persist_evidence(inp: RiverModelInputs, cfg: RiverModelConfig) -> float | N
     if scenes <= 1:
         return 0.0
     return round(min(1.0, (scenes - 1) / max(cfg.persist_sat_scenes - 1, 1)), 3)
+
+
+def _sample_sar_evidence(inp: RiverModelInputs, comp_mask: np.ndarray,
+                         zone_w: np.ndarray | None,
+                         cfg: RiverModelConfig) -> tuple[float | None, dict]:
+    """候选级 SAR 证据采样（方案二 D2.3）。
+
+    优先用前后两期 VV 差分的斑块均值 ``delta_vv_db`` 归一化（仅正向增亮计为
+    同向佐证，反向不补 0）；仅有目标期 VV 时退回相对常年水面背景中位数的
+    对比度。返回 ``(sar 置信度, 需并入 metrics 的字典)``；斑块内无有效 SAR
+    像元时保持 ``(None, {})``，不伪造 0。
+    """
+    mask = np.asarray(comp_mask, dtype=bool)
+    post = inp.vv_post
+    pre = inp.vv_pre
+    if post is not None and pre is not None:
+        d_vv = np.asarray(post, dtype="float64") - np.asarray(pre, dtype="float64")
+        delta = _nanmean(d_vv, mask)
+        if delta is None or not np.isfinite(delta):
+            return None, {}
+        scale = max(float(cfg.b_delta_vv_db), 1e-6)
+        sar = min(1.0, max(0.0, float(delta) / scale)) if delta > 0 else None
+        return (None if sar is None else round(sar, 3),
+                {"delta_vv_db": round(float(delta), 2)})
+    if post is None:
+        return None, {}
+    post_arr = np.asarray(post, dtype="float64")
+    local = _nanmean(post_arr, mask)
+    if local is None or zone_w is None:
+        return None, {}
+    background = post_arr[np.asarray(zone_w, dtype=bool)]
+    background = background[np.isfinite(background)]
+    if background.size == 0:
+        return None, {}
+    contrast = float(local) - float(np.median(background))
+    scale = max(float(cfg.a2_bright_contrast_db), 1e-6)
+    sar = min(1.0, max(0.0, contrast / scale))
+    return round(sar, 3), {"vv_contrast_db": round(contrast, 2)}
 
 
 def _night_light(inp: RiverModelInputs, mask: np.ndarray) -> dict:
