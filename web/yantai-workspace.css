@@ -56,6 +56,18 @@ a:hover { text-decoration: underline; }
 .yw-chip.muted { color: var(--yw-muted); }
 .yw-nav { display: flex; align-items: center; gap: 12px; white-space: nowrap; font-size: 13px; }
 .yw-nav-exit { color: var(--yw-muted); }
+.yw-detail .yw-assist { background: var(--yw-teal-soft); border-left: 3px solid var(--yw-teal); overflow-wrap: anywhere; }
+.yw-assist p, .yw-assist li { font-size: 13px; }
+.yw-assist p { margin: 4px 0; }
+.yw-assist .yw-assist-meta { color: #405a59; font-size: 12px; }
+.yw-assist .yw-assist-gate { color: #115b55; margin: 12px 0 2px; font-size: 16px; }
+.yw-assist details { border-top: 1px solid #bcd8d2; margin-top: 10px; }
+.yw-assist summary, .yw-assist .yw-btn { min-height: 44px; align-content: center; cursor: pointer; }
+.yw-assist :focus-visible { outline: 2px solid var(--yw-blue); outline-offset: 2px; }
+.yw-assist details h4 { margin: 8px 0 0; }
+.yw-assist ul { margin: 2px 0 8px; padding-left: 1.4em; }
+.yw-assist-steps { display: flex; flex-wrap: wrap; gap: 0 12px; margin-top: 6px; border-top: 1px solid #bcd8d2; }
+.yw-assist-steps a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: underline; }
 .yw-btn {
   border: 1px solid #cbd5df; background: #fff; color: #344054;
   border-radius: 6px; padding: 6px 10px; cursor: pointer;

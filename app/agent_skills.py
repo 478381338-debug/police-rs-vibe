@@ -113,6 +113,8 @@ def consult(intent: str | None = None, decision_gate: str | None = None,
 
     if gate == "exclude" or re.search(r"反证|负样本|排除|误报", text):
         add("counter-evidence")
+    if re.search(r"变化检测|变化监测|新变化|影像对比|影像比对|新影像|图斑|裸地扩张|变化斑块|变了什么", text):
+        add("change-detection")
     if gate in ("retain", "need_more", "gap_stop") or intent in (
         "discovery", "overview", "tool",
     ):

@@ -29,7 +29,9 @@ from scripts.gee import gee_common  # noqa: E402
 
 DEFAULT_PROJECT = "apmcm-hengzhou"
 PIXEL_M = 10
-MAX_PIXELS_PER_REQUEST = 4_000_000  # 约 40 MB float32 × 2 band，留余量
+MAX_PIXELS_PER_REQUEST = 1_200_000
+# getDownloadURL 单请求上限 32 MB（服务端按 ~50 MB 报文硬限）：S2 8 波段
+# float32 在 1.2M px 约 38 MB，已留余量；2 波段 S1 只会切得更碎，安全。
 
 DATASETS = {
     "s2": "COPERNICUS/S2_SR_HARMONIZED",
@@ -105,7 +107,8 @@ def split_tiles(grid: dict[str, Any], max_pixels: int = MAX_PIXELS_PER_REQUEST) 
     # 优先按长边切
     tiles = []
     if width >= height:
-        cols = max(1, int(math.ceil(math.sqrt(max_pixels * width / height))))
+        max_w = max(1, max_pixels // height)
+        cols = int(math.ceil(width / max_w))
         tile_w = int(math.ceil(width / cols))
         for c in range(cols):
             w = min(tile_w, width - c * tile_w)
@@ -117,7 +120,8 @@ def split_tiles(grid: dict[str, Any], max_pixels: int = MAX_PIXELS_PER_REQUEST) 
                                 grid["bbox_utm"][3]],
             })
     else:
-        rows = max(1, int(math.ceil(math.sqrt(max_pixels * height / width))))
+        max_h = max(1, max_pixels // width)
+        rows = int(math.ceil(height / max_h))
         tile_h = int(math.ceil(height / rows))
         for r in range(rows):
             h = min(tile_h, height - r * tile_h)
@@ -132,17 +136,24 @@ def split_tiles(grid: dict[str, Any], max_pixels: int = MAX_PIXELS_PER_REQUEST) 
 
 
 def date_windows(target: str, baseline_shift_years: int = 1,
-                 half_window_days: int = 5) -> dict[str, list[str]]:
-    """目标期与前一年同季节基线；禁止冬夏混比。"""
+                 half_window_days: int = 5,
+                 cap_end: str | None = None) -> dict[str, list[str]]:
+    """目标期与前一年同季节基线；禁止冬夏混比。
+
+    ``cap_end`` 给定时窗口终点不越过该日期，避免把未来日期写进观测/清单。
+    """
     day = datetime.strptime(target, "%Y-%m-%d").date()
     try:
         baseline = day.replace(year=day.year - int(baseline_shift_years))
     except ValueError:  # 2 月 29 日
         baseline = day.replace(year=day.year - int(baseline_shift_years), day=28)
+    cap = datetime.strptime(cap_end, "%Y-%m-%d").date() if cap_end else None
 
     def window(center: date) -> list[str]:
         start = center - timedelta(days=half_window_days)
         end = center + timedelta(days=half_window_days)
+        if cap is not None:
+            end = min(end, cap)
         return [start.isoformat(), (end + timedelta(days=1)).isoformat()]
 
     return {"target": window(day), "baseline": window(baseline),
@@ -153,6 +164,8 @@ def date_windows(target: str, baseline_shift_years: int = 1,
 def build_request_plan(rivers: list[dict], dates: list[str], *,
                        buffer_m: float = 300.0, cloud_max: float = 40.0,
                        baseline_shift_years: int = 1,
+                       half_window_days: int = 5,
+                       select_mode: str = "composite",
                        mode: str = "pixel") -> dict[str, Any]:
     """生成可复核的取数清单（不连网）。"""
     plan = {
@@ -163,6 +176,8 @@ def build_request_plan(rivers: list[dict], dates: list[str], *,
         "datasets": DATASETS,
         "cloud_max": cloud_max,
         "buffer_m": buffer_m,
+        "half_window_days": half_window_days,
+        "select_mode": select_mode,
         "segments": [],
         "limitations": [
             "S2 SWIR B11/B12 原生 20 m，10 m 网格为双线性重采样，不宣称真实 10 m SWIR。",
@@ -182,7 +197,8 @@ def build_request_plan(rivers: list[dict], dates: list[str], *,
             "requests": [],
         }
         for target in dates:
-            windows = date_windows(target, baseline_shift_years)
+            windows = date_windows(target, baseline_shift_years, half_window_days,
+                                     cap_end=date.today().isoformat())
             for role in ("baseline", "target"):
                 item["requests"].append({
                     "segment_id": river["id"],
@@ -212,16 +228,41 @@ def _join_cs(ee, s2):
     return ee.ImageCollection(joined)
 
 
-def _s2_composite(ee, geom, window: list[str], cloud_max: float):
+def _s2_composite(ee, geom, window: list[str], cloud_max: float,
+                  select_mode: str = "composite",
+                  target_date: str | None = None):
     start, end = window
     collection = (ee.ImageCollection(DATASETS["s2"])
                   .filterBounds(geom)
                   .filterDate(start, end)
                   .filter(ee.Filter.lte("CLOUDY_PIXEL_PERCENTAGE", cloud_max)))
     joined = _join_cs(ee, collection).map(lambda img: _mask_s2(ee, img))
-    image = joined.select(S2_BANDS).median().clip(geom)
-    scenes = joined.aggregate_array("system:index")
-    return image, scenes, collection.size()
+    if select_mode == "nearest_low_cloud" and target_date:
+        # D2.2 多期：先按“离目标日最近”再按云量排序，保证 5–10 天间隔的
+        # 各期落到不同过境景；纯 lowest_cloud 在重叠窗口里会反复选中同一景。
+        # ee.Collection.sort 只接受单个属性名，这里合成一个数值键。
+        def add_dist(img):
+            dist = img.date().difference(ee.Date(target_date), "day").abs()
+            cloud = ee.Number(img.get("CLOUDY_PIXEL_PERCENTAGE"))
+            return img.set({
+                "date_dist": dist,
+                "select_key": dist.multiply(1000).add(cloud),
+            })
+        selected = joined.map(add_dist).sort("select_key").limit(1)
+        image = selected.select(S2_BANDS).first().clip(geom)
+        scenes = selected.aggregate_array("system:index")
+    elif select_mode == "lowest_cloud":
+        # D2.1：±15 天窗口内按云量最低自动选景，避免多期中值把短暂采砂/
+        # 泥沙羽流抹平；窗口内无景时仍由调用方写 gap，不补 0。
+        selected = joined.sort("CLOUDY_PIXEL_PERCENTAGE").limit(1)
+        image = selected.select(S2_BANDS).first().clip(geom)
+        scenes = selected.aggregate_array("system:index")
+    else:
+        image = joined.select(S2_BANDS).median().clip(geom)
+        scenes = joined.aggregate_array("system:index")
+    # 中值/单景都可能保持 float64；不转 float32 会让 0.85M px × 8 band 请求
+    # 达到 ~54 MB 而超 50 MB 报文上限（2026-12-07 实测 composite 失败原因）。
+    return image.toFloat(), scenes, collection.size()
 
 
 def _s1_composite(ee, geom, window: list[str]):
@@ -236,13 +277,15 @@ def _s1_composite(ee, geom, window: list[str]):
     pass_dir = base.first().get("orbitProperties_pass")
     same = base.filter(ee.Filter.eq("relativeOrbitNumber_start", orbit)) \
                .filter(ee.Filter.eq("orbitProperties_pass", pass_dir))
-    image = same.select(["VV", "VH"]).median().clip(geom)
+    image = same.select(["VV", "VH"]).median().clip(geom).toFloat()
     return image, same.aggregate_array("system:index"), orbit, pass_dir
 
 
 def _static_image(ee, geom):
     jrc = ee.Image(DATASETS["jrc"]).select(["occurrence", "seasonality"])
-    dem = ee.Image(DATASETS["dem"]).select("DEM").rename("elevation")
+    # GLO30 是 ImageCollection（含 _AVE/_MED），不是 Image；先 mosaic 再取 DEM。
+    dem = (ee.ImageCollection(DATASETS["dem"]).select("DEM")
+           .mosaic().rename("elevation"))
     slope = ee.Terrain.slope(dem).rename("slope")
     hand = ee.Image(DATASETS["hand"]).select("hnd").rename("hnd")
     return ee.Image.cat([jrc, dem, slope, hand]).clip(geom)
@@ -315,7 +358,8 @@ def _drive_export(ee, image, grid, band_ids: list[str], *, run_id: str,
 # -------------------------------------------------------------------- 主流程
 def run_pixel(run_id: str, rivers: list[dict], dates: list[str], *,
               project: str, out_dir: Path, buffer_m: float, cloud_max: float,
-              baseline_shift_years: int) -> dict:
+              baseline_shift_years: int, half_window_days: int = 5,
+              select_mode: str = "composite") -> dict:
     import ee  # noqa: F401
 
     try:
@@ -334,20 +378,25 @@ def run_pixel(run_id: str, rivers: list[dict], dates: list[str], *,
         geom = ee.Geometry.Rectangle(grid["bbox_utm"], proj="EPSG:32651", geodesic=False)
         seg_dir = out_dir / river["id"]
         for target in dates:
-            windows = date_windows(target, baseline_shift_years)
+            windows = date_windows(target, baseline_shift_years, half_window_days,
+                                     cap_end=date.today().isoformat())
             for role in ("baseline", "target"):
                 window = windows[role]
                 meta: dict[str, Any] = {
                     "segment_id": river["id"], "role": role,
                     "target_date": windows["target_date"],
                     "date": windows[f"{role}_date"], "window": window,
+                    "half_window_days": half_window_days,
+                    "select_mode": select_mode,
                     "grid": grid,
                 }
                 date_dir = seg_dir / windows["target_date"]
                 date_dir.mkdir(parents=True, exist_ok=True)
                 # S2
                 try:
-                    s2, scenes, count = _s2_composite(ee, geom, window, cloud_max)
+                    s2, scenes, count = _s2_composite(ee, geom, window, cloud_max,
+                                                      select_mode,
+                                                      windows[f"{role}_date"])
                     if int(count.getInfo()) == 0:
                         meta["s2"] = {"status": "gap", "reason": "窗口内无低于云量阈值的 S2 景"}
                     else:
@@ -427,8 +476,18 @@ def main(argv: list[str] | None = None) -> int:
                         help="目标日期，逗号分隔；留空则用今天")
     parser.add_argument("--segments", default="",
                         help="河段 id 逗号分隔；留空为全部 rivers.json")
+    parser.add_argument("--rivers-json", type=Path, default=None,
+                        help="河段定义文件；默认 gee_common（OSM，含王河）。"
+                             "D2 三条重点河道用 data/yantai_rs/rivers_static.json")
     parser.add_argument("--buffer-m", type=float, default=300.0)
     parser.add_argument("--cloud-max", type=float, default=40.0)
+    parser.add_argument("--half-window-days", type=int, default=5,
+                        help="选景回溯半窗天数；D2.1 河道补洞用 15")
+    parser.add_argument("--select-mode",
+                        choices=("composite", "lowest_cloud", "nearest_low_cloud"),
+                        default="composite",
+                        help="lowest_cloud：窗口内云量最低；nearest_low_cloud："
+                             "先取离目标日最近、再按云量（多期时序用）")
     parser.add_argument("--baseline-shift-years", type=int, default=1)
     parser.add_argument("--mode", choices=("pixel", "drive", "plan"), default="pixel")
     parser.add_argument("--drive-folder", default="yantai-river")
@@ -439,7 +498,12 @@ def main(argv: list[str] | None = None) -> int:
     if not tree_ok(args.run_id):
         print(f"非法 run_id：{args.run_id}", file=sys.stderr)
         return 2
-    rivers = gee_common.build_aois()["rivers"]
+    if args.rivers_json:
+        from scripts.run_river_pipeline import load_rivers as _load_rivers
+
+        rivers = _load_rivers(args.rivers_json)
+    else:
+        rivers = gee_common.build_aois()["rivers"]
     if args.segments:
         wanted = {x.strip() for x in args.segments.split(",") if x.strip()}
         rivers = [r for r in rivers if r["id"] in wanted]
@@ -452,6 +516,8 @@ def main(argv: list[str] | None = None) -> int:
     plan = build_request_plan(rivers, dates, buffer_m=args.buffer_m,
                               cloud_max=args.cloud_max,
                               baseline_shift_years=args.baseline_shift_years,
+                              half_window_days=args.half_window_days,
+                              select_mode=args.select_mode,
                               mode=args.mode)
     plan["project"] = args.project
     if args.mode == "plan" or args.dry_run:
@@ -470,9 +536,14 @@ def main(argv: list[str] | None = None) -> int:
             grid = segment_grid(river["line_lonlat"], args.buffer_m)
             geom = ee.Geometry.Rectangle(grid["bbox_utm"], proj="EPSG:32651", geodesic=False)
             for target in dates:
-                windows = date_windows(target, args.baseline_shift_years)
+                windows = date_windows(target, args.baseline_shift_years,
+                                       args.half_window_days,
+                                       cap_end=date.today().isoformat())
                 for role in ("baseline", "target"):
-                    s2, _, count = _s2_composite(ee, geom, windows[role], args.cloud_max)
+                    s2, _, count = _s2_composite(ee, geom, windows[role],
+                                                 args.cloud_max,
+                                                 args.select_mode,
+                                                 windows[f"{role}_date"])
                     if int(count.getInfo()) > 0:
                         tasks.append(_drive_export(
                             ee, s2, grid, S2_BANDS, run_id=args.run_id,
@@ -491,7 +562,9 @@ def main(argv: list[str] | None = None) -> int:
     summary = run_pixel(args.run_id, rivers, dates, project=args.project,
                         out_dir=out_dir, buffer_m=args.buffer_m,
                         cloud_max=args.cloud_max,
-                        baseline_shift_years=args.baseline_shift_years)
+                        baseline_shift_years=args.baseline_shift_years,
+                        half_window_days=args.half_window_days,
+                        select_mode=args.select_mode)
     summary["generated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "manifest.json").write_text(

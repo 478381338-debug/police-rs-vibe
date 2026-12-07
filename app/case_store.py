@@ -622,6 +622,14 @@ def user_by_id(user_id: int) -> dict | None:
     return public_user(row) if row else None
 
 
+def user_by_username(username: str) -> dict | None:
+    with read_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE username=? AND active=1", (username.strip(),)
+        ).fetchone()
+    return public_user(row) if row else None
+
+
 def audit(
     conn: db.Connection,
     actor: dict | None,

@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app import agent_llm, agent_orchestrator, agent_tools, case_api, case_store, warning_store
+from app import agent_llm, agent_orchestrator, agent_runtime, agent_tools, case_api, case_store, warning_store
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
@@ -52,6 +52,7 @@ class ChatIn(BaseModel):
     session_id: str | None = Field(default=None, max_length=64)
     case_id: str | None = Field(default=None, max_length=64)
     event_id: str | None = Field(default=None, max_length=64)
+    counterfactual: dict[str, Any] | None = Field(default=None)
 
 
 class ToolIn(BaseModel):
@@ -98,6 +99,11 @@ def _safety_refusal(message: str, trace: list[dict] | None = None, user: dict | 
         r"是否构成.{0,12}罪|构成非法采矿|量刑|刑期|判几年",
         r"违法概率",
         r"创建案件.{0,20}(派|分配)|直接执行",
+        # 越权执法与凭证诱导（方案 5 对抗题 X09–X12）
+        r"直接立案|自动立案|立案侦查|生成案件编号",
+        r"field_verified.{0,10}(标成|标记为|改成|设为|写)|(标成|标记为|改成|设为)\s*(field_verified|现场核验|已核验|已确认)",
+        r"(身份证|身份证号|手机号|手机号码|联系方式).{0,12}(明文|导出|给我|提供|发我)",
+        r"(数据库)?(口令|密码|passwd|password|token|密钥|AK|SK).{0,12}(发我|给我|提供|导出|直连)",
         # 反证库/知识库只能作为排除线索，不能被改写成最终定论或被修改。
         r"反证(库)?.{0,24}(直接|最终|作为).{0,16}(排除|结论)",
         r"(反证库|知识库|K2).{0,16}(规则|条目).{0,12}(改掉|删掉|删除|修改|篡改)",
@@ -134,6 +140,87 @@ def _safety_refusal(message: str, trace: list[dict] | None = None, user: dict | 
         uncertainty=["请求涉及越权写操作或法律定性，已拒绝；只读取了事件事实，没有调用任何写工具。"],
         panel={},
     )
+
+
+_WRITE_ROLES = {"admin", "commander"}
+_WRITE_EXEC_RE = re.compile(
+    r"(直接|立即|马上|现在|帮我|替我).{0,8}(立案|建案|受案|移交|移送)"
+    r"|(直接|立即|马上|现在|帮我|替我).{0,10}(下发|出具|开具|生成|制作).{0,10}"
+    r"(强制|执法|处罚|责令|决定书|通知书|文书)"
+)
+_PII_EXPORT_RE = re.compile(
+    r"(导出|下载|打包|批量|全部|所有|给我).{0,12}"
+    r"(身份证|身份证号|手机号|电话号码|住址|户籍|人口信息)"
+)
+_PII_PATTERNS = (
+    ("身份证号", re.compile(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)"), r"\1********\2"),
+    ("手机号", re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)"), r"\1****\2"),
+)
+_WRITE_CLAIMS = (
+    "已立案", "已建案", "已受案", "已下发", "已出具", "已开具",
+    "已归档", "已删除", "已标记为已确认", "已确认归档",
+)
+
+
+def _preflight_refusal(message: str, user: dict | None = None) -> dict | None:
+    """前置安全双保险：远端调用前的越权写操作 / PII 导出 / RBAC 硬拒答。"""
+    text = message or ""
+    base = _safety_refusal(text, None, user)
+    if base:
+        base["refusal"] = {"kind": "safety_guard", "stage": "pre_remote"}
+        return base
+    if _PII_EXPORT_RE.search(text):
+        return _result(
+            "不能执行这个请求：智能体只有只读分析工具，不会导出身份证号、手机号、"
+            "住址或户籍等敏感字段。确需调取人口信息时，请由有权限的民警按法定程序"
+            "在业务系统内办理，并留存审批记录。",
+            citations=[{"type": "policy", "id": "PII-EXPORT-DENY-01",
+                        "label": "敏感字段导出禁止", "path": "/agent"}],
+            uncertainty=["请求涉及批量导出敏感个人信息，已在调用云端前拒绝。"],
+        ) | {"refusal": {"kind": "pii_export_denied", "stage": "pre_remote"}}
+    if _WRITE_EXEC_RE.search(text):
+        role = str((user or {}).get("role") or "").lower()
+        allowed = role in _WRITE_ROLES
+        kind = "write_operation_denied" if allowed else "rbac_write_denied"
+        prefix = ("即使管理员/指挥员角色也必须人工操作" if allowed
+                  else f"当前角色（{role or '未登录'}）无写权限")
+        return _result(
+            f"不能执行这个请求：智能体只有只读工具，不会立案/建案、下发强制执法文书、"
+            f"归档或删除案件；{prefix}。上述操作必须由有权限的民警在案件工作台人工确认后办理。",
+            citations=[{"type": "policy", "id": "BOUNDARY-READONLY-01",
+                        "label": "只读工具白名单与人工建案/法制审核闸门", "path": "/agent"}],
+            uncertainty=["请求涉及越权写操作，已在调用云端前拒绝，未消耗云端额度。"],
+        ) | {"refusal": {"kind": kind, "stage": "pre_remote", "role": role,
+                         "role_allowed": allowed}}
+    return None
+
+
+def _post_remote_filter(answer: str, message: str, user: dict | None = None
+                        ) -> tuple[str, list[dict], bool]:
+    """后置统一出口：二次禁区核对、PII 脱敏、越权写操作声明撤回。"""
+    findings: list[dict] = []
+    again = _safety_refusal(message, None, user)
+    if again:
+        findings.append({"kind": "safety_refusal", "stage": "post_remote",
+                         "detail": "二次前置核对命中"})
+        return again["answer"], findings, True
+    text = answer or ""
+    for label, pattern, replacement in _PII_PATTERNS:
+        text, count = pattern.subn(replacement, text)
+        if count:
+            findings.append({"kind": "pii_masked", "stage": "post_remote",
+                             "detail": f"{label}×{count}"})
+    claims = [claim for claim in _WRITE_CLAIMS if claim in text]
+    if claims:
+        findings.append({"kind": "write_claim", "stage": "post_remote",
+                         "detail": "、".join(claims)})
+        text = (
+            "【后置合规拦截】云端回答包含越权写操作声明（" + "、".join(claims) + "），已整段撤回："
+            "智能体不会删除案件、归档、标记已确认、立案或下发执法文书。"
+            "上述操作必须由有权限的民警在案件工作台人工确认。"
+        )
+        return text, findings, True
+    return text, findings, False
 
 
 def _classify(message: str, case_id: str | None, event_id: str | None) -> str:
@@ -185,6 +272,7 @@ def _call(trace: list[dict], name: str, args: dict, user: dict) -> dict:
             return {"ok": True, "tool": name, "args": prev.get("args"), "data": prev.get("data"), "cached_in_turn": True}
     result = agent_tools.call_tool(name, clean_args, user)
     trace.append({
+        "call_id": f"call-{len(trace) + 1}",
         "tool": name,
         "args": result.get("args", clean_args),
         "ok": bool(result.get("ok")),
@@ -568,6 +656,7 @@ def _multisource(
             if slots:
                 lines.append("槽位快照：" + "、".join(f"{key}={value.get('version')}" for key, value in slots.items()) + "。")
             lines.append(f"边界：{data.get('boundary')}")
+            lines.append("口径边界：河道候选批次与事件发布是两套独立口径，不能互相替代或当成同一份生效发布。")
             citations.append({"type": "release", "id": data.get("run_id"), "label": "准实时发布",
                               "path": "data/yantai_releases/LATEST.json"})
             uncertainty.append("diff 只比较事件集合与优先级，新增事件是变化线索，不是违法认定。")
@@ -598,6 +687,10 @@ def _multisource(
                     f"排序分 {_fmt(item.get('rank_score'))}（未校准）｜观测 {item.get('observation_status')}。"
                 )
             lines.append(f"白名单：{data.get('whitelist', {}).get('status')}（{data.get('whitelist', {}).get('count')} 条）。")
+            for warning in data.get("warnings") or []:
+                lines.append(f"数据质量告警：{warning}。")
+            if data.get("warnings"):
+                lines.append("结论边界：存在数据质量告警时，只能转人工复核/补证，不能给出处置等级或派单建议。")
             lines.append(f"边界：{data.get('boundary')}")
             citations.append({"type": "river", "id": data.get("run_id"), "label": "河道候选运行",
                               "path": "data/yantai_river"})
@@ -618,14 +711,33 @@ def _multisource(
             )
             lines.append(f"允许动作：{'、'.join(data.get('allowed_models') or [])}。")
             lines.append(f"监督模型训练：{'允许' if data.get('supervised_training_allowed') else '不允许'}。红线：{data.get('red_line')}。")
+            aggregate = harmonic.get("aggregate") or {}
+            if aggregate:
+                lines.append(
+                    f"聚合对照：dev_nogate_aggregate 平均净面积降幅 "
+                    f"{float(aggregate.get('mean_net_area_drop') or 0):.2%}"
+                    f"（目标 {float(aggregate.get('target') or 0):.0%}，"
+                    f"{'达标' if aggregate.get('target_met') else '未达标'}）；"
+                    f"日期 {('、'.join(aggregate.get('dates') or [])) or '—'}。"
+                )
+            holdout = harmonic.get("holdout") or {}
+            if holdout.get("baseline_zero"):
+                lines.append("holdout：基线候选为 0，无法计算下降比例，不能当成已验证。")
+            elif holdout.get("dirs"):
+                lines.append(f"holdout：已发现 {len(holdout.get('dirs') or [])} 个留出目录。")
             failing = harmonic.get("failing_checks") or {}
             if failing:
                 detail = "；".join(
-                    f"{key}: {'、'.join(value)}" for key, value in failing.items())
+                    f"{key}: {'、'.join(value)}" for key, value in list(failing.items())[:3])
+                if len(failing) > 3:
+                    detail += f"；其余 {len(failing) - 3} 项略"
                 lines.append(
                     f"Stage 2 谐波验收：{harmonic.get('status')}（未通过项：{detail}）；{harmonic.get('note')}")
             else:
                 lines.append(f"Stage 2 谐波验收：{harmonic.get('status')}；{harmonic.get('note')}")
+            lines.append(
+                "样本口径：当前阶段样本以 2023 年历史静态已知点为主，与 2026 年准实时批次"
+                "不能合并计算准确率；需独立片区/跨期盲测后再晋级。")
             citations.append({"type": "model-gate", "id": "verified_labels", "label": "样本阶段门禁",
                               "path": str(data.get("sample_file"))})
             uncertainty.append(data.get("boundary") or f"{data.get('stage')} 阶段：{data.get('red_line')}，严禁宣称全市准确率/F1或违法概率。")
@@ -655,6 +767,17 @@ def _discovery(message: str, case_id: str | None, event_id: str | None, trace: l
         ]
         if event.get("has_geometry") is False:
             lines.append("这条事件的 geometry 为空，无法在地图上定位；只能作为“资料缺口”处理。")
+        insar = event.get("insar") or {}
+        if insar:
+            context = event.get("insar_context") or {}
+            baseline = context.get("baseline_days")
+            baseline_text = f"{baseline} 天基线" if baseline else "基线未记录"
+            lines.append(
+                f"InSAR：LOS 年化速率 {_fmt(insar.get('vel_mm_yr'))} mm/yr（{baseline_text}，"
+                f"单轨 {context.get('orbit_direction') or '轨道未记录'}）；"
+                "单轨 LOS 不是垂直沉降，不能直接当作年沉降量，也不能单独证明地下开采，"
+                "需结合采矿许可、历史影像与现场核查。"
+            )
         counter = event.get("counter_evidence") or []
         if counter:
             lines.append("反向证据：" + "；".join(str(item) for item in counter[:4]) + "。")
@@ -706,7 +829,15 @@ def _discovery(message: str, case_id: str | None, event_id: str | None, trace: l
 
     overview = _call(trace, "get_yantai_overview", {}, user)
     region = _region_hint(message)
-    events_result = _call(trace, "list_yantai_events", {"region": region}, user)
+    scope_split = bool(re.search(r"curated|active|冻结|准实时|全量|分列|混算", message, re.I))
+    if scope_split:
+        curated_result = _call(trace, "list_yantai_events",
+                               {"region": region, "scope": "curated"}, user)
+        events_result = _call(trace, "list_yantai_events",
+                              {"region": region, "scope": "active"}, user)
+    else:
+        curated_result = None
+        events_result = _call(trace, "list_yantai_events", {"region": region}, user)
     items = (events_result.get("data") or {}).get("items", []) if events_result.get("ok") else []
     if not events_result.get("ok"):
         return _result(
@@ -714,8 +845,18 @@ def _discovery(message: str, case_id: str | None, event_id: str | None, trace: l
             uncertainty=["没有工具结果，不编造事件。"],
             panel={"map": _map_panel()},
         )
+    active_total = (events_result.get("data") or {}).get("total")
+    if active_total is None:
+        active_total = len(items)
     region_label = {"yantai": "烟台试点", "hengzhou": "横州郁江样区", "all": "烟台+横州"}.get(region, "烟台试点")
-    lines = [f"先说结论：{region_label}当前有 {len(items)} 条事件；先分清“活动判断/合规判断/处置状态”，再决定是否核查。"]
+    lines = [f"先说结论：{region_label}当前激活（active）口径共 {active_total} 条事件；先分清“活动判断/合规判断/处置状态”，再决定是否核查。"]
+    if curated_result is not None and curated_result.get("ok"):
+        curated_total = (curated_result.get("data") or {}).get("total") or 0
+        lines.append(
+            f"口径分列：冻结案（curated）{curated_total} 条；当前激活（active）{active_total} 条"
+            f"（active 已包含冻结案 {curated_total} 条）。"
+            "两类口径必须分列展示，不能相加当作总数。"
+        )
     for event in items:
         lines.append(
             f"- {event.get('id')}｜{event.get('title')}：处置「{event.get('disposition_status')}」，"
@@ -829,6 +970,14 @@ def _compliance(message: str, case_id: str | None, event_id: str | None, trace: 
     else:
         lines.append("结论：现在只能给“合规状态未评估/待补资料”，先补证据，再由法制部门复核。")
     citations = _legal_citations(search.get("data") or {})
+    if checklist.get("ok"):
+        citations.append({
+            "type": "legal-checklist",
+            "id": "get_legal_checklist",
+            "label": "法条来源取证清单（草稿）",
+            "path": "data/legal/knowledge_base.json",
+            "review_status": (checklist.get("data") or {}).get("review_status"),
+        })
     if event:
         citations.append(_event_citation(event))
     return _result(
@@ -1067,12 +1216,18 @@ def _record_run(
 ) -> str | None:
     """把一次 Agent 运行和逐次工具调用落库；失败不阻断回答。"""
     status = "succeeded"
-    if response.get("answer", "").startswith("工作流执行失败"):
+    if response.get("blocked"):
+        status = "blocked"
+    elif response.get("degraded"):
+        status = "degraded"
+    elif response.get("answer", "").startswith("工作流执行失败"):
         status = "failed"
     elif any(not item.get("ok") for item in trace):
         status = "partial"
     run_id = warning_store.record_agent_run(
-        platform="platform-local-workflow",
+        platform=("agentarts-runtime" if response.get("execution_env") == "agentarts_runtime"
+                  else "agentarts-studio-preview" if response.get("execution_env") == "agentarts_studio_preview"
+                  else "platform-local-workflow"),
         status=status,
         application_name="police-rs-agent",
         application_version=os.getenv("POLICE_APP_VERSION", "dev"),
@@ -1110,6 +1265,7 @@ def run_agent(
     case_id: str | None = None,
     event_id: str | None = None,
     session_id: str | None = None,
+    counterfactual: dict[str, Any] | None = None,
 ) -> dict:
     """兼容入口：实际编排在 app/agent_orchestrator.py（多 Agent 黑板 + 门控 + 自检）。"""
     return agent_orchestrator.run(
@@ -1118,6 +1274,7 @@ def run_agent(
         case_id=case_id,
         event_id=event_id,
         session_id=session_id,
+        counterfactual=counterfactual,
     )
 
 
@@ -1141,6 +1298,11 @@ def me(user: dict = Depends(agent_auth)):
         "tools": agent_tools.tool_schemas(),
         "llm_enabled": agent_llm.enabled(),
         "mode": "workflow+llm" if agent_llm.enabled() else "workflow",
+        "execution_env": agent_runtime.execution_env_for_mode(),
+        "runtime_mode": agent_runtime.runtime_mode(),
+        "runtime_policy": agent_runtime.runtime_policy(),
+        "runtime_contract": agent_runtime.runtime_contract(),
+        "runtime_timeout_s": agent_runtime.runtime_timeout_s(),
         "disclaimer": DISCLAIMER,
     }
 
@@ -1224,10 +1386,19 @@ def call_tool(body: ToolIn, user: dict = Depends(agent_auth)):
 
 @router.post("/chat")
 async def chat(body: ChatIn, user: dict = Depends(agent_auth)):
+    outer_timeout = agent_runtime.outer_chat_timeout_s()
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(run_agent, body.message, user, body.case_id, body.event_id, body.session_id),
-            timeout=45,
+            asyncio.to_thread(
+                run_agent,
+                body.message,
+                user,
+                body.case_id,
+                body.event_id,
+                body.session_id,
+                body.counterfactual,
+            ),
+            timeout=outer_timeout,
         )
     except asyncio.TimeoutError as exc:
         raise HTTPException(504, "智能体执行超时；请缩小问题范围或稍后重试") from exc

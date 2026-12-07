@@ -1,8 +1,8 @@
-# 多源 8 槽位架构与 Stage 2 / 模型门禁指标卡（v2.0）
+# 多源 8 槽位架构与 Stage 2 / 模型门禁指标卡（v2.1）
 
 - **doc_id**: `kb-multisource-8slots-v2`
 - **适用范围**: 烟台生态警务多源遥感预警（陆地采矿 + 河道三目标）与广西横州跨区迁移验证
-- **更新日期**: `2026-12-06`
+- **更新日期**: `2026-12-07`
 - **口径声明**: 所有规则评分与排序分均为“未校准排序分”，禁止输出违法概率；缺失槽位或字段表示未取得，禁止补 0。
 
 ---
@@ -11,25 +11,26 @@
 
 | 槽位 ID | 名称与分辨率 | 来源与版本口径 | 当前关键产出与边界 |
 |---|---|---|---|
-| `L1_optical_change` | 光学谐波变化与蚀变层（10–20 m） | GEE `S2_SR_HARMONIZED` + CDSE `Sentinel-2 L2A`（已防 BOA offset 重复扣除） | 29 个陆地候选 + 300 个河道候选；已修复 `observed_at` 未来窗上界 |
-| `L2_dynamic_lulc` | 动态土地覆盖与农田概率（10–20 m） | GEE `GOOGLE/DYNAMICWORLD/V1`（8 AOI 20 m 栅格 `dw_crops_prob.tif` + 29 对象统计） | 仅作 `N01/N02` 农田观测软降权（0.67），不硬删除候选项 |
-| `L3_alphaearth_emb` | 年度卫星表征嵌入（10 m，64 维） | GEE `GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL` | 已有 `ae_cosine_dist` 与 64 维对象均值；`ae_mine_similarity` 待原型库启用 |
-| `L4_sar_insar` | 微波极化与干涉形变（10–20 m） | ASF HyP3 `INSAR_GAMMA`（ASC 171 10 对，5.67 mm/yr） | 21/27 候选有 `F10_disp/F10_ccd`；单轨 LOS 且未做 GACOS/ERA5 大气校正 |
-| `L5_terrain_dem` | 地形坡度与地形位置指数（20 m） | GEE COPERNICUS/DEM + 本地 SRTM 合并栅格（EPSG:32651） | 已回填全部 29 个陆地候选 `slope_deg`（1.18°–7.67°）与 `tpi` |
+| `L1_optical_change` | 光学谐波变化与蚀变层（10–20 m） | GEE `S2_SR_HARMONIZED` + CDSE `Sentinel-2 L2A`（已防 BOA offset 重复扣除） | 当前发布 `yt-nrt-20261207-125935-layers-7642`（2026-12-07 13:00 属性回填再发布；事件 ID 与 127 条构成不变，仅补齐 L2/L3/L5）：`32` 个陆地重算候选（稳定空间哈希 ID，`102.88 ha`，取消 3×3 闭运算；`valid_dates_count` 标 `missing_band_legacy_export`）+ `95` 个河道候选（A2/C2 同斑块 23 对合并，118→95；旧 `300` 条已隔离至 `quarantine_20261203_batch`） |
+| `L2_dynamic_lulc` | 动态土地覆盖与农田概率（10–20 m） | GEE `GOOGLE/DYNAMICWORLD/V1`（8 AOI 20 m 栅格 + 陆地对象 `reduceRegions` 中位数） | 32/32 陆地候选已回填 `dw_crops_p50/dw_bare_p50/dw_built_p50`；仅作 `N01/N02` 农田观测软降权（0.67），不硬删除候选项 |
+| `L3_alphaearth_emb` | 年度卫星表征嵌入（10 m，64 维） | GEE `GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL` | 32/32 陆地候选已回填 `ae_cosine_dist`；`ae_mine_similarity` 待原型库启用 |
+| `L4_sar_insar` | 微波极化与干涉形变（10–20 m） | ASF HyP3 `INSAR_GAMMA`（2025-11-12 至 2026-02-16 8 像对，约 96 天） | `27` 条候选（`23` 条有速率）；`<=2 px` 或 `<180` 天全部标 `low_spatial_support` 且 `F10` 封顶 `0.33`；只写短基线单轨 LOS 视线向速率，禁止写年垂直沉降 |
+| `L5_terrain_dem` | 地形坡度与地形位置指数（20 m） | GEE COPERNICUS/DEM + 本地 SRTM 合并栅格（EPSG:32651） | 32/32 陆地候选已回填 `slope_deg`（0–6.6°）与 `tpi`；`roughness` 缺测保持 null；静态地形先验与动态变化评分分列存放 |
 | `L6_history_night` | 历史老坑本底与夜光异常（~463 m） | NOAA VIIRS DNB 月度产品 | 空壳及未来日期已清理，待简化 `VIIRS`（`cf_cvg >= 3`）重入槽 |
-| `L7_highres_verify` | 高分目视复核与亚米/米级切片（0.31–0.5 m） | Wayback 亚米前后对比目视核验（`labeling_queue_60.csv` / `verified_labels.csv` 已核验 `42` 条：`14` 正 `28` 负，`field_verified=0`） | 已解锁 **M1**；每事件 F07/GF `hr_factors.json` 仍待 `gscloud` 激活 L7 槽位 |
+| `L7_highres_verify` | 高分目视复核与亚米/米级切片（0.31–0.5 m） | Wayback 亚米前后对比目视核验（`labeling_queue_60.csv` / `verified_labels.csv`）；2026-12-06 生成时 `42` 条（`14` 正 `28` 负），方案 1 隔离 `5` 条 2026-12-03 河道负样本后 live `37` 条（`14` 正 `23` 负），`field_verified=0` | 已解锁 **M1**；三层标签 `geomorph_history/window_change/compliance_status` 已回填；每事件 F07/GF `hr_factors.json` 仍待 `gscloud` 激活 L7 槽位 |
 | `L8_permits_boundary` | 采矿权/采砂许可与生态红线边界 | 未接入（`available=false`） | 合规判断严格返回“暂不评估/缺资料”，严禁猜测无证 |
 
 ---
 
 ## 2. 河道三目标通道口径
 
-- 覆盖河段：界河（`jiehe`）、五龙河（`wulonghe`）、大沽夹河（`dagujiahe`）。
-- 最新运行（`as_of=2026-12-03`，`status=accepted`）：共 `300` 条河道候选，分为：
-  - `sand`（河道采砂候选）：`31` 条（局部自适应 CFAR + 水体边界约束）
-  - `encroach`（河道侵占/涉河扰动候选）：`218` 条
-  - `water_anomaly`（水体浊度/光谱异常）：`51` 条
-- 注意：`get_yantai_overview` / `list_yantai_events` 区分 `curated`（人工冻结算例 3 条）与 `active`（人工 3 条 + 当前生效发布 329 条），两类口径禁止混算。
+- 覆盖河段：界河（`jiehe`，当前 `corridor_source=river_line`、观测 `gap`）、五龙河（`wulonghe`，`corridor_source=river_line`、`degraded`）、大沽夹河（`dagujiahe`，`corridor_source=river_line`、`valid`）。
+- 最新发布（`yt-nrt-20261207-125935-layers-7642`，`as_of=2026-12-03`，`status=accepted`）：共 `95` 条河道候选，唯一 ID `95/95`，光谱越界 `0`；A2/C2 同斑块 `23` 对合并（IoU≥0.85）：
+  - `sand`（河道采砂候选）：`39` 条（局部自适应 CFAR + 河段中心线 300 m 走廊约束）
+  - `encroach`（河道侵占/涉河扰动候选）：`37` 条
+  - `water_anomaly`（水体浊度/光谱异常）：`19` 条
+- 旧批次隔离说明：原 2026-12-03 问题批次（`300` 条、含 `197` 条光谱越界与 `7` 对重复 ID）已迁入 `quarantine_20261203_batch`，禁止进入默认展示或 M1 样本池。
+- 注意：`get_yantai_overview` / `list_yantai_events` 区分 `curated`（人工冻结算例 3 条）与 `active`（冻结样区 + 当前活跃发布快照 `127` 条［陆地 `32` + 河道 `95`］，加冻结样例 3 条后 `active_total=130`），两类口径禁止混算。
 
 ---
 
@@ -43,11 +44,45 @@
 
 ---
 
-## 4. 样本门禁（M0 / M1 / M2）定义
+## 4. 样本门禁（M0 / M1 / M2）定义与偏差披露
 
 - **M0（物理机理与分模态规则期）**：`verified_count < 20` 或正/负样本任一类 `< 10`；严禁训练任何监督学习分类器，不报全市准确率/F1。
-- **M1（小样本原型与正则化线性校准期，当前生效 ✅）**：`20 <= total < 100` 且正负各 `>= 10`（或 `field_verified < 30`）；当前 `verified_labels.csv` 已积累 **42 条** Wayback 亚米目视核验样本（`14 positive / 28 negative / 0 field_verified`），**已解锁 M1**。只允许收缩类原型与强 L2 逻辑回归，强制 Spatial Block CV（10 AOI 留一实测：`centroid` `PR-AUC 0.8204 / Top-20 0.7857`；`logistic` `PR-AUC 0.7556 / Top-20 0.7857`），仅用于候选排序与难负样本压制。
-- **M2（物理约束 GBDT + 可解释双轨期）**：`total >= 100` 且 `positives >= 10`、`negatives >= 10` 且 `field_verified >= 30`（必须来自实地/无人机核查）；单调约束 GBDT + SHAP 与物理规则双轨并跑。
+- **M1（小样本原型与正则化线性校准期，当前生效 ✅）**：`20 <= total < 100` 且正负各 `>= 10`（或 `field_verified < 30`）；只允许收缩类原型与强 L2 逻辑回归，强制**分层空间块 CV（整 AOI 留出，每折正负兼备）**，仅用于候选排序与难负样本压制。
+- **M2（物理约束 GBDT + 可解释双轨期）**：`total >= 100`、`field_verified >= 30`、正负各 `>= 10`，且新增三条硬门禁：
+  1. 已知历史点位之外的独立片区正样本占比 `>= 30%`；
+  2. `60` 点位×时相盲测通过（`scripts/yantai_blind60_score.py`）；
+  3. 独立空间留出（栖霞）与未来时间留出（2026 目标窗）报告齐备。
+  缺任一条自动锁在 `M1`；`m2_gate_evidence.json` 只能由评分脚本写入，禁止人工改 `true`。
+
+### 4.1 三层分治标签（2026-12-06 起）
+
+- `geomorph_history`：`present/absent/unknown`，历史地貌矿迹；
+- `window_change`：`change/no_change/unknown`，监测窗内**涉矿**物理变化，**唯一允许的监督目标**；非矿施工/大棚/农事清表记 `no_change`（它们是混淆负样本），避免把通用变化检测误当成盗采识别；
+- `compliance_status`：`permitted/boundary_crossing/unlicensed/unknown`，需执法台账，**禁止作为图像监督标签**；当前 live `37/37` 为 `unknown`（生成时 `42/42`）。
+
+### 4.2 当前 M1 指标与边界（必须与数字一起引用）
+
+| 口径 | 样本 | 折分 | `centroid` | `logistic` | 说明 |
+|---|---|---|---|---|---|
+| 历史探索（2026-12-06 生成时） | `42`（`14` 正 / `28` 负） | 旧 10 折 AOI 留一 | `AP 0.8204`，`P@20 0.55`，`R@20 0.7857` | `AP 0.7556`，`P@20 0.55`，`R@20 0.7857` | **仅作历史对照**；`8/10` 折为单类折，PR-AUC 不可解释 |
+| 历史探索·分层重算 | `42`（`14/28`） | 分层空间 4 折 | `AP 0.8204`，`P@20 0.55`，`R@20 0.7857` | `AP 0.7898`，`P@20 0.55`，`R@20 0.7857` | 每折正负兼备，单类折 `0` |
+| Live（方案 1 隔离河道后） | `37`（`14` 正 / `23` 负） | 分层空间 4 折 | `AP 0.8534`，`P@20 0.60`，`R@20 0.8571` | `AP 0.7942`，`P@20 0.60`，`R@20 0.8571` | 当前门禁读数；仍为 **M1** |
+
+**三项必须同时披露的偏差**：
+
+1. **空间已知点泄漏**：live `14/14` 正样本全部落在 `known_site_ref` 历史点位；仅用“是否落在已知点”二值指示排序，`AP=0.9333`，**高于完整模型**。因此 `AP 0.8534/0.7942` 只能表述为“已知点回顾性探索指标”，不得当作真新增泛化能力。
+2. **独立片区泛化不可计算**：剔除 `known_site_ref` 后，剩余 `22` 条全为负样本（独立正样本 `0`），`out_of_known_sites_ap = null`；这是当前抽样结构的硬边界。
+3. **时相与真值等级偏斜**：`13/14` 正样本摄于 `2023` 年（另 `1` 条五龙河为 `2025`），负样本回溯至 `2009`；`truth_source` 全为 `highres_visual_wayback`，`field_verified=0`，无现场/无人机核验。
+
+> 口径纪律：禁止把 `AP 0.8534/0.7942`、`P@20 0.60`、`R@20 0.8571` 表述为闭环验证、现场确认或全市泛化能力；`M1` 只做排序与难负样本压制，不输出违法概率。
+
+### 4.3 60 点位×时相双盲批次（已生成，待复核）
+
+- 位置：`data/yantai_samples/blind60/`；`60` 个点位×时相任务，三层各 `20`；
+- 空间隔离：距生成时 `42` 条已标注样本 `>=2439 m`，盲点之间 `>=802 m`；栖霞（`qixia`）`20` 个任务为独立空间留出；
+- 时相：`P1` 同季回顾（2023-06→2025-06）、`P2` 未来时间留出（2024-06→2026-06）、`P3` 跨期（2022-09→2025-09）；
+- 复核表不含模型分数、已知点名称、候选排名或抽样层；答案键单独存放；
+- 评分指标：`P@5/P@20/R@20/AP/FP per 100 km²/IoU` 与人工复核中位耗时；通过后才允许写 `m2_gate_evidence.json`。
 
 ---
 

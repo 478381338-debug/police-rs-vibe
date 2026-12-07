@@ -1,12 +1,12 @@
 # 烟台非法采矿遥感预警流水线（mining-watch）
 
 用免费 Sentinel-2 做「上年同期 vs 当期」的裸地指数时序比对，自动输出疑似图斑矢量。
-配套 ZCode Skill：`C:\Users\lenovo\.zcode\skills\mining-watch\SKILL.md`
+配套 ZCode Skill：`F:\ZCodeSkillTools\skills\mining-watch\SKILL.md`
 
 ## 环境
 
 ```bash
-E:\警务遥感\.venv_mw\Scripts\python.exe     # Python 3.12 + rasterio 1.5.2
+F:\警务遥感\.venv_mw\Scripts\python.exe     # Python 3.12 + rasterio 1.5.2
 ```
 
 已装：rasterio / numpy / scipy / shapely / pyproj / matplotlib / pandas / geopandas / pyyaml。
@@ -42,7 +42,7 @@ cd /e/警务遥感
 ## 目录结构
 
 ```
-E:\警务遥感\
+F:\警务遥感\
 ├── config_yantai.yaml        正式配置：时段、阈值、7 个重点区域
 ├── config_smoke.yaml         冒烟测试配置：小范围、单景
 ├── run.py                    一键入口 / 分阶段执行

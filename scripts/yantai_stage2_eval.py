@@ -498,6 +498,23 @@ def _topk_recall(items: list[dict], k: int, radius_m: float,
             1 for match in evaluated
             if match["topk_centroid_distance_m"] is not None
             and match["topk_centroid_distance_m"] <= radius)
+    # 单日窗口不适用时，另算“全年多景轨（存量老坑）”召回，不与单日分母混算。
+    annual_matches = []
+    for site in KNOWN_SITES:
+        if not _site_active(site, activity, None):
+            annual_matches.append({"site": site["id"], "status": "not_applicable"})
+            continue
+        best_top = _nearest(ranked_top, site)
+        top_distance = _match_distance(best_top)
+        annual_matches.append({
+            "site": site["id"],
+            "status": "evaluated",
+            "recalled": bool(top_distance is not None and top_distance <= radius_m),
+            "topk_rank": best_top["rank"] if best_top else None,
+            "topk_distance_m": top_distance,
+        })
+    annual_evaluated = [item for item in annual_matches
+                        if item["status"] == "evaluated"]
     return {
         "k": k,
         "radius_m": radius_m,
@@ -514,6 +531,16 @@ def _topk_recall(items: list[dict], k: int, radius_m: float,
         "by_radius": by_radius,
         "by_radius_centroid": by_radius_centroid,
         "sites": matches,
+        "annual": {
+            "target_date": None,
+            "basis": "annual_positive 多景轨（存量老坑，不受单日窗口限制）",
+            "k": k,
+            "radius_m": radius_m,
+            "evaluated": len(annual_evaluated),
+            "not_applicable": len(annual_matches) - len(annual_evaluated),
+            "recalled": sum(1 for item in annual_evaluated if item["recalled"]),
+            "sites": annual_matches,
+        },
         "top_ids": [item.get("id") for item in ranked_top],
     }
 
@@ -614,6 +641,11 @@ def evaluate(baseline: list[dict], harmonic: list[dict], k: int, radius_m: float
                   "area_ha": harm_summary["a_control_area_ha"]},
         "degraded_aoi": "A_control" in degraded,
         "fallback_aoi": "A_control" in fallback,
+        "low_sample_variance": base_summary["a_control_count"] < 5,
+        "low_sample_variance_note": (
+            "单季基线 A_control 候选 <5 条，面积比值受单图斑波动支配；"
+            "结论以跨季汇总降幅为准。"
+            if base_summary["a_control_count"] < 5 else None),
     }
     redundancy = {
         "total": {
@@ -743,12 +775,16 @@ def aggregate_reports(paths: list[Path]) -> dict:
         total = (redundancy.get("total") or {})
         recall = (checks.get("known_sites_topk_recall_100pct") or {}).get(
             "value") or {}
+        annual = recall.get("annual") or {}
         sanity = (checks.get("physical_sanity") or {}).get("value") or {}
         row = {
             "date": date,
             "report": str(report_path),
             "control_area": control.get("area"),
             "control_count": control.get("count"),
+            "control_before": control.get("before"),
+            "control_after": control.get("after"),
+            "control_low_sample_variance": bool(control.get("low_sample_variance")),
             "net_area": net.get("area"),
             "net_count": net.get("count"),
             "total_area": total.get("area"),
@@ -756,6 +792,8 @@ def aggregate_reports(paths: list[Path]) -> dict:
             "recall_recalled": recall.get("recalled"),
             "recall_evaluated": recall.get("evaluated"),
             "recall_by_radius": recall.get("by_radius"),
+            "recall_annual_evaluated": annual.get("evaluated"),
+            "recall_annual_recalled": annual.get("recalled"),
             "physical_violations": (
                 (sanity.get("baseline") or {}).get("violations", 0)
                 + (sanity.get("harmonic") or {}).get("violations", 0)),
@@ -778,6 +816,39 @@ def aggregate_reports(paths: list[Path]) -> dict:
 
     def _values(key: str) -> list[float]:
         return [row[key] for row in rows if row[key] is not None]
+
+    # 跨季汇总降幅：先累加分子分母再算比值，避免单季 1 图斑把均值拉偏。
+    pooled_before_count = sum(
+        float((row["control_before"] or {}).get("count") or 0) for row in rows)
+    pooled_after_count = sum(
+        float((row["control_after"] or {}).get("count") or 0) for row in rows)
+    pooled_before_area = sum(
+        float((row["control_before"] or {}).get("area_ha") or 0) for row in rows)
+    pooled_after_area = sum(
+        float((row["control_after"] or {}).get("area_ha") or 0) for row in rows)
+    annual_evaluated = sum(int(row.get("recall_annual_evaluated") or 0)
+                           for row in rows)
+    annual_recalled = sum(int(row.get("recall_annual_recalled") or 0)
+                          for row in rows)
+    control_pooled = {
+        "dates": len(rows),
+        "before": {"count": pooled_before_count, "area_ha": round(pooled_before_area, 4)},
+        "after": {"count": pooled_after_count, "area_ha": round(pooled_after_area, 4)},
+        "area": _zero_aware_reduction(pooled_before_area, pooled_after_area),
+        "count": _zero_aware_reduction(pooled_before_count, pooled_after_count),
+        "low_sample_variance_dates": [
+            row["date"] for row in rows if row.get("control_low_sample_variance")],
+        "note": "跨季汇总降幅=累计基线/累计谐波后再取比值；单季 <5 条基线候选标 low_sample_variance。",
+    }
+    annual_recall = {
+        "evaluated": annual_evaluated,
+        "recalled": annual_recalled,
+        "dates": [row["date"] for row in rows
+                  if (row.get("recall_annual_evaluated") or 0) > 0],
+        "note": ("逐日年度轨：按 annual_positive 计，不与单日窗口分母混算。"
+                 "空间留出日期若不覆盖 mining_belt，年度轨为 0 属 AOI 未覆盖，"
+                 "不代表模型失败；以 --annual-report 的全年多景轨 annual_track 为准。"),
+    }
 
     worst_net = min(rows, key=lambda row: (row["net_area"]
                                            if row["net_area"] is not None
@@ -813,6 +884,8 @@ def aggregate_reports(paths: list[Path]) -> dict:
             "control_area_value": worst_control["control_area"],
         },
         "valid_ratio_matrix": valid_matrix,
+        "control_pooled": control_pooled,
+        "annual_recall": annual_recall,
         "checks_pass_counts": pass_counts,
         "checks_applicable_counts": applicable_counts,
         "checks_all_pass": {
@@ -827,6 +900,8 @@ def main() -> int:
     parser.add_argument("--harmonic-run", type=Path, default=None)
     parser.add_argument("--aggregate", default=None,
                         help="逗号分隔的 report 目录/JSON，跨季汇总")
+    parser.add_argument("--annual-report", type=Path, default=None,
+                        help="全年多景轨 recall-only report，并入汇总的 annual_track")
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--match-radius-m", type=float, default=500.0)
     parser.add_argument("--activity", type=Path, default=None,
@@ -844,6 +919,11 @@ def main() -> int:
         if not paths:
             raise SystemExit("--aggregate 为空")
         report = aggregate_reports(paths)
+        if args.annual_report:
+            annual = json.loads(args.annual_report.read_text(encoding="utf-8"))
+            annual_recall = annual.get("recall") or annual
+            annual_recall["source_report"] = str(args.annual_report)
+            report["annual_track"] = annual_recall
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "aggregate.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

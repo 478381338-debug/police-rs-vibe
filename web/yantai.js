@@ -240,12 +240,21 @@
   function showEvent(event) {
     state.selected = event;
     const imgs = event.images || {};
-    const imageHtml = Object.keys(imgs).length ? `
+    const hasImgs = !!(imgs.before || imgs.after || imgs.overlay);
+    const imageHtml = hasImgs ? `
       <div class="yt-images">
         ${imgs.before ? `<figure><img src="${esc(imgs.before)}" alt="基线影像"><figcaption>基线 · ${esc(event.baseline_at || "未取得")}</figcaption></figure>` : ""}
         ${imgs.after ? `<figure><img src="${esc(imgs.after)}" alt="当期影像"><figcaption>当期 · ${esc(event.observed_at || "未取得")}</figcaption></figure>` : ""}
         ${imgs.overlay ? `<figure class="yt-single"><img src="${esc(imgs.overlay)}" alt="检测叠加"><figcaption>检测叠加 · 候选框为算法结果，需人工复核</figcaption></figure>` : ""}
       </div>` : "";
+    const imageGapHtml = (!hasImgs && imgs.status === "gap")
+      ? `<div class="yt-note"><strong>影像清单：</strong>缺口 · ${esc(imgs.gap_reason || "未回传逐景 scene_id")}${(imgs.scene_ids && imgs.scene_ids.length) ? `；引用场景 ${imgs.scene_ids.map(esc).join("、")}` : ""}</div>`
+      : "";
+    const degraded = (event.data_quality_tags || []).includes(
+      "degraded_threshold_mismatch_pending_recompute");
+    const degradedHtml = degraded
+      ? `<div class="yt-warnbox"><strong>口径提示：</strong>口径待重算退化样本 · ${esc((event.degradation || {}).area_basis || "")}；valid_dates_count 不可用（旧 9 波段导出未含该波段）。</div>`
+      : "";
     const review = event.review ? `
       <div class="yt-reviewed">已记录：${esc(event.review.decision)} · ${esc(event.review.reviewer)} · ${esc(event.review.reviewed_at)}
         ${event.review.note ? `<br>${esc(event.review.note)}` : ""}</div>` : "";
@@ -257,6 +266,8 @@
       <div class="yt-note"><strong>活动解释：</strong>${esc(event.activity_note)}</div>
       <div class="yt-warnbox"><strong>合规边界：</strong>${esc(event.compliance_note)}</div>
       ${imageHtml}
+      ${imageGapHtml}
+      ${degradedHtml}
       <div class="yt-note"><strong>限制：</strong>${(event.limitations || []).map(esc).join("；")}</div>
       ${review}
       <div class="yt-note"><strong>研判记录（写入本地）：</strong></div>

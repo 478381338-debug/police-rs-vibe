@@ -312,6 +312,23 @@ def demo_login(body: DemoLoginIn, request: Request, response: Response):
     return {"ok": True, "user": user, "expires_at": expires}
 
 
+@router.post("/auth/agent-auto-login")
+def agent_auto_login(request: Request, response: Response):
+    """内部部署免密进入智能体；仅在 POLICE_AGENT_NO_PASSWORD=1 时启用。"""
+    if os.getenv("POLICE_AGENT_NO_PASSWORD", "0").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise HTTPException(403, "未开启智能体免密进入")
+    username = os.getenv("POLICE_AGENT_AUTO_USER", "commander").strip() or "commander"
+    user = store.user_by_username(username)
+    if not user:
+        raise HTTPException(503, f"免密账号 {username} 不存在或已停用")
+    token, expires = store.create_session(user["id"], request.headers.get("user-agent"))
+    _set_session_cookie(response, request, token)
+    with store.write_conn() as conn:
+        store.audit(conn, user, "agent_auto_login", "user", str(user["id"]), {"mode": "no_password"})
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "user": user, "expires_at": expires}
+
+
 @router.post("/auth/logout")
 def logout(request: Request, response: Response):
     user = optional_user(request)

@@ -1,0 +1,646 @@
+{
+  "release": "yt-nrt-20261206-211518-layers-clean",
+  "as_of": "2026-12-03",
+  "scene_count": 0,
+  "counts": {
+    "candidates": 150,
+    "events": 150,
+    "synced_events": 100,
+    "observations": 3
+  },
+  "slots": [
+    "L1_optical_change",
+    "L2_dynamic_lulc",
+    "L3_alphaearth_emb",
+    "L4_sar_insar",
+    "L5_terrain_dem"
+  ],
+  "gate_ok": true,
+  "warnings": 0,
+  "areas": {
+    "mining": {
+      "n": 32,
+      "unique_ids": 32,
+      "sum_ha_not_union": 102.88,
+      "largest": [
+        "GEE-L-longkou-00018",
+        37.16
+      ],
+      "invalid": 0,
+      "max_abs_error_m2": 2.9621878638863564e-07,
+      "status": {
+        "degraded": 32
+      },
+      "priority": {
+        "P3": 32
+      },
+      "labels": {
+        "露天采矿/堆场": 32
+      }
+    },
+    "river": {
+      "n": 118,
+      "unique_ids": 118,
+      "sum_ha_not_union": 52.48,
+      "largest": [
+        "RIV-DAGUJIAHE-ENC-20261203-0038",
+        21.16
+      ],
+      "invalid": 0,
+      "max_abs_error_m2": 3.323657438158989e-07,
+      "status": {
+        "degraded": 2,
+        "valid": 116
+      },
+      "priority": {
+        "P2": 118
+      },
+      "labels": {
+        "河道采砂": 39,
+        "河道侵占": 37,
+        "水体扰动/水色异常": 42
+      }
+    }
+  },
+  "compliance": {
+    "暂不评估（资料未取得）": 150
+  },
+  "missing_images": 0,
+  "missing_baseline": 0,
+  "land_alarm_equals_valid": 0,
+  "river": {
+    "observations": {
+      "jiehe": {
+        "corridor_source": "river_line",
+        "status": "gap",
+        "source_mode": "no_data",
+        "source": "cdse",
+        "valid_ratio": 0.0,
+        "target_scenes": [
+          "S2B_MSIL2A_20261203T024059_N0513_R089_T51STB_20261203T041147"
+        ],
+        "baseline_scenes": [
+          "S2B_MSIL2A_20251121T024919_N0511_R132_T51STB_20251121T044654",
+          "S2C_MSIL2A_20251126T025041_N0511_R132_T51STB_20251126T064410"
+        ]
+      },
+      "wulonghe": {
+        "corridor_source": "river_line",
+        "status": "degraded",
+        "source_mode": "optical_only",
+        "source": "cdse",
+        "valid_ratio": 0.409,
+        "target_scenes": [
+          "S2B_MSIL2A_20261203T024059_N0513_R089_T51STB_20261203T041147"
+        ],
+        "baseline_scenes": [
+          "S2B_MSIL2A_20251128T023939_N0511_R089_T51STB_20251128T040154",
+          "S2B_MSIL2A_20251218T024029_N0511_R089_T51STB_20251218T040730"
+        ]
+      },
+      "dagujiahe": {
+        "corridor_source": "river_line",
+        "status": "valid",
+        "source_mode": "optical_only",
+        "source": "cdse",
+        "valid_ratio": 0.9992,
+        "target_scenes": [
+          "S2B_MSIL2A_20261203T024059_N0513_R089_T51SUB_20261203T041147"
+        ],
+        "baseline_scenes": [
+          "S2B_MSIL2A_20251128T023939_N0511_R089_T51SUB_20251128T040154",
+          "S2B_MSIL2A_20251218T024029_N0511_R089_T51SUB_20251218T040730"
+        ]
+      }
+    },
+    "metrics": {
+      "delta_ndvi": {
+        "n": 53,
+        "out_of_range": 0,
+        "min": -0.344,
+        "max": 0.2542
+      },
+      "delta_bsi": {
+        "n": 53,
+        "out_of_range": 0,
+        "min": -0.0909,
+        "max": 0.2141
+      },
+      "delta_ndbi": {
+        "n": 37,
+        "out_of_range": 0,
+        "min": -0.289,
+        "max": 0.243
+      },
+      "ndvi_water": {
+        "n": 12,
+        "out_of_range": 0,
+        "min": 0.1325,
+        "max": 0.2574
+      }
+    },
+    "targets": {
+      "sand": 39,
+      "encroach": 37,
+      "water_anomaly": 42
+    },
+    "flagged": 0,
+    "flagged_by_target": {},
+    "duplicates": {}
+  },
+  "insar": {
+    "n": 23,
+    "n_scored": 23,
+    "strong": 0,
+    "at_most_two_pixels_strong": 0
+  },
+  "m1": {
+    "counts": {
+      "total": 37,
+      "positives": 14,
+      "negatives": 23,
+      "field_verified": 0,
+      "independent_positives": 0,
+      "known_site_positives": 14,
+      "provenance_unknown_positives": 0,
+      "window_change_unknown": 0,
+      "blind_test_passed": false,
+      "holdout_reported": false,
+      "independent_positive_ratio": 0.0
+    },
+    "years": {
+      "positive/2023": 13,
+      "positive/2025": 1,
+      "negative/2022": 9,
+      "negative/2025": 10,
+      "negative/2023": 2,
+      "negative/2021": 1,
+      "negative/2009": 1
+    },
+    "strata": {
+      "known_site_ref/positive": 14,
+      "land_gee_candidate/negative": 16,
+      "known_site_ref/negative": 1,
+      "a_control_neg_ref/negative": 6
+    },
+    "reviewer_keys": 1,
+    "duplicate_river_keys": [],
+    "source_only_ap": 0.9333333333333333,
+    "single_class_folds": 0,
+    "cv_folds": 4,
+    "all_samples_retrospective_ap": {
+      "centroid": 0.8534448268940751,
+      "logistic": 0.7941838860223376
+    },
+    "out_of_known_sites_ap": null,
+    "out_of_known_sites_note": "14/14 正样本均落在已知历史点位，剔除已知点后无正样本，真新增泛化 AP 不可计算；现有 AP 只能作为回顾性探索指标。",
+    "features": [
+      "area_ha",
+      "bsi_b0",
+      "bsi_amp",
+      "bsi_rmad",
+      "ndvi_b0",
+      "ndvi_amp",
+      "ndvi_rmad",
+      "dw_crops_prob",
+      "slope_deg",
+      "tpi_m",
+      "wc_is_bare_or_built",
+      "wc_is_cropland"
+    ],
+    "models": {
+      "centroid": {
+        "hits": 12,
+        "p20": 0.6,
+        "r20": 0.8571428571428571,
+        "project_ap": 0.8534448268940751,
+        "sklearn_ap": 0.8534448268940749,
+        "diagnostic_ap": {
+          "spectral": 0.9175487419848322,
+          "context": 0.4697819840732269
+        }
+      },
+      "logistic": {
+        "hits": 12,
+        "p20": 0.6,
+        "r20": 0.8571428571428571,
+        "project_ap": 0.7941838860223376,
+        "sklearn_ap": 0.7941838860223376,
+        "diagnostic_ap": {
+          "spectral": 0.860458860577724,
+          "context": 0.3051134455447851
+        }
+      }
+    }
+  },
+  "stage2": {
+    "net_area": {
+      "2025-05-20": 0.7262,
+      "2025-06-11": 0.149,
+      "2025-10-27": 0.5115
+    },
+    "tested_sites": 0,
+    "shallow_dates": [
+      "2025-01-10",
+      "2025-07-24"
+    ],
+    "holdout_baseline_counts": {
+      "2025-04-25": 0,
+      "2025-09-07": 0
+    }
+  },
+  "cloud_preview_log": {
+    "n": 18,
+    "strict": 17,
+    "failed": [
+      "E07"
+    ],
+    "p50": 20.785,
+    "p95_nearest_rank": 27.35,
+    "gt20s": 10
+  },
+  "gee_rasters": {
+    "20261203_land_raster_laizhou.tif": {
+      "shape": [
+        1146,
+        1146
+      ],
+      "crs": "EPSG:32651",
+      "res": [
+        20.0,
+        20.0
+      ],
+      "dtype": "float32",
+      "nodata": null,
+      "bands": [
+        {
+          "n": 1217661,
+          "min": 0.0,
+          "max": 153.0
+        },
+        {
+          "n": 143228,
+          "min": 0.0,
+          "max": 695.0
+        },
+        {
+          "n": 1217661,
+          "min": -0.9070781469345093,
+          "max": 0.9866254925727844
+        },
+        {
+          "n": 1217661,
+          "min": -1.126936435699463,
+          "max": 0.9203568696975708
+        },
+        {
+          "n": 1219248,
+          "min": -0.5256624817848206,
+          "max": 1.0
+        },
+        {
+          "n": 1219248,
+          "min": -1.0,
+          "max": 1.0
+        },
+        {
+          "n": 1219248,
+          "min": -0.7503267526626587,
+          "max": 0.0
+        },
+        {
+          "n": 1219248,
+          "min": -1.0,
+          "max": 0.6889204978942871
+        },
+        {
+          "n": 1219248,
+          "min": 0.0,
+          "max": 37.0
+        }
+      ]
+    },
+    "20261203_land_raster_longkou.tif": {
+      "shape": [
+        1141,
+        1133
+      ],
+      "crs": "EPSG:32651",
+      "res": [
+        20.0,
+        20.0
+      ],
+      "dtype": "float32",
+      "nodata": null,
+      "bands": [
+        {
+          "n": 1178580,
+          "min": 0.0,
+          "max": 144.0
+        },
+        {
+          "n": 139811,
+          "min": 0.0,
+          "max": 695.0
+        },
+        {
+          "n": 1178580,
+          "min": -0.8289682865142822,
+          "max": 1.1259956359863281
+        },
+        {
+          "n": 1178580,
+          "min": -1.3528213500976562,
+          "max": 0.8172752857208252
+        },
+        {
+          "n": 1179045,
+          "min": -0.47867733240127563,
+          "max": 1.0
+        },
+        {
+          "n": 1179045,
+          "min": -1.0,
+          "max": 0.9441189765930176
+        },
+        {
+          "n": 1179045,
+          "min": -1.0,
+          "max": 0.0
+        },
+        {
+          "n": 1179045,
+          "min": -1.0,
+          "max": 1.0
+        },
+        {
+          "n": 1179045,
+          "min": 0.0,
+          "max": 11.776371955871582
+        }
+      ]
+    },
+    "20261203_land_raster_p07_pilot.tif": {
+      "shape": [
+        286,
+        276
+      ],
+      "crs": "EPSG:32651",
+      "res": [
+        20.0,
+        20.0
+      ],
+      "dtype": "float32",
+      "nodata": null,
+      "bands": [
+        {
+          "n": 78891,
+          "min": 0.0,
+          "max": 94.0
+        },
+        {
+          "n": 8811,
+          "min": 0.0,
+          "max": 695.0
+        },
+        {
+          "n": 78891,
+          "min": -0.40971484780311584,
+          "max": 0.9255408048629761
+        },
+        {
+          "n": 78891,
+          "min": -0.9576881527900696,
+          "max": 0.38984543085098267
+        },
+        {
+          "n": 78891,
+          "min": -0.27095359563827515,
+          "max": 0.9690949320793152
+        },
+        {
+          "n": 78891,
+          "min": -0.8103448152542114,
+          "max": 0.8086587190628052
+        },
+        {
+          "n": 78891,
+          "min": -0.693504273891449,
+          "max": -0.007655331864953041
+        },
+        {
+          "n": 78891,
+          "min": -0.8107852935791016,
+          "max": 0.48767682909965515
+        },
+        {
+          "n": 78891,
+          "min": 0.0,
+          "max": 3.6351850032806396
+        }
+      ]
+    },
+    "20261203_land_raster_penglai.tif": {
+      "shape": [
+        1137,
+        1128
+      ],
+      "crs": "EPSG:32651",
+      "res": [
+        20.0,
+        20.0
+      ],
+      "dtype": "float32",
+      "nodata": null,
+      "bands": [
+        {
+          "n": 751879,
+          "min": 0.0,
+          "max": 257.0
+        },
+        {
+          "n": 79103,
+          "min": 0.0,
+          "max": 700.0
+        },
+        {
+          "n": 751879,
+          "min": -1.1889963150024414,
+          "max": 0.981616199016571
+        },
+        {
+          "n": 751879,
+          "min": -1.0962791442871094,
+          "max": 1.266953706741333
+        },
+        {
+          "n": 753122,
+          "min": -0.4287306070327759,
+          "max": 1.0
+        },
+        {
+          "n": 753122,
+          "min": -1.0,
+          "max": 1.0
+        },
+        {
+          "n": 753122,
+          "min": -1.0,
+          "max": 0.0
+        },
+        {
+          "n": 753122,
+          "min": -1.0,
+          "max": 1.0
+        },
+        {
+          "n": 753122,
+          "min": 0.0,
+          "max": 9.17391300201416
+        }
+      ]
+    },
+    "20261203_land_raster_qixia.tif": {
+      "shape": [
+        1136,
+        1135
+      ],
+      "crs": "EPSG:32651",
+      "res": [
+        20.0,
+        20.0
+      ],
+      "dtype": "float32",
+      "nodata": null,
+      "bands": [
+        {
+          "n": 1282202,
+          "min": 0.0,
+          "max": 294.0
+        },
+        {
+          "n": 203489,
+          "min": 0.0,
+          "max": 700.0
+        },
+        {
+          "n": 1282202,
+          "min": -0.928391695022583,
+          "max": 0.9633896350860596
+        },
+        {
+          "n": 1282202,
+          "min": -1.162958025932312,
+          "max": 0.7093701362609863
+        },
+        {
+          "n": 1283112,
+          "min": -0.44837671518325806,
+          "max": 0.8857142925262451
+        },
+        {
+          "n": 1283112,
+          "min": -1.0,
+          "max": 0.857335090637207
+        },
+        {
+          "n": 1283112,
+          "min": -0.8135376572608948,
+          "max": -0.0028749401681125164
+        },
+        {
+          "n": 1283112,
+          "min": -0.8045112490653992,
+          "max": 0.7052177786827087
+        },
+        {
+          "n": 1283112,
+          "min": 0.0,
+          "max": 6.210526466369629
+        }
+      ]
+    },
+    "20261203_land_raster_zhaoyuan.tif": {
+      "shape": [
+        1137,
+        1006
+      ],
+      "crs": "EPSG:32651",
+      "res": [
+        20.0,
+        20.0
+      ],
+      "dtype": "float32",
+      "nodata": null,
+      "bands": [
+        {
+          "n": 1139104,
+          "min": 0.0,
+          "max": 167.0
+        },
+        {
+          "n": 133630,
+          "min": 0.0,
+          "max": 700.0
+        },
+        {
+          "n": 1139104,
+          "min": -0.9441429376602173,
+          "max": 0.9145227074623108
+        },
+        {
+          "n": 1139104,
+          "min": -0.613165557384491,
+          "max": 1.0
+        },
+        {
+          "n": 1139294,
+          "min": -0.6764705777168274,
+          "max": 1.0
+        },
+        {
+          "n": 1139294,
+          "min": -1.0,
+          "max": 1.0
+        },
+        {
+          "n": 1139294,
+          "min": -1.0,
+          "max": -0.0005053057102486491
+        },
+        {
+          "n": 1139294,
+          "min": -1.0,
+          "max": 1.0
+        },
+        {
+          "n": 1139294,
+          "min": 0.0,
+          "max": 6.916884899139404
+        }
+      ]
+    }
+  },
+  "sha256": {
+    "data/yantai_releases/yt-nrt-20261206-211518-layers-clean/manifest.json": "6edcaeddf4d684c986de2fb681d0d3a068208526d798181ae0b43cd4a28e720f",
+    "data/yantai_releases/yt-nrt-20261206-211518-layers-clean/events_snapshot.json": "96803f3a14d9e9c63f7c92be601efab755618af3a9a456c0d0e77c26e26cf965",
+    "data/yantai_releases/yt-nrt-20261206-211518-layers-clean/gate_report.json": "6cb05c0944802cf6b5b37aeadcc6dd0c5d0ae2ade128a705ab4bedacebd7c7ca",
+    "data/yantai_layers/L1_optical_change/20261206-211518-earth-search-5564/candidates_river.geojson": "6ace958cd36966ced207d327f7e133f14ac8e5565082f42bd9327edaf026c369",
+    "data/yantai_layers/L1_optical_change/20261206-211518-earth-search-5564/candidates_land.geojson": "f141ebd8c1776559ebd503817b26ddd6c43354c49adb5fb4e36a4527662e309e",
+    "data/yantai_river/nrt_latest/manifest.json": "f592b8f79484301f129f5fd04d02d6bfc3732c463aa1753290e9c50944546387",
+    "data/yantai_samples/labeling_queue_60.csv": "09895c93a26624c2622d8475920c952331f0a03529045d3577ea3f14c871f932",
+    "data/yantai_samples/verified_labels.csv": "187823b20fe831b9bd7a9c78043a78aa34905bd254e85f30a84181d5e46ed580",
+    "data/yantai_samples/features_m1.csv": "fcfeccb2b8be568a0e865426d264375d9e6b8001d23b731cd9e148613ae3cc26",
+    "mining_watch/model_stage.py": "a2620bffedb5299c8fcb7b01994d6e2b463626dfe95307d1853fce5270415a66",
+    "data/yantai_stage2/dev_nogate_aggregate/aggregate.json": "2d8b55de2ac9aa734ffdcb687c3436889ea9828cf3d7902247def2a070676fa7",
+    "data/yantai_stage2/holdout_nogate_20250425/2025-04-25/report/report.json": "0561c8e1ed6a2599e2cd24f5198fed952f81acda591bce7a1752354a8a9b470e",
+    "data/yantai_stage2/holdout_nogate_20250907/2025-09-07/report/report.json": "4501081a238fcae182f7b3d31eaba79fab9df298fd947d8204ea5009c9e3d0af",
+    "docs/比赛方案/评测/cloud_eval_C3_2026-12-06T07-24-36Z.json": "5d8af8df1ff835db93ecce540accc7ac91302be6b89c396d543570583cb66dae",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_laizhou.tif": "7b901d7aa024f84ac893498b3814daebae7adea9bb2d6e0d796d740ae657fe1d",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_longkou.tif": "c03f99dd7701542c3a06c5495fbc8d46b2f0800f0d73ba634032136d9cc712e8",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_p07_pilot.tif": "fbcdf9b291a1b0fc56dc208a1eee634fcbcf9705231a15e3394fe730b4a3b3a2",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_penglai.tif": "8fced67042c87e2c9d67f00b5b6c22c42bad24b3f661b02f041d0b7cc706b7a9",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_qixia.tif": "3e1589615316f77c4c4f500b18a495a5d8dc4a2bc0c32525bb74182377f07aca",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_zhaoyuan.tif": "4961c9bafe76e93ca01c8fc428c799875d358ce0127e6a64d401557cb4851ce7"
+  }
+}

@@ -204,8 +204,18 @@ def _sample_candidates(candidates_path: Path, velocity: np.ndarray,
                 # 图斑内没有任何有限相干像元，无法评估；不生成无相干数的 F10 条目。
                 continue
         vel_med = float(np.median(vel)) if vel.size else None
-        strength, note = multisource.strength_from_velocity(vel_med, coh,
-                                                            coherence_min=COHERENCE_MIN)
+        valid_pixel_count = int(vel.size)
+        span_days = None
+        try:
+            if (meta or {}).get("baseline_days") is not None:
+                span_days = float(meta["baseline_days"])
+        except (TypeError, ValueError):
+            span_days = None
+        low_support = (valid_pixel_count <= 2 or
+                       (span_days is not None and span_days < 180.0))
+        strength, note = multisource.strength_from_velocity(
+            vel_med, coh, coherence_min=COHERENCE_MIN,
+            valid_pixel_count=valid_pixel_count, span_days=span_days)
         d1: dict | None = None
         d2: dict | None = None
         f10_ccd = None
@@ -229,10 +239,18 @@ def _sample_candidates(candidates_path: Path, velocity: np.ndarray,
                 "env_decorrelation": dual["d2_env_decorrelation"],
             }
             # D2 局地失相干单独作为 F10_ccd；无 pre-event 相干时保持 null。
-            f10_ccd = "local_ccd" if dual["d2_ccd"] else None
+            f10_ccd = (None if low_support else
+                       ("local_ccd" if dual["d2_ccd"] else None))
         items.append({
             "event_id": event_id,
             "area_pixels": int(inside.sum()),
+            "valid_pixel_count": valid_pixel_count,
+            "span_days": span_days,
+            "low_spatial_support": low_support,
+            "velocity_semantics": (
+                "短基线 LOS 视线向位移速率估算（非年垂直沉降）"
+                if low_support or (span_days is not None and span_days < 365)
+                else "年化 LOS 视线向速率（非垂直沉降）"),
             "vel_mm_yr": None if vel_med is None else round(vel_med, 3),
             "coherence": None if coh is None else round(coh, 3),
             "single_period_mm": None,

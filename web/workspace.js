@@ -517,7 +517,7 @@
           <div><span>建议下一步</span>${actions ? `<ul class="mini-list">${actions}</ul>` : "<b>无</b>"}</div>
         </div>
         <p class="empty-small">案件状态与事件状态分开保存；现场复核结论通过审核员反馈写回事件，不自动改写遥感活动判断。</p>
-        <a class="btn btn-ghost btn-sm" href="/yantai">打开烟台专题</a>`;
+        <a class="btn btn-ghost btn-sm" href="/yantai?event_id=${encodeURIComponent(c.warning_event_id)}">返回来源事件与辅助判读</a>`;
     } catch (err) {
       box.innerHTML = `<p class="empty-small">事件详情读取失败：${esc(err.message)}</p>`;
     }

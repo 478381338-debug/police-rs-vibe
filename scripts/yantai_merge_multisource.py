@@ -35,9 +35,16 @@ if str(ROOT) not in sys.path:
 
 from mining_watch import evidence as evidence_mod  # noqa: E402
 from mining_watch import factor_mapper  # noqa: E402
+from mining_watch import land_thresholds  # noqa: E402
 from mining_watch import layer_features  # noqa: E402
 from mining_watch import multisource  # noqa: E402
 from mining_watch import scenario_router  # noqa: E402
+
+LAND_THR = land_thresholds.load()
+BASELINE_START = str(LAND_THR["baseline_start"])
+BASELINE_END = str(LAND_THR["baseline_end"])
+TARGET_START = str(LAND_THR["target_start"])
+SCENE_MATCH_DAYS = 7
 
 GEE_BASE = ROOT / "data" / "yantai_gee"
 CDSE_BASE = ROOT / "data" / "yantai_cdse"
@@ -60,6 +67,12 @@ FAMILY_SOURCE = {
     "T": "GEE VIIRS DNB 月度",
     "C": "许可/边界资料（未取得）",
     "H": "人工核验（未取得）",
+}
+# 河道三目标分别映射领域标签，禁止统一覆写为“河道采砂”。
+RIVER_TARGET_LABELS = {
+    "sand": "河道采砂",
+    "encroach": "河道侵占",
+    "water_anomaly": "水体扰动/水色异常",
 }
 
 
@@ -94,6 +107,13 @@ def _layer_payload(layers: dict, slot_id: str, filename: str) -> dict:
 def _features(path: Path) -> list[dict]:
     data = multisource.read_json(path, {})
     return data.get("features") or []
+
+
+def _features_observations(gee_dir: Path | None) -> list[dict]:
+    if gee_dir is None:
+        return []
+    payload = multisource.read_json(gee_dir / "river_observations.json", {})
+    return multisource.normalize_river_observation(payload).get("segments") or []
 
 
 def _viirs_by_event(path: Path) -> dict[str, dict]:
@@ -192,9 +212,96 @@ def _aoi_types() -> dict[str, str]:
     return _AOI_TYPES_CACHE
 
 
+def _first_date(text: Any) -> str | None:
+    import re
+
+    match = re.search(r"(\d{4}-\d{2}-\d{2})", str(text or ""))
+    return match.group(1) if match else None
+
+
+def _scene_index(observations: list[dict] | None) -> dict[str, dict[str, list[str]]]:
+    """segment_id → {date: [scene_id,...]}，用于给河道事件挂真实影像 ID。"""
+    index: dict[str, dict[str, list[str]]] = {}
+    for segment in observations or []:
+        seg_id = str(segment.get("id") or segment.get("name") or "")
+        if not seg_id:
+            continue
+        for obs in segment.get("observations") or []:
+            date = str(obs.get("date") or "")[:10]
+            scene_id = obs.get("scene_id")
+            if not date or not scene_id:
+                continue
+            bucket = index.setdefault(seg_id, {}).setdefault(date, [])
+            if scene_id not in bucket:
+                bucket.append(scene_id)
+    return index
+
+
+def _resolve_scene_ids(props: dict, scene_index: dict[str, dict[str, list[str]]] | None,
+                       observed_at: str) -> tuple[list[str], str | None, str | None]:
+    """返回 (scene_ids, scene_date, gap_reason)。
+
+    河道事件按 segment_id + 观测日期精确匹配；匹配不到时在 ±7 天内取最近
+    观测并显式返回实际日期，绝不把别的日期当成本期影像。
+    """
+    channel = str(props.get("channel") or "")
+    aoi = str(props.get("aoi") or "")
+    if channel != "river":
+        return [], None, ("陆地候选来自 GEE 统计栅格，仅导出聚合统计量，"
+                          "未回传逐景 system:index")
+    direct = props.get("scene_ids") or props.get("target_scenes")
+    if direct:
+        return [str(item) for item in direct], observed_at, None
+    if not scene_index:
+        return [], None, "河道候选未携带 scene_ids，且无逐景观测索引"
+    by_date = scene_index.get(aoi) or {}
+    if observed_at in by_date:
+        return list(by_date[observed_at]), observed_at, None
+    candidates = sorted(by_date)
+    if candidates:
+        from datetime import date as _date
+
+        try:
+            target = _date.fromisoformat(observed_at)
+        except ValueError:
+            target = None
+        if target is not None:
+            nearest = min(candidates, key=lambda value: abs(
+                (_date.fromisoformat(value) - target).days))
+            if abs((_date.fromisoformat(nearest) - target).days) <= SCENE_MATCH_DAYS:
+                return list(by_date[nearest]), nearest, None
+    return [], None, ("河道逐景观测矩阵中无该日期（±7 天）可用 scene_id，"
+                      "按缺口标记，不引用其他日期影像")
+
+
+def _change_state(props: dict, window_start: str, observed_at: str
+                  ) -> tuple[str, str]:
+    """三类变化状态：新近扰动 / 历史持续迹地 / 归属未知。
+
+    只做证据分组，不给违法概率；历史持续迹地不等于新增扰动。
+    """
+    hist_years = _num(props.get("hist_bare_years"))
+    first_year = _num(props.get("first_bare_year"))
+    start_year = _num(str(window_start)[:4])
+    if (hist_years is not None and hist_years >= 1) or (
+            first_year is not None and start_year is not None
+            and first_year < start_year):
+        return ("历史持续迹地",
+                "历史裸地年份早于本观测窗，属既有迹地上下文，不按新增扰动计")
+    alarm = _num(props.get("alarm_scenes"))
+    if str(props.get("channel") or "") != "river" and alarm is not None \
+            and alarm >= LAND_THR["alarm_min"]:
+        return ("新近扰动",
+                "观测窗内出现跨景持续变化线索；成像日期不是活动起始日期")
+    return ("归属未知",
+            "缺少明确历史裸地基线或跨景 alarm 证据，不能归入新近扰动或历史迹地")
+
+
 def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None,
                           hr: dict | None, platform_runs: dict, as_of: str,
-                          config: dict, layers: dict | None = None) -> tuple[dict, dict]:
+                          config: dict, layers: dict | None = None,
+                          scene_index: dict[str, dict[str, list[str]]] | None = None
+                          ) -> tuple[dict, dict]:
     if not props.get("aoi_type") and props.get("aoi"):
         aoi_type = _aoi_types().get(str(props["aoi"]))
         if aoi_type:
@@ -256,6 +363,34 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
     area_m2 = _num(props.get("area_m2_utm32651"))
     area_ha = _num(props.get("area_ha")) or (round(area_m2 / 10000, 4) if area_m2 else None)
     domain = "river" if (props.get("channel") == "river" or props.get("layer") == "river_candidate") else "mining"
+    river_tier = str(props.get("tier") or "") if domain == "river" else ""
+    if domain == "river":
+        target = str(props.get("target") or "").lower()
+        domain_label = RIVER_TARGET_LABELS.get(target, "河道线索")
+        # 河道三目标自带物理分级；七族证据模型缺 InSAR/高分族，会把单源
+        # 河道候选系统性压成 D/Q，必须沿用检测目标自身的分级与排序分。
+        river_grade = {"一级": ("B", "P1"), "二级": ("C", "P2"),
+                       "三级": ("D", "P3")}.get(river_tier)
+        evidence_score = _num(corr.get("score")) or 0.0
+        quality_blocked = bool(
+            (corr.get("quality_gate") or {}).get("blocked")
+            or props.get("degradation")
+            or str(props.get("observation_status") or "") in ("gap", "degraded")
+            or any(tag in {"gap_observation", "degraded_observation",
+                           "scale_limited"}
+                   for tag in (props.get("data_quality_tags") or [])))
+        if river_grade and evidence_score > 0 and not quality_blocked:
+            corr["evidence_tier"] = river_grade[0]
+            corr["priority"] = river_grade[1]
+            corr["priority_basis"] = f"river_tier:{river_tier};score>0"
+        elif river_grade:
+            # 0 分/质量降级不得被物理 tier 覆写成 P2；固定 D/Q 或 P3 复核观察。
+            corr["evidence_tier"] = "D"
+            corr["priority"] = "Q" if evidence_score <= 0 else "P3"
+            corr["priority_basis"] = (
+                f"river_tier:{river_tier};blocked_by_zero_score_or_quality")
+    else:
+        domain_label = "露天采矿/堆场"
     farmland = bool(corr.get("farmland_observation"))
     platforms = ["GEE"]
     if insar:
@@ -271,10 +406,45 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
             if (hr.get("patches") or {}).get(key):
                 hr_patch_urls[key] = f"/api/yantai/asset/gscloud/{event_id}/{key}"
 
+    observed_at = str(props.get("observed_at") or as_of)[:10]
+    if domain == "river":
+        # 河道必须用同季真实基线日，禁止复用陆地 2022–2024 基线。
+        window_start = str(
+            props.get("window_start") or props.get("baseline_at")
+            or props.get("baseline_date") or observed_at)[:10]
+        baseline_at = str(props.get("baseline_at") or props.get("baseline_date")
+                          or window_start)[:10]
+    else:
+        window_start = str(
+            props.get("window_start") or _first_date(props.get("window"))
+            or TARGET_START)[:10]
+        baseline_at = str(props.get("baseline_at") or BASELINE_START)[:10]
+    window_end = str(props.get("window_end") or observed_at)[:10]
+    scene_ids, scene_date, scene_gap = _resolve_scene_ids(
+        props, scene_index, observed_at)
+    images_payload: dict[str, Any] = {
+        "status": "ok" if scene_ids else "gap",
+        "scene_ids": scene_ids,
+        "patches": {},
+    }
+    if scene_ids and scene_date:
+        images_payload["scene_date"] = scene_date
+    if not scene_ids:
+        images_payload["gap_reason"] = scene_gap
+    if hr_patch_urls:
+        images_payload["status"] = "ok"
+        images_payload["patches"] = hr_patch_urls
+        images_payload.pop("gap_reason", None)
+    quality_tags = list(props.get("data_quality_tags") or [])
+    if props.get("degradation") and \
+            props["degradation"].get("code") not in quality_tags:
+        quality_tags.append(str(props["degradation"]["code"]))
+    change_state, change_state_note = _change_state(props, window_start, observed_at)
+
     event = {
         "id": event_id,
         "domain": domain,
-        "domain_label": "河道采砂" if domain == "river" else "露天采矿/堆场",
+        "domain_label": domain_label,
         "title": f"多源候选 {event_id}",
         "subtitle": (f"{props.get('aoi_name') or props.get('aoi') or '烟台'} · "
                      f"{(f'{area_ha:.2f} ha' if area_ha is not None else '面积未知')} · "
@@ -282,6 +452,15 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
         "observation_status": (
             "valid" if (_num(props.get("valid_frac")) or 0) >= 0.80 else "degraded"),
         "activity_status": ("倾向农田管理（待复核）" if farmland else "变化线索（待核）"),
+        "change_state": change_state,
+        "change_state_note": change_state_note,
+        "score_columns": {
+            "static_prior": None,
+            "static_prior_note": ("静态 AHP/灾害先验分按区域或点位单独计算，"
+                                  "本事件未接入，写 null 不补 0"),
+            "dynamic_change": corr["score"],
+            "dynamic_change_note": "变化检测 + 多源证据排序分（未校准），不是违法概率",
+        },
         "compliance_status": "暂不评估（资料未取得）",
         "disposition_status": "待研判",
         "priority": corr["priority"],
@@ -294,9 +473,13 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
         "geometry_analysis": props.get("geometry_utm"),
         "crs_display": "EPSG:4326",
         "crs_analysis": "EPSG:32651",
-        "observed_at": props.get("observed_at") or as_of,
-        "baseline_at": props.get("baseline_at"),
-        "window": props.get("window") or f"2022-01-01 至 {as_of}",
+        "observed_at": observed_at,
+        "window_start": window_start,
+        "window_end": window_end,
+        "baseline_at": baseline_at,
+        "baseline_end": props.get("baseline_end") or BASELINE_END,
+        "baseline_mode": props.get("baseline_mode") or "same_season_baseline_window",
+        "window": props.get("window") or f"{window_start} 至 {window_end}",
         "rule_score": corr["score"],
         "score_label": "多源证据排序分（未校准）",
         "score_note": "七族证据排序分不是违法概率；缺失族按 0 计分只表示证据不足。",
@@ -317,6 +500,10 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
             "registration_error_m": (round(hr["registration_error_px"] * 10, 1)
                                      if (hr or {}).get("registration_error_px") is not None else None),
             "baseline_insufficient": props.get("baseline_insufficient"),
+            "river_tier": river_tier or None,
+            "river_rank_score": props.get("rank_score") if domain == "river" else None,
+            "priority_basis": corr.get("priority_basis")
+                              or "seven_family_evidence",
         },
         "counter_evidence": [
             f"{n['id']} {n.get('note') or ''}".strip() for n in negatives
@@ -325,7 +512,9 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
         "recommended_actions": result["next_checks"],
         "permits": [],
         "source": " + ".join(platforms) + " 多源融合",
-        "images": {},
+        "images": images_payload,
+        "data_quality_tags": quality_tags,
+        "degradation": props.get("degradation"),
         "region_id": None,
         "focus_patches": [],
         "scenario": result["scenario"],
@@ -377,11 +566,11 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
         "multisource_inputs": platform_runs,
     }
     if hr_patch_urls.get("before_hr.png"):
-        event["images"] = {
+        event["images"].update({
             "before": "/api/yantai/asset/gscloud/" + event_id + "/before_hr.png",
             "after": "/api/yantai/asset/gscloud/" + event_id + "/after_hr.png",
             "side_by_side": "/api/yantai/asset/gscloud/" + event_id + "/side_by_side.png",
-        }
+        })
     evidence_input = {
         "scenario": scenario,
         "factors": factors,
@@ -484,20 +673,50 @@ def _resolve_inputs(*, layers: dict | None, gee_dir: Path | None,
 def fuse_candidates(land: list[dict], river: list[dict], *, as_of: str,
                     layers: dict | None = None, gee_dir: Path | None = None,
                     cdse_dir: Path | None = None,
-                    gscloud_dir: Path | None = None) -> tuple[list[dict], dict, dict]:
+                    gscloud_dir: Path | None = None,
+                    observations: list[dict] | None = None
+                    ) -> tuple[list[dict], dict, dict]:
     """候选 → 七族证据事件；供 CLI、NRT 与槽位流水线共用。"""
     config = evidence_mod.load_config()
+    if observations is None and layers:
+        # 槽位调用未显式传观测时，从激活的 L1 读河道逐景观测，
+        # 让河道事件能挂真实 scene_id；日期按 scene_id 回写。
+        l1 = layers.get("L1_optical_change")
+        if l1:
+            directory = Path(l1.get("directory") or l1.get("dir") or "")
+            payload = multisource.read_json(directory / "river_observations.json", {})
+            observations = multisource.normalize_river_observation(
+                payload).get("segments") or []
+    scene_index = _scene_index(observations)
     inputs = _resolve_inputs(layers=layers, gee_dir=gee_dir, cdse_dir=cdse_dir,
                              gscloud_dir=gscloud_dir)
+    from mining_watch import quality_gates
+
     events = []
     evidence_map = {}
+    gate_rejected: list[dict] = []
+    seen_ids: set[str] = set()
+    duplicate_ids: list[str] = []
     for feature in land + river:
         props = _attach_geometry(feature)
         event_id = props.get("id")
         if not event_id:
             continue
+        healthy, reasons = quality_gates.feature_health(props)
+        if not healthy:
+            gate_rejected.append({"id": event_id, "reasons": reasons})
+            continue
+        if event_id in seen_ids:
+            duplicate_ids.append(str(event_id))
+            continue
+        seen_ids.add(str(event_id))
         if not props.get("observed_at"):
             props["observed_at"] = as_of
+        observed = str(props.get("observed_at") or "")[:10]
+        if observed and observed > str(as_of)[:10]:
+            raise ValueError(
+                f"候选 {event_id} observed_at={observed} 晚于 as_of={as_of}，"
+                "禁止未来日期流入发布包")
         event, evidence_input = _event_from_candidate(
             props,
             insar=inputs["insar"].get(event_id),
@@ -512,9 +731,17 @@ def fuse_candidates(land: list[dict], river: list[dict], *, as_of: str,
             as_of=as_of,
             config=config,
             layers=layers,
+            scene_index=scene_index,
         )
         events.append(event)
         evidence_map[event_id] = evidence_input
+    inputs["quality_gate"] = {
+        "input": len(land) + len(river),
+        "kept": len(events),
+        "rejected": len(gate_rejected),
+        "duplicate_ids": duplicate_ids[:50],
+        "rejected_sample": gate_rejected[:50],
+    }
     return events, evidence_map, inputs
 
 
@@ -547,9 +774,11 @@ def main(argv: list[str] | None = None) -> int:
         land = _features(gee_dir / "candidates_land.geojson")
         river = _features(gee_dir / "candidates_river.geojson")
     active_layers = layer_features.active_layers()
+    observations = _features_observations(gee_dir)
     events, evidence_map, layer_inputs = fuse_candidates(
         land, river, as_of=args.as_of, layers=active_layers,
         gee_dir=gee_dir, cdse_dir=cdse_dir, gscloud_dir=gscloud_dir,
+        observations=observations,
     )
     viirs, insar, hr = layer_inputs["viirs"], layer_inputs["insar"], layer_inputs["hr"]
 
@@ -579,6 +808,7 @@ def main(argv: list[str] | None = None) -> int:
         },
         "counts": {
             "events": len(events),
+            "quality_gate": layer_inputs.get("quality_gate"),
             "tiers": {tier: sum(1 for e in events if e.get("evidence_tier") == tier)
                       for tier in ("A", "B", "C", "D")},
             "priorities": {p: sum(1 for e in events if e.get("priority") == p)

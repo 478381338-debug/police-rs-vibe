@@ -68,6 +68,8 @@ def _scene(scene_id: str, dt: str, cloud: float = 5.0) -> dict:
 class NrtReleaseTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from app import yantai_layers
+
         cls.tmp = Path(tempfile.mkdtemp(prefix="yantai-nrt-"))
         cls.instance = cls.tmp / "instance"
         cls.instance.mkdir(parents=True, exist_ok=True)
@@ -77,14 +79,27 @@ class NrtReleaseTest(unittest.TestCase):
         case_store.init_db()
         yantai_release.RELEASE_BASE = cls.tmp / "yantai_releases"
         yantai_release.LATEST_PATH = yantai_release.RELEASE_BASE / "LATEST.json"
+        yantai_release.PRUNE_AUDIT_PATH = cls.tmp / "yantai_releases" / "prune_audit.jsonl"
         yantai_release.AUDIT_PATH = cls.instance / "yantai_release_audit.jsonl"
+        # L1 槽位也必须隔离，否则 NRT 镜像会写真实 data/yantai_layers，
+        # 触发保留策略删除真实版本。
+        cls._old_layers = (yantai_layers.LAYER_BASE, yantai_layers.REGISTRY_PATH,
+                           yantai_layers.RUNS_BASE, yantai_layers.PRUNE_AUDIT_PATH)
+        yantai_layers.LAYER_BASE = cls.tmp / "yantai_layers"
+        yantai_layers.REGISTRY_PATH = yantai_layers.LAYER_BASE / "registry.json"
+        yantai_layers.RUNS_BASE = yantai_layers.LAYER_BASE / "runs"
+        yantai_layers.PRUNE_AUDIT_PATH = yantai_layers.LAYER_BASE / "prune_audit.jsonl"
         yantai_watch.STATE_PATH = cls.instance / "yantai_watch_state.json"
         cls.client = TestClient(main.app)
         cls.client.__enter__()
 
     @classmethod
     def tearDownClass(cls):
+        from app import yantai_layers
+
         cls.client.__exit__(None, None, None)
+        (yantai_layers.LAYER_BASE, yantai_layers.REGISTRY_PATH,
+         yantai_layers.RUNS_BASE, yantai_layers.PRUNE_AUDIT_PATH) = cls._old_layers
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def setUp(self):
@@ -337,6 +352,8 @@ class NrtReleaseTest(unittest.TestCase):
                 mock.patch.object(yantai_watch, "check", side_effect=fake_watch), \
                 mock.patch.object(yantai_nrt, "_search_items", side_effect=fake_search), \
                 mock.patch.object(yantai_nrt, "_ensure_transport", return_value=None), \
+                mock.patch.object(yantai_nrt, "HARMONIC_DIR",
+                                 Path(self.tmp) / "no_harmonic"), \
                 mock.patch.object(yantai_nrt.landcover_mod, "load_worldcover_grid",
                                  return_value=None), \
                 mock.patch.object(yantai_nrt.fetch, "read_stack", side_effect=fake_read):

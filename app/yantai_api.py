@@ -25,6 +25,7 @@ from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from rasterio.warp import transform, transform_bounds, transform_geom
 from shapely.geometry import mapping, shape
@@ -950,12 +951,15 @@ def _filter_run(events: list[dict], run: str | None) -> list[dict]:
     return [e for e in events if e.get("run_id") == run]
 
 
-def _events(region: str = "yantai", run: str | None = None) -> list[dict]:
+def _events(region: str = "yantai", run: str | None = None, *,
+            include_quarantined: bool = False) -> list[dict]:
     """事件来源：warning_events（快照 + 人工研判），分析常量只用于首次播种。
 
     事件号集合变化时自动同步新事件；已有事件的快照和研判保持冻结，
     避免页面每次刷新覆盖历史结论。region 默认 yantai，保持既有口径。
     run: None/all 返回全部；base 只返回原版事件；其他按 warning_runs.run_id 过滤。
+    批次健康门禁：隔离批次的河道事件默认不返回；显式按 run_id 查询或
+    include_quarantined=True 时放行（仅供审计复现）。
     """
     region = (region or "yantai").strip().lower()
     if region not in (*REGIONS, "all"):
@@ -973,6 +977,14 @@ def _events(region: str = "yantai", run: str | None = None) -> list[dict]:
                 stored = warning_store.list_warning_events()
         scoped = [e for e in stored if region == "all" or _region_of(e.get("id", "")) == region]
         scoped = _filter_run(scoped, run)
+        if not include_quarantined:
+            from mining_watch import quality_gates
+
+            registry = quality_gates.load_quarantine_registry()
+            explicit_audit = bool(run and run in quality_gates.quarantined_run_ids(registry))
+            if not explicit_audit:
+                scoped, _dropped = quality_gates.filter_quarantined_events(
+                    scoped, registry=registry)
         for event in scoped:
             event["case_ref"] = warning_store.get_case_by_warning_event(event["id"])
         return scoped
@@ -1170,6 +1182,22 @@ def _overview(run: str | None = None) -> dict:
         "capability_note": "小范围历史遥感分析 + 有结果的算法原型 + 可记录研判的业务平台；"
                            "尚未达到全市持续运行、精度经独立验证、自动生成并闭环处置新增预警。",
         "disclaimer": "遥感只能发现地表活动迹象，不能独立认定违法；未取得许可与现场材料时一律标“待核/无法判断”。",
+        "capability_boundary": {
+            "sensor_resolution": ("10–20 m 多光谱与当前 InSAR 产品只支持地表扰动线索提示，"
+                                 "不支持单台作业设备（挖掘机/装载机/采砂船）识别；"
+                                 "设备级识别需 0.8 m 级高分影像人工目视或现场核查。"),
+            "hengzhou_role": ("横州仅作为单一跨区验证样例（口径迁移检查），"
+                              "不表述为第二个常态化监测区，也不与烟台候选数相加。"),
+            "change_states": ["新近扰动", "历史持续迹地", "归属未知"],
+            "change_state_note": ("三类变化状态分列；历史持续迹地是既有迹地上下文，"
+                                  "不按新增扰动计；归属未知不推断权属或违法主体。"),
+            "score_separation": ("静态 AHP/灾害先验分与动态变化检测分拆列存放："
+                                 "score_columns.static_prior 未接入时写 null，"
+                                 "score_columns.dynamic_change 为未校准排序分。"),
+            "grid_registration": ("所有可叠加图层统一到 EPSG:32651 / 20 m 分析网格；"
+                                  "10 m 光学、20 m SWIR、30 m DEM 与 InSAR 产品"
+                                  "重采样到同一网格后再参与判定。"),
+        },
         "behavior_classes": _BEHAVIOR_CLASSES,
         "behavior_note": "不同行为类别的观测对象、主指标与最小可识别尺度不同：当前只有 BC1（露天坡面裸化）有可运行方法，其余类别不能直接套用同一套 BSI+CUSUM 阈值。",
         "behavior_coverage": {"total": len(_BEHAVIOR_CLASSES), "runnable": 1},
@@ -1251,6 +1279,8 @@ class FeedbackIn(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
     case_id: str | None = Field(default=None, max_length=60)
     kb_candidate: bool = False
+    assist_run_id: str | None = Field(default=None, max_length=64)
+    assessment: Literal["helpful", "needs_correction"] | None = None
 
 
 class CurateIn(BaseModel):
@@ -2360,6 +2390,9 @@ def event_detail(event_id: str, request: Request):
                 case = {"id": case["id"], "case_no": case["case_no"], "status": case["status"], "restricted": True}
             detail["case_ref"] = case
             detail["feedback"] = warning_store.list_review_feedback(event_id=event_id, limit=5) if user else []
+            if user:
+                detail["review_history"] = warning_store.list_warning_reviews(event_id)
+                detail["latest_assist"] = warning_store.get_event_assist(event_id)
             detail["evidence_sources"] = _family_sources(detail)
             detail["data_contract"] = {
                 "as_of": detail.get("observed_at"),
@@ -2376,6 +2409,35 @@ def event_detail(event_id: str, request: Request):
             }
             return detail
     raise HTTPException(404, "事件不存在")
+
+
+@router.post("/events/{event_id}/assist")
+async def assist_event(event_id: str, request: Request):
+    from app import agent_api, event_assist
+
+    user = case_api.current_user(request)
+    events = await run_in_threadpool(_events, _region_of(event_id))
+    event = next((e for e in events if e["id"] == event_id), None)
+    if event is None:
+        raise HTTPException(404, "事件不存在或不在当前可研判批次")
+    # inputs/studio 契约只传 query，因此对象标识也须进入实际送云的提问。
+    message = (f"请辅助判读事件 {event_id} 的遥感变化。先读取本事件及其分析批次，再检查干扰类型、"
+               "已有反证、相似人工反馈及缺失材料，给出下一步核对建议。缺观测时停止推断。")
+    result = await agent_api.chat(agent_api.ChatIn(event_id=event_id, message=message), user)
+    brief = event_assist.make_brief(event, result)
+    if not brief["agent_run_id"]:
+        raise HTTPException(503, "运行审计未保存，无法生成可引用的判读卡")
+    await run_in_threadpool(warning_store.save_event_assist, brief)
+    return brief
+
+
+@router.get("/events/{event_id}/assists/{run_id}")
+def saved_assist(event_id: str, run_id: str, request: Request):
+    case_api.current_user(request)
+    brief = warning_store.get_event_assist(event_id, run_id)
+    if brief is None:
+        raise HTTPException(404, "未找到该事件的判读记录")
+    return brief
 
 
 @router.get("/regions")
@@ -2493,6 +2555,8 @@ def write_event_feedback(event_id: str, body: FeedbackIn, request: Request):
             case_id=body.case_id,
             note=body.note,
             kb_candidate=body.kb_candidate,
+            assist_run_id=body.assist_run_id,
+            assessment=body.assessment,
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc

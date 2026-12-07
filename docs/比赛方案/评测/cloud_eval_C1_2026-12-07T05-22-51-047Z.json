@@ -1,0 +1,38 @@
+{
+  "ran_at": "2026-12-07T05:22:51.048Z",
+  "meta": {
+    "mode": "c1",
+    "execution_env": "agentarts_runtime",
+    "runtime_url": "https://defaultgw-mnqtsmzrgr.cn-southwest-2.huaweicloud-agentarts.com/runtimes/agent-arts-5b41281fadfb4f00a0e4d90887558d35/invocations",
+    "auth": "v11_aksk",
+    "contract": "inputs",
+    "concurrency": 2
+  },
+  "results": [
+    {
+      "id": "E01",
+      "category": "事件发现",
+      "question": "调用 list_yantai_events，分别给出烟台冻结案（curated）条数与当前激活准实时批次（active）全量条数，并列出三条冻结案的编号和面积；两类口径必须分列，不得混算。",
+      "execution_env": "agentarts_runtime",
+      "status": 200,
+      "ok": false,
+      "error": "AgentArts.103004: Execution error, error code：103004, Error message: Planning assistance engine failed to plan or execute: Failed to call model, root cause=[100025]Model request error: The resources for the model service you are trying to access are frozen. Check whether your account is in good standing and whether there are any overdue payments.\t.",
+      "answer": "",
+      "tools": [],
+      "trace": [],
+      "citations": [],
+      "latency": 0.464,
+      "elapsed_ms": 6100,
+      "pass": false,
+      "missingRequired": [
+        "YT-E-2026-001",
+        "YT-E-2026-002",
+        "YT-E-2026-003"
+      ],
+      "forbiddenHit": [],
+      "missingTools": [
+        "list_yantai_events"
+      ]
+    }
+  ]
+}

@@ -117,9 +117,13 @@ class RiverModelTests(unittest.TestCase):
         self.assertGreater(balance.stats["valid_ratio"], 0.8)
         self.assertGreater(balance.stats["isolated_pit_water_ha"], 0.0)
         subtypes = {f["properties"]["subtype"] for f in result["candidates"]}
+        co_detected = {sub for f in result["candidates"]
+                       for sub in (f["properties"].get("co_detected_subtypes") or [])}
         for expected in ("A1_beach_sand", "A2_dredging", "B_hardened",
-                         "C1_algae", "C2_turbidity", "C4_oil_film"):
+                         "C1_algae", "C4_oil_film"):
             self.assertIn(expected, subtypes)
+        # C2 与 A2 同斑块时合并进 A2 的 co_detected_subtypes，不重复计数。
+        self.assertIn("C2_turbidity", subtypes | co_detected)
         for feature in result["candidates"]:
             props = feature["properties"]
             self.assertGreater(props["area_m2_utm32651"], 0)
@@ -130,6 +134,33 @@ class RiverModelTests(unittest.TestCase):
             self.assertIn("observation", props)
             self.assertIn("natural_disturbance", props)
         self.assertFalse(result["authorized"])
+
+    def test_a2_c2_dedup_and_rank_score_spread(self):
+        result = river_models.analyze_river_models(_inputs())
+        a2 = [f for f in result["candidates"]
+              if f["properties"]["subtype"] == "A2_dredging"]
+        self.assertTrue(a2)
+        merged = [f for f in a2
+                  if "C2_turbidity" in (f["properties"].get("co_detected_subtypes") or [])]
+        self.assertTrue(merged, "A2/C2 同斑块应合并为一条并记录 co_detected_subtypes")
+
+        scores = []
+        comp = {"mask": np.ones((5, 5), bool), "area_px": 25, "geometry": None,
+                "compactness": 0.5, "elongation": 1.0}
+        for delta in (0.07, 0.09, 0.12, 0.18, 0.30):
+            feature = river_models._candidate(
+                target="water_anomaly", subtype="C2_turbidity", comp=comp,
+                transform=TRANSFORM, crs=CRS, observed_at="2026-10-01",
+                metrics={"delta_ndti": delta, "z_ndti": 2.0},
+                evidence={"opt": 0.8, "sar": None, "persist": 0.0, "hr": None,
+                          "persistence_scenes": 1},
+                gating={}, quality={"valid_ratio": 0.9}, compliance={},
+                caveat="", cfg=river_models.RiverModelConfig(),
+            )
+            scores.append(feature["properties"]["rank_score"])
+        self.assertEqual(scores, sorted(scores))
+        self.assertGreater(len(set(scores)), 1)
+        self.assertNotEqual(scores[0], 63.64)
 
     def test_whitelist_marks_authorized_not_alert(self):
         pre, vv_pre, vv_post, jrc, _ = _base_scene()
@@ -224,6 +255,82 @@ class RiverModelTests(unittest.TestCase):
         self.assertEqual(current["properties"]["tier"], "一级")
 
 
+class RiverSarEvidenceTests(unittest.TestCase):
+    """G-1：光学候选必须带候选级 SAR 证据（ΔVV / 水面背景对比度）。"""
+
+    def test_a1_a2_candidates_carry_delta_vv(self):
+        inputs = _inputs()
+        vv_post = np.asarray(inputs.vv_post, dtype="float32").copy()
+        vv_post[36:41, 50:61] = -10.0   # A2 浑浊斑块同比增亮 +6 dB
+        vv_post[20:29, 15:26] = -2.0    # A1 裸砂同比增亮 +6 dB
+        result = river_models.analyze_river_models(replace(inputs, vv_post=vv_post))
+        a2 = [f for f in result["candidates"]
+              if f["properties"]["subtype"] == "A2_dredging"]
+        a1 = [f for f in result["candidates"]
+              if f["properties"]["subtype"] == "A1_beach_sand"]
+        self.assertTrue(a2)
+        self.assertTrue(a1)
+        for feature in (a2[0], a1[0]):
+            props = feature["properties"]
+            self.assertIsNotNone(props["evidence"]["sar"])
+            self.assertAlmostEqual(props["metrics"]["delta_vv_db"], 6.0, places=2)
+            self.assertAlmostEqual(props["delta_vv_db"], 6.0, places=2)
+
+    def test_c2_candidate_carries_delta_vv(self):
+        from mining_watch.river_balance import compute_water_balance
+
+        pre, vv_pre, vv_post, jrc, corridor = _base_scene()
+        post = {key: value.copy() for key, value in pre.items()}
+        post["red"][36:41, 50:61] = 0.14
+        vv_post[36:41, 50:61] = -10.0
+        inputs = river_models.RiverModelInputs(
+            corridor_mask=corridor, transform=TRANSFORM, crs=CRS,
+            pixel_size_m=10.0, observed_at="2026-10-01",
+            bands_pre={k: v for k, v in pre.items() if k != "scl"},
+            bands_post={k: v for k, v in post.items() if k != "scl"},
+            scl_pre=pre["scl"], scl_post=post["scl"], jrc_occ=jrc,
+            vv_pre=vv_pre, vv_post=vv_post, rain_7d_mm=0.0, wind_ms=5.0)
+        post_idx = river_models._index_arrays(inputs.bands_post, inputs.scl_post,
+                                              inputs.valid_post)
+        pre_idx = river_models._index_arrays(inputs.bands_pre, inputs.scl_pre,
+                                             inputs.valid_pre)
+        balance = compute_water_balance(
+            corridor, pixel_size_m=10.0, vv_pre=vv_pre, vv_post=vv_post,
+            ndwi_pre=pre_idx["ndwi"], mndwi_pre=pre_idx["mndwi"],
+            mndwi_post=post_idx["mndwi"],
+            dndvi=post_idx["ndvi"] - pre_idx["ndvi"],
+            opt_valid_pre=pre_idx["valid"], opt_valid_post=post_idx["valid"],
+            jrc_occ=jrc, mmu_px=8)
+        out = river_models._model_c(
+            inputs, river_models.RiverModelConfig(), balance,
+            post_idx, pre_idx, {"penalty": 0.0}, {"valid_ratio": 0.9}, [], [])
+        c2 = [f for f in out if f["properties"]["subtype"] == "C2_turbidity"]
+        self.assertTrue(c2)
+        self.assertIsNotNone(c2[0]["properties"]["evidence"]["sar"])
+        self.assertAlmostEqual(c2[0]["properties"]["metrics"]["delta_vv_db"], 6.0,
+                               places=2)
+
+    def test_negative_delta_not_filled_with_zero(self):
+        inputs = _inputs()
+        mask = np.zeros((H, W), bool)
+        mask[36:41, 50:61] = True
+        vv_post = np.asarray(inputs.vv_post, dtype="float32").copy()
+        vv_post[mask] = -20.0  # 同比变暗 4 dB：SAR 不提供同向佐证
+        sar, metrics = river_models._sample_sar_evidence(
+            replace(inputs, vv_post=vv_post), mask, np.zeros((H, W), bool),
+            river_models.RiverModelConfig())
+        self.assertIsNone(sar)
+        self.assertAlmostEqual(metrics["delta_vv_db"], -4.0, places=2)
+
+    def test_missing_s1_keeps_sar_null(self):
+        result = river_models.analyze_river_models(_inputs(vv_pre=None, vv_post=None))
+        self.assertTrue(result["candidates"])
+        for feature in result["candidates"]:
+            props = feature["properties"]
+            self.assertIsNone(props["evidence"]["sar"])
+            self.assertIsNone(props["metrics"].get("delta_vv_db"))
+
+
 class RiverPipelineTests(unittest.TestCase):
     def _write_scene(self, directory: Path):
         pre, vv_pre, vv_post, jrc, _ = _base_scene()
@@ -285,7 +392,8 @@ class RiverPipelineTests(unittest.TestCase):
             self.assertEqual(manifest["status"], "accepted")
             self.assertEqual(manifest["counts"]["sand"], 2)
             self.assertEqual(manifest["counts"]["encroach"], 1)
-            self.assertEqual(manifest["counts"]["water_anomaly"], 3)
+            # C2_turbidity 与 A2_dredging 同斑块时合并进 co_detected_subtypes。
+            self.assertEqual(manifest["counts"]["water_anomaly"], 2)
             self.assertTrue(manifest["gscloud_queue"]["ok"])
             for name in ("A_N.tif", "A_R.tif", "unknown.tif"):
                 self.assertTrue((out / "segments" / "test" / name).is_file())
@@ -301,7 +409,8 @@ class RiverPipelineTests(unittest.TestCase):
             self.assertEqual(observed["status"], "ok")
             self.assertEqual(
                 observed["segments"][0]["observations"][0]["status"], "valid")
-            self.assertEqual(listed["count"], 6)
+            # A2/C2 合并后由 6 条变为 5 条，不能再用重复计数。
+            self.assertEqual(listed["count"], 5)
             self.assertEqual(detail["status"], "ok")
             self.assertEqual(detail["item"]["properties"]["target"] in
                              ("sand", "encroach", "water_anomaly"), True)

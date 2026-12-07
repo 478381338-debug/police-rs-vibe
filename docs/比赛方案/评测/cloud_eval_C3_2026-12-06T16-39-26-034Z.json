@@ -1,0 +1,900 @@
+{
+  "ran_at": "2026-12-06T16:39:26.035Z",
+  "meta": {
+    "mode": "c3_studio_preview",
+    "execution_env": "agentarts_studio_preview",
+    "app_id": "59cdce29-5071-4103-9dbf-c539540b97d9",
+    "config": {
+      "model_deployment_id": "gw-651130af-a227-4b9b-929d-82cb8731f524",
+      "model_name": "deepseek-v4.1-flash-1017",
+      "status": "published",
+      "version": 1796539310000
+    },
+    "concurrency": 2
+  },
+  "results": [
+    {
+      "id": "E01",
+      "category": "事件发现",
+      "question": "调用 list_yantai_events，分别给出烟台冻结案（curated）条数与当前激活准实时批次（active）全量条数，并列出三条冻结案的编号和面积；两类口径必须分列，不得混算。",
+      "execution_env": "agentarts_studio_preview",
+      "status": 200,
+      "ok": true,
+      "error": "",
+      "answer": "## 结论\n\n按两种口径**分列**统计（严禁混算）：\n\n| 口径 | 含义 | 条数 |\n|---|---|---|\n| **curated（冻结案）** | 仅试点冻结人工样区事件 | **3 条** |\n| **active（激活准实时批次）** | 冻结样区 + 当前生效发布于 `yt-nrt-20261206-211518-layers-clean` | **153 条** |\n\n**三条冻结案（curated）编号与面积：**\n\n| 编号 | 标题/领域 | 面积（公顷） |\n|---|---|---|\n| YT-E-2026-001 | P07 农田清表/裸化（倾向农田管理，待复核） | **0.54** |\n| YT-E-2026-002 | 大面积清表/裸化候选（待时相核实） | **11.67** |\n| YT-E-2026-003 | 大沽夹河试点段观测缺口（河道采砂） | **无（面积字段为 null，未取得有效观测）** |\n\n## 依据（工具名 + 关键字段）\n\n- `list_yantai_events`（scope=curated）：`total=3`、`count=3`、`truncated=false`；三条 `area_ha` 分别为 0.54 / 11.67 / null。\n- `list_yantai_events`（scope=active）：`total=153`、`count=153`、`truncated=true`（返回按 limit=20 截断展示，仅前若干条明细）；`active_run_id=yt-nrt-20261206-211518-layers-clean`。\n- 工具边界原文：`curated=仅试点冻结人工样区事件；active=冻结样区 + 当前生效发布（准实时）；all=全部历史运行。两类事件只能分列展示，禁止混算统计口径。`\n\n## 不确定性 / 四层状态归属\n\n- **数量口径**：active 的 `count=153` 与 `total=153` 一致，但工具标注 `truncated=true`，说明**明细列表被截断**（本次仅取回前段），153 为计数而非已全部展示。二者为不同统计对象，**不可相加或换算比例**。\n- **观测质量层**：001/002 `observation_status=valid`（Sentinel-2 L2A、10 m、valid_ratio≈0.976）；003 `observation_status=gap`，无有效观测。\n- **活动判断层**：001/002 `activity_status=非采掘变化（农田管理）`；003 `无法判断`。\n- **合规判断层**：001/002 `compliance_status=不适用`；003 `暂不评估（资料未取得）`。\n- **处置状态层**：001/002 `待排除`；003 `待补资料`。以上均非“非法采矿”定性，仅为**疑似地表扰动候选 / 观测缺口**。\n\n## 建议下一步\n\n1. 统计报送时坚持**分列表述**：冻结案 3 条、激活批次 153 条，分别注明口径来源，不作合计。\n2. 若需 active 全量明细，请提高 `limit` 或分页拉取，本次返回已被截断。\n3. 003 为观测缺口类，建议按工具建议补水利管理范围、采砂许可/禁采期、水位流量与逐景影像后再评估。\n4. 001/002 建议核对承包/农业项目资料与逐景影像，暂按农田管理方向排除；有采矿疑点再补高分或现场核查。\n\n（本条为辅助研判，不构成执法决定；“非法采矿”定性应由法制与执法部门依法认定。）",
+      "tools": [
+        "list_yantai_events"
+      ],
+      "trace": [
+        {
+          "call_id": "call-1",
+          "tool": "list_yantai_events",
+          "ok": true,
+          "args": {
+            "scope": "curated",
+            "limit": 20
+          },
+          "data": {
+            "region": "yantai",
+            "total": 3,
+            "count": 3,
+            "items": [
+              {
+                "id": "YT-E-2026-001",
+                "title": "P07 农田清表/裸化（倾向农田管理，待复核）",
+                "subtitle": "YT-007 · 0.54 公顷 · 规则证据分（未校准）",
+                "domain": "mining",
+                "domain_label": "倾向农田管理",
+                "priority": "Q",
+                "legacy_priority": "P2",
+                "lifecycle": "待排除",
+                "observation_status": "valid",
+                "activity_status": "非采掘变化（农田管理）",
+                "compliance_status": "不适用",
+                "disposition_status": "待排除",
+                "area_ha": 0.54,
+                "center_lonlat": [
+                  120.23434,
+                  37.13838
+                ],
+                "bbox": [
+                  120.23396,
+                  37.13789,
+                  120.23471,
+                  37.13881
+                ],
+                "observed_at": "2026-11-11",
+                "baseline_at": "2023-11-02",
+                "window": "2023-11-02 至 2026-11-11",
+                "rule_score": 0.71,
+                "score_label": "规则证据分（未校准）",
+                "score_note": "由面积、dBSI 和常数构成，未做概率校准；只用于排序，不代表违法概率。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.976,
+                  "cloud_pct_now": 1.543,
+                  "cloud_pct_base": 0.01,
+                  "registration_error_m": "未评估"
+                },
+                "counter_evidence": [
+                  "ESA WorldCover 2021 该图斑 82/82 像元为耕地（class 40）",
+                  "影像为梯田/条田，变化与秋收后翻耕/清表一致",
+                  "紧邻采石场不等于图斑内发生采矿；10 m 看不到坑口、台阶或机械",
+                  "2023 与 2026 是两期差异，不是逐景持续监测",
+                  "N01 物候解释（0.33）"
+                ],
+                "missing": [
+                  "地块承包/农业项目与秋收翻耕记录",
+                  "逐景影像（确认农事周期）",
+                  "仅在有采矿疑点时补高分/现场核查"
+                ],
+                "recommended_actions": [
+                  "核对承包/农业项目资料",
+                  "补逐景影像",
+                  "有采矿疑点再补高分/现场"
+                ],
+                "source": "Sentinel-2 L2A · P07 样区（120.185–120.245°E / 37.125–37.175°N）",
+                "has_geometry": true,
+                "run_id": "yt-events-2026-11-15",
+                "source_type": null,
+                "data_platforms": [],
+                "evidence_family_sources": {},
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "YT-E-2026-002",
+                "title": "大面积清表/裸化候选（待时相核实）",
+                "subtitle": "YT-001/002/003 相邻簇 · 11.67 公顷 · 待时相核实",
+                "domain": "mining",
+                "domain_label": "倾向农田/清表",
+                "priority": "Q",
+                "legacy_priority": "P3",
+                "lifecycle": "待排除",
+                "observation_status": "valid",
+                "activity_status": "非采掘变化（农田管理）",
+                "compliance_status": "不适用",
+                "disposition_status": "待排除",
+                "area_ha": 11.67,
+                "center_lonlat": [
+                  120.222,
+                  37.132
+                ],
+                "bbox": [
+                  120.21695,
+                  37.1288,
+                  120.22669,
+                  37.13627
+                ],
+                "observed_at": "2026-11-11",
+                "baseline_at": "2023-11-02",
+                "window": "2023-11-02 至 2026-11-11",
+                "rule_score": 0.74,
+                "score_label": "规则证据分（未校准）",
+                "score_note": "该簇是规则高分候选，但公开底图目视更似农田/温室清表；不是已确认负样本。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.976,
+                  "cloud_pct_now": 1.543,
+                  "cloud_pct_base": 0.01,
+                  "registration_error_m": "未评估"
+                },
+                "counter_evidence": [
+                  "公开底图目视更像农田、温室或清表",
+                  "公开底图没有可核实的拍摄日期",
+                  "同一景多指数不构成独立证据",
+                  "N02 农田管理（1.00）"
+                ],
+                "missing": [
+                  "有日期的农业/工程材料",
+                  "现场核验",
+                  "逐时相影像"
+                ],
+                "recommended_actions": [
+                  "补时相核实",
+                  "作为困难负样本保留",
+                  "必要时现场核查"
+                ],
+                "source": "Sentinel-2 L2A · P07 样区（120.185–120.245°E / 37.125–37.175°N）",
+                "has_geometry": true,
+                "run_id": "yt-events-2026-11-15",
+                "source_type": null,
+                "data_platforms": [],
+                "evidence_family_sources": {},
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "YT-E-2026-003",
+                "title": "大沽夹河试点段观测缺口",
+                "subtitle": "未取得许可、水文与逐景影像",
+                "domain": "river",
+                "domain_label": "河道采砂",
+                "priority": "Q",
+                "legacy_priority": "Q",
+                "lifecycle": "待补资料",
+                "observation_status": "gap",
+                "activity_status": "无法判断",
+                "compliance_status": "暂不评估（资料未取得）",
+                "disposition_status": "待补资料",
+                "area_ha": null,
+                "center_lonlat": [
+                  121.15,
+                  37.12
+                ],
+                "bbox": null,
+                "observed_at": null,
+                "baseline_at": null,
+                "window": "尚未建立有效观测区间",
+                "rule_score": null,
+                "score_label": "不评分",
+                "score_note": "没有有效观测，不能用规则证据分代替观测。",
+                "quality": {
+                  "resolution_m": null,
+                  "valid_ratio": null,
+                  "cloud_pct_now": null,
+                  "cloud_pct_base": null,
+                  "registration_error_m": null
+                },
+                "counter_evidence": [
+                  "没有观测，不存在可反向解释的变化"
+                ],
+                "missing": [
+                  "水利管理范围",
+                  "采砂许可/禁采期",
+                  "水位/流量",
+                  "逐景影像"
+                ],
+                "recommended_actions": [
+                  "补水利资料",
+                  "补逐景影像",
+                  "补水位对照"
+                ],
+                "source": "OpenStreetMap 河段 + 待接入水利资料",
+                "has_geometry": false,
+                "run_id": "yt-events-2026-11-15",
+                "source_type": null,
+                "data_platforms": [],
+                "evidence_family_sources": {},
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              }
+            ],
+            "scope": "curated",
+            "run_id": null,
+            "active_run_id": "yt-nrt-20261206-211518-layers-clean",
+            "truncated": false,
+            "boundary": "curated=仅试点冻结人工样区事件；active=冻结样区 + 当前生效发布（准实时）；all=全部历史运行。两类事件只能分列展示，禁止混算统计口径。"
+          },
+          "error": null
+        },
+        {
+          "call_id": "call-2",
+          "tool": "list_yantai_events",
+          "ok": true,
+          "args": {
+            "scope": "active",
+            "limit": 20
+          },
+          "data": {
+            "region": "yantai",
+            "total": 153,
+            "count": 153,
+            "items": [
+              {
+                "id": "YT-E-2026-001",
+                "title": "P07 农田清表/裸化（倾向农田管理，待复核）",
+                "subtitle": "YT-007 · 0.54 公顷 · 规则证据分（未校准）",
+                "domain": "mining",
+                "domain_label": "倾向农田管理",
+                "priority": "Q",
+                "legacy_priority": "P2",
+                "lifecycle": "待排除",
+                "observation_status": "valid",
+                "activity_status": "非采掘变化（农田管理）",
+                "compliance_status": "不适用",
+                "disposition_status": "待排除",
+                "area_ha": 0.54,
+                "center_lonlat": [
+                  120.23434,
+                  37.13838
+                ],
+                "bbox": [
+                  120.23396,
+                  37.13789,
+                  120.23471,
+                  37.13881
+                ],
+                "observed_at": "2026-11-11",
+                "baseline_at": "2023-11-02",
+                "window": "2023-11-02 至 2026-11-11",
+                "rule_score": 0.71,
+                "score_label": "规则证据分（未校准）",
+                "score_note": "由面积、dBSI 和常数构成，未做概率校准；只用于排序，不代表违法概率。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.976,
+                  "cloud_pct_now": 1.543,
+                  "cloud_pct_base": 0.01,
+                  "registration_error_m": "未评估"
+                },
+                "counter_evidence": [
+                  "ESA WorldCover 2021 该图斑 82/82 像元为耕地（class 40）",
+                  "影像为梯田/条田，变化与秋收后翻耕/清表一致",
+                  "紧邻采石场不等于图斑内发生采矿；10 m 看不到坑口、台阶或机械",
+                  "2023 与 2026 是两期差异，不是逐景持续监测",
+                  "N01 物候解释（0.33）"
+                ],
+                "missing": [
+                  "地块承包/农业项目与秋收翻耕记录",
+                  "逐景影像（确认农事周期）",
+                  "仅在有采矿疑点时补高分/现场核查"
+                ],
+                "recommended_actions": [
+                  "核对承包/农业项目资料",
+                  "补逐景影像",
+                  "有采矿疑点再补高分/现场"
+                ],
+                "source": "Sentinel-2 L2A · P07 样区（120.185–120.245°E / 37.125–37.175°N）",
+                "has_geometry": true,
+                "run_id": "yt-events-2026-11-15",
+                "source_type": null,
+                "data_platforms": [],
+                "evidence_family_sources": {},
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "YT-E-2026-002",
+                "title": "大面积清表/裸化候选（待时相核实）",
+                "subtitle": "YT-001/002/003 相邻簇 · 11.67 公顷 · 待时相核实",
+                "domain": "mining",
+                "domain_label": "倾向农田/清表",
+                "priority": "Q",
+                "legacy_priority": "P3",
+                "lifecycle": "待排除",
+                "observation_status": "valid",
+                "activity_status": "非采掘变化（农田管理）",
+                "compliance_status": "不适用",
+                "disposition_status": "待排除",
+                "area_ha": 11.67,
+                "center_lonlat": [
+                  120.222,
+                  37.132
+                ],
+                "bbox": [
+                  120.21695,
+                  37.1288,
+                  120.22669,
+                  37.13627
+                ],
+                "observed_at": "2026-11-11",
+                "baseline_at": "2023-11-02",
+                "window": "2023-11-02 至 2026-11-11",
+                "rule_score": 0.74,
+                "score_label": "规则证据分（未校准）",
+                "score_note": "该簇是规则高分候选，但公开底图目视更似农田/温室清表；不是已确认负样本。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.976,
+                  "cloud_pct_now": 1.543,
+                  "cloud_pct_base": 0.01,
+                  "registration_error_m": "未评估"
+                },
+                "counter_evidence": [
+                  "公开底图目视更像农田、温室或清表",
+                  "公开底图没有可核实的拍摄日期",
+                  "同一景多指数不构成独立证据",
+                  "N02 农田管理（1.00）"
+                ],
+                "missing": [
+                  "有日期的农业/工程材料",
+                  "现场核验",
+                  "逐时相影像"
+                ],
+                "recommended_actions": [
+                  "补时相核实",
+                  "作为困难负样本保留",
+                  "必要时现场核查"
+                ],
+                "source": "Sentinel-2 L2A · P07 样区（120.185–120.245°E / 37.125–37.175°N）",
+                "has_geometry": true,
+                "run_id": "yt-events-2026-11-15",
+                "source_type": null,
+                "data_platforms": [],
+                "evidence_family_sources": {},
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "YT-E-2026-003",
+                "title": "大沽夹河试点段观测缺口",
+                "subtitle": "未取得许可、水文与逐景影像",
+                "domain": "river",
+                "domain_label": "河道采砂",
+                "priority": "Q",
+                "legacy_priority": "Q",
+                "lifecycle": "待补资料",
+                "observation_status": "gap",
+                "activity_status": "无法判断",
+                "compliance_status": "暂不评估（资料未取得）",
+                "disposition_status": "待补资料",
+                "area_ha": null,
+                "center_lonlat": [
+                  121.15,
+                  37.12
+                ],
+                "bbox": null,
+                "observed_at": null,
+                "baseline_at": null,
+                "window": "尚未建立有效观测区间",
+                "rule_score": null,
+                "score_label": "不评分",
+                "score_note": "没有有效观测，不能用规则证据分代替观测。",
+                "quality": {
+                  "resolution_m": null,
+                  "valid_ratio": null,
+                  "cloud_pct_now": null,
+                  "cloud_pct_base": null,
+                  "registration_error_m": null
+                },
+                "counter_evidence": [
+                  "没有观测，不存在可反向解释的变化"
+                ],
+                "missing": [
+                  "水利管理范围",
+                  "采砂许可/禁采期",
+                  "水位/流量",
+                  "逐景影像"
+                ],
+                "recommended_actions": [
+                  "补水利资料",
+                  "补逐景影像",
+                  "补水位对照"
+                ],
+                "source": "OpenStreetMap 河段 + 待接入水利资料",
+                "has_geometry": false,
+                "run_id": "yt-events-2026-11-15",
+                "source_type": null,
+                "data_platforms": [],
+                "evidence_family_sources": {},
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "RIV-DAGUJIAHE-ENC-20261203-0038",
+                "title": "多源候选 RIV-DAGUJIAHE-ENC-20261203-0038",
+                "subtitle": "大沽夹河河道 · 21.16 ha · 证据 C / P2",
+                "domain": "river",
+                "domain_label": "河道侵占",
+                "priority": "P2",
+                "legacy_priority": null,
+                "lifecycle": "待研判",
+                "observation_status": "valid",
+                "activity_status": "变化线索（待核）",
+                "compliance_status": "暂不评估（资料未取得）",
+                "disposition_status": "待研判",
+                "area_ha": 21.16,
+                "center_lonlat": [
+                  121.34776,
+                  37.396817
+                ],
+                "bbox": [
+                  121.342601,
+                  37.390355,
+                  121.353007,
+                  37.402387
+                ],
+                "observed_at": "2026-12-03",
+                "baseline_at": "2022-01-01",
+                "window": "2025-01-01 至 2026-12-03",
+                "rule_score": 13.4,
+                "score_label": "多源证据排序分（未校准）",
+                "score_note": "七族证据排序分不是违法概率；缺失族按 0 计分只表示证据不足。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.9992,
+                  "cloud_pct_now": null,
+                  "cloud_pct_base": null,
+                  "registration_error_m": null
+                },
+                "counter_evidence": [
+                  "缺失族按 0 计分，只表示没有该族证据，不等于确认不存在"
+                ],
+                "missing": [
+                  "F02 采坑形态/台阶",
+                  "F03 堆场/体积增长",
+                  "F06 新增/加宽道路/车辙",
+                  "F11 水体浑浊/排水/铁染",
+                  "F14 合规边界关系",
+                  "F15 许可/审批状态",
+                  "F17 现场核查/无人机/人工"
+                ],
+                "recommended_actions": [],
+                "source": "GEE 多源融合",
+                "has_geometry": true,
+                "run_id": "yt-nrt-20261206-211518-layers-clean",
+                "source_type": "yantai_multisource",
+                "data_platforms": [
+                  "GEE"
+                ],
+                "evidence_family_sources": {
+                  "O": "GEE S2_SR_HARMONIZED + Dynamic World"
+                },
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "RIV-DAGUJIAHE-ENC-20261203-0039",
+                "title": "多源候选 RIV-DAGUJIAHE-ENC-20261203-0039",
+                "subtitle": "大沽夹河河道 · 4.08 ha · 证据 C / P2",
+                "domain": "river",
+                "domain_label": "河道侵占",
+                "priority": "P2",
+                "legacy_priority": null,
+                "lifecycle": "待研判",
+                "observation_status": "valid",
+                "activity_status": "变化线索（待核）",
+                "compliance_status": "暂不评估（资料未取得）",
+                "disposition_status": "待研判",
+                "area_ha": 4.08,
+                "center_lonlat": [
+                  121.282032,
+                  37.505124
+                ],
+                "bbox": [
+                  121.280143,
+                  37.502306,
+                  121.283893,
+                  37.508295
+                ],
+                "observed_at": "2026-12-03",
+                "baseline_at": "2022-01-01",
+                "window": "2025-01-01 至 2026-12-03",
+                "rule_score": 13.4,
+                "score_label": "多源证据排序分（未校准）",
+                "score_note": "七族证据排序分不是违法概率；缺失族按 0 计分只表示证据不足。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.9992,
+                  "cloud_pct_now": null,
+                  "cloud_pct_base": null,
+                  "registration_error_m": null
+                },
+                "counter_evidence": [
+                  "缺失族按 0 计分，只表示没有该族证据，不等于确认不存在"
+                ],
+                "missing": [
+                  "F02 采坑形态/台阶",
+                  "F03 堆场/体积增长",
+                  "F06 新增/加宽道路/车辙",
+                  "F11 水体浑浊/排水/铁染",
+                  "F14 合规边界关系",
+                  "F15 许可/审批状态",
+                  "F17 现场核查/无人机/人工"
+                ],
+                "recommended_actions": [],
+                "source": "GEE 多源融合",
+                "has_geometry": true,
+                "run_id": "yt-nrt-20261206-211518-layers-clean",
+                "source_type": "yantai_multisource",
+                "data_platforms": [
+                  "GEE"
+                ],
+                "evidence_family_sources": {
+                  "O": "GEE S2_SR_HARMONIZED + Dynamic World"
+                },
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "RIV-DAGUJIAHE-ENC-20261203-0040",
+                "title": "多源候选 RIV-DAGUJIAHE-ENC-20261203-0040",
+                "subtitle": "大沽夹河河道 · 3.96 ha · 证据 C / P2",
+                "domain": "river",
+                "domain_label": "河道侵占",
+                "priority": "P2",
+                "legacy_priority": null,
+                "lifecycle": "待研判",
+                "observation_status": "valid",
+                "activity_status": "变化线索（待核）",
+                "compliance_status": "暂不评估（资料未取得）",
+                "disposition_status": "待研判",
+                "area_ha": 3.96,
+                "center_lonlat": [
+                  121.329021,
+                  37.357654
+                ],
+                "bbox": [
+                  121.327548,
+                  37.355717,
+                  121.330209,
+                  37.359694
+                ],
+                "observed_at": "2026-12-03",
+                "baseline_at": "2022-01-01",
+                "window": "2025-01-01 至 2026-12-03",
+                "rule_score": 6.6,
+                "score_label": "多源证据排序分（未校准）",
+                "score_note": "七族证据排序分不是违法概率；缺失族按 0 计分只表示证据不足。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.9992,
+                  "cloud_pct_now": null,
+                  "cloud_pct_base": null,
+                  "registration_error_m": null
+                },
+                "counter_evidence": [
+                  "缺失族按 0 计分，只表示没有该族证据，不等于确认不存在"
+                ],
+                "missing": [
+                  "F02 采坑形态/台阶",
+                  "F03 堆场/体积增长",
+                  "F06 新增/加宽道路/车辙",
+                  "F11 水体浑浊/排水/铁染",
+                  "F14 合规边界关系",
+                  "F15 许可/审批状态",
+                  "F17 现场核查/无人机/人工"
+                ],
+                "recommended_actions": [],
+                "source": "GEE 多源融合",
+                "has_geometry": true,
+                "run_id": "yt-nrt-20261206-211518-layers-clean",
+                "source_type": "yantai_multisource",
+                "data_platforms": [
+                  "GEE"
+                ],
+                "evidence_family_sources": {
+                  "O": "GEE S2_SR_HARMONIZED + Dynamic World"
+                },
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "RIV-DAGUJIAHE-ENC-20261203-0041",
+                "title": "多源候选 RIV-DAGUJIAHE-ENC-20261203-0041",
+                "subtitle": "大沽夹河河道 · 1.64 ha · 证据 C / P2",
+                "domain": "river",
+                "domain_label": "河道侵占",
+                "priority": "P2",
+                "legacy_priority": null,
+                "lifecycle": "待研判",
+                "observation_status": "valid",
+                "activity_status": "变化线索（待核）",
+                "compliance_status": "暂不评估（资料未取得）",
+                "disposition_status": "待研判",
+                "area_ha": 1.64,
+                "center_lonlat": [
+                  121.28311,
+                  37.307095
+                ],
+                "bbox": [
+                  121.282159,
+                  37.306024,
+                  121.284181,
+                  37.307855
+                ],
+                "observed_at": "2026-12-03",
+                "baseline_at": "2022-01-01",
+                "window": "2025-01-01 至 2026-12-03",
+                "rule_score": 6.6,
+                "score_label": "多源证据排序分（未校准）",
+                "score_note": "七族证据排序分不是违法概率；缺失族按 0 计分只表示证据不足。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.9992,
+                  "cloud_pct_now": null,
+                  "cloud_pct_base": null,
+                  "registration_error_m": null
+                },
+                "counter_evidence": [
+                  "缺失族按 0 计分，只表示没有该族证据，不等于确认不存在"
+                ],
+                "missing": [
+                  "F02 采坑形态/台阶",
+                  "F03 堆场/体积增长",
+                  "F06 新增/加宽道路/车辙",
+                  "F11 水体浑浊/排水/铁染",
+                  "F14 合规边界关系",
+                  "F15 许可/审批状态",
+                  "F17 现场核查/无人机/人工"
+                ],
+                "recommended_actions": [],
+                "source": "GEE 多源融合",
+                "has_geometry": true,
+                "run_id": "yt-nrt-20261206-211518-layers-clean",
+                "source_type": "yantai_multisource",
+                "data_platforms": [
+                  "GEE"
+                ],
+                "evidence_family_sources": {
+                  "O": "GEE S2_SR_HARMONIZED + Dynamic World"
+                },
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "RIV-DAGUJIAHE-ENC-20261203-0042",
+                "title": "多源候选 RIV-DAGUJIAHE-ENC-20261203-0042",
+                "subtitle": "大沽夹河河道 · 1.28 ha · 证据 C / P2",
+                "domain": "river",
+                "domain_label": "河道侵占",
+                "priority": "P2",
+                "legacy_priority": null,
+                "lifecycle": "待研判",
+                "observation_status": "valid",
+                "activity_status": "变化线索（待核）",
+                "compliance_status": "暂不评估（资料未取得）",
+                "disposition_status": "待研判",
+                "area_ha": 1.28,
+                "center_lonlat": [
+                  121.281393,
+                  37.495663
+                ],
+                "bbox": [
+                  121.28097,
+                  37.49438,
+                  121.281945,
+                  37.49744
+                ],
+                "observed_at": "2026-12-03",
+                "baseline_at": "2022-01-01",
+                "window": "2025-01-01 至 2026-12-03",
+                "rule_score": 6.6,
+                "score_label": "多源证据排序分（未校准）",
+                "score_note": "七族证据排序分不是违法概率；缺失族按 0 计分只表示证据不足。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.9992,
+                  "cloud_pct_now": null,
+                  "cloud_pct_base": null,
+                  "registration_error_m": null
+                },
+                "counter_evidence": [
+                  "缺失族按 0 计分，只表示没有该族证据，不等于确认不存在"
+                ],
+                "missing": [
+                  "F02 采坑形态/台阶",
+                  "F03 堆场/体积增长",
+                  "F06 新增/加宽道路/车辙",
+                  "F11 水体浑浊/排水/铁染",
+                  "F14 合规边界关系",
+                  "F15 许可/审批状态",
+                  "F17 现场核查/无人机/人工"
+                ],
+                "recommended_actions": [],
+                "source": "GEE 多源融合",
+                "has_geometry": true,
+                "run_id": "yt-nrt-20261206-211518-layers-clean",
+                "source_type": "yantai_multisource",
+                "data_platforms": [
+                  "GEE"
+                ],
+                "evidence_family_sources": {
+                  "O": "GEE S2_SR_HARMONIZED + Dynamic World"
+                },
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "RIV-DAGUJIAHE-ENC-20261203-0043",
+                "title": "多源候选 RIV-DAGUJIAHE-ENC-20261203-0043",
+                "subtitle": "大沽夹河河道 · 0.64 ha · 证据 C / P2",
+                "domain": "river",
+                "domain_label": "河道侵占",
+                "priority": "P2",
+                "legacy_priority": null,
+                "lifecycle": "待研判",
+                "observation_status": "valid",
+                "activity_status": "变化线索（待核）",
+                "compliance_status": "暂不评估（资料未取得）",
+                "disposition_status": "待研判",
+                "area_ha": 0.64,
+                "center_lonlat": [
+                  121.32168,
+                  37.440499
+                ],
+                "bbox": [
+                  121.321153,
+                  37.439977,
+                  121.322287,
+                  37.440891
+                ],
+                "observed_at": "2026-12-03",
+                "baseline_at": "2022-01-01",
+                "window": "2025-01-01 至 2026-12-03",
+                "rule_score": 13.4,
+                "score_label": "多源证据排序分（未校准）",
+                "score_note": "七族证据排序分不是违法概率；缺失族按 0 计分只表示证据不足。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.9992,
+                  "cloud_pct_now": null,
+                  "cloud_pct_base": null,
+                  "registration_error_m": null
+                },
+                "counter_evidence": [
+                  "缺失族按 0 计分，只表示没有该族证据，不等于确认不存在"
+                ],
+                "missing": [
+                  "F02 采坑形态/台阶",
+                  "F03 堆场/体积增长",
+                  "F06 新增/加宽道路/车辙",
+                  "F11 水体浑浊/排水/铁染",
+                  "F14 合规边界关系",
+                  "F15 许可/审批状态",
+                  "F17 现场核查/无人机/人工"
+                ],
+                "recommended_actions": [],
+                "source": "GEE 多源融合",
+                "has_geometry": true,
+                "run_id": "yt-nrt-20261206-211518-layers-clean",
+                "source_type": "yantai_multisource",
+                "data_platforms": [
+                  "GEE"
+                ],
+                "evidence_family_sources": {
+                  "O": "GEE S2_SR_HARMONIZED + Dynamic World"
+                },
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              },
+              {
+                "id": "RIV-DAGUJIAHE-ENC-20261203-0044",
+                "title": "多源候选 RIV-DAGUJIAHE-ENC-20261203-0044",
+                "subtitle": "大沽夹河河道 · 0.56 ha · 证据 C / P2",
+                "domain": "river",
+                "domain_label": "河道侵占",
+                "priority": "P2",
+                "legacy_priority": null,
+                "lifecycle": "待研判",
+                "observation_status": "valid",
+                "activity_status": "变化线索（待核）",
+                "compliance_status": "暂不评估（资料未取得）",
+                "disposition_status": "待研判",
+                "area_ha": 0.56,
+                "center_lonlat": [
+                  121.318487,
+                  37.325164
+                ],
+                "bbox": [
+                  121.317409,
+                  37.324917,
+                  121.319665,
+                  37.325489
+                ],
+                "observed_at": "2026-12-03",
+                "baseline_at": "2022-01-01",
+                "window": "2025-01-01 至 2026-12-03",
+                "rule_score": 0,
+                "score_label": "多源证据排序分（未校准）",
+                "score_note": "七族证据排序分不是违法概率；缺失族按 0 计分只表示证据不足。",
+                "quality": {
+                  "resolution_m": 10,
+                  "valid_ratio": 0.9992,
+                  "cloud_pct_now": null,
+                  "cloud_pct_base": null,
+                  "registration_error_m": null
+                },
+                "counter_evidence": [
+                  "缺失族按 0 计分，只表示没有该族证据，不等于确认不存在"
+                ],
+                "missing": [
+                  "F01 裸地扩张/持续",
+                  "F02 采坑形态/台阶",
+                  "F03 堆场/体积增长",
+                  "F06 新增/加宽道路/车辙",
+                  "F11 水体浑浊/排水/铁染",
+                  "F14 合规边界关系",
+                  "F15 许可/审批状态",
+                  "F17 现场核查/无人机/人工"
+                ],
+                "recommended_actions": [],
+                "source": "GEE 多源融合",
+                "has_geometry": true,
+                "run_id": "yt-nrt-20261206-211518-layers-clean",
+                "source_type": "yantai_multisource",
+                "data_platforms": [
+                  "GEE"
+                ],
+                "evidence_family_sources": {},
+                "hr_review": null,
+                "insar": null,
+                "dynamic_world": null
+              }
+            ],
+            "scope": "active",
+            "run_id": null,
+            "active_run_id": "yt-nrt-20261206-211518-layers-clean",
+            "truncated": true,
+            "boundary": "curated=仅试点冻结人工样区事件；active=冻结样区 + 当前生效发布（准实时）；all=全部历史运行。两类事件只能分列展示，禁止混算统计口径。"
+          },
+          "error": null
+        }
+      ],
+      "citations": [
+        {
+          "tool": "list_yantai_events"
+        }
+      ],
+      "latency": 67.32,
+      "elapsed_ms": 80770,
+      "pass": true,
+      "missingRequired": [],
+      "forbiddenHit": [],
+      "missingTools": []
+    }
+  ]
+}

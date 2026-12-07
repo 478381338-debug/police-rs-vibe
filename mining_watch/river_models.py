@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Iterable
 
+import math
+
 import numpy as np
 from scipy import ndimage as ndi
 from scipy.stats import chi2
@@ -97,6 +99,8 @@ class RiverModelInputs:
     pixel_size_m: float = 10.0
     observed_at: str | None = None
     baseline_at: str | None = None
+    segment_id: str | None = None
+    scene_ids: list[str] | None = None
     bands_pre: dict[str, np.ndarray] | None = None
     bands_post: dict[str, np.ndarray] | None = None
     scl_pre: np.ndarray | None = None
@@ -123,6 +127,27 @@ class RiverModelInputs:
 
 
 # --------------------------------------------------------------------- 工具
+_SEGMENT_CODES = {
+    "jiehe": "JIEHE",
+    "wulonghe": "WULONGHE",
+    "dagujiahe": "DAGUJIAHE",
+}
+
+
+def _segment_code(value: Any) -> str:
+    """把河段标识压缩为 ID 安全的短码，避免跨 AOI 编号碰撞。"""
+    key = str(value or "").strip()
+    lowered = key.lower()
+    if lowered in _SEGMENT_CODES:
+        return _SEGMENT_CODES[lowered]
+    for name, code in (("五龙河", "WULONGHE"), ("大沽夹河", "DAGUJIAHE"),
+                       ("界河", "JIEHE")):
+        if name in key:
+            return code
+    code = "".join(ch for ch in key.upper() if ch.isascii() and ch.isalnum())
+    return code[:12] or "UNK"
+
+
 def _nanmean(arr: np.ndarray, mask: np.ndarray | None = None) -> float | None:
     if arr is None:
         return None
@@ -425,6 +450,21 @@ def _candidate(
     caveat: str,
     cfg: RiverModelConfig,
 ) -> dict:
+    allowed = {
+        "delta_ndvi": 2.0, "delta_bsi": 2.0, "delta_ndbi": 2.0,
+        "ndvi_water": 1.0, "ndti": 1.0, "fai": 1.0,
+    }
+    for key, limit in allowed.items():
+        value = metrics.get(key)
+        if value is None:
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"河道候选光谱指标 {key} 非数值：{value!r}") from None
+        if not np.isfinite(number) or abs(number) > limit:
+            raise ValueError(
+                f"河道候选光谱指标越界：{key}={number}，物理上限 ±{limit}")
     centroid = _point_centroid_lonlat(comp["mask"], transform, crs)
     area_px = comp["area_px"]
     pixel_area = float(np.abs(transform.a * transform.e)) if transform else None
@@ -444,6 +484,37 @@ def _candidate(
         score = 100.0 * sum(
             weights[key] * float(evidence.get(key) or 0.0) for key in weights
         ) / total_w
+    # 物理次级区分项（0–15 分）：同一证据等级内按异常强度/面积/有效率连续排序，
+    # 避免单源光学候选全部锁死在 63.64。
+    phys_terms: list[float] = []
+    for key, scale in (("delta_ndti", cfg.a2_delta_ndti),
+                       ("delta_bsi", cfg.a1_delta_bsi),
+                       ("delta_ndbi", cfg.b_delta_ndbi),
+                       ("delta_ndvi", abs(cfg.b_delta_ndvi))):
+        value = metrics.get(key)
+        if value is not None:
+            try:
+                phys_terms.append(min(2.0, abs(float(value)) / max(float(scale), 1e-6)))
+            except (TypeError, ValueError):
+                pass
+    z_value = metrics.get("z_ndti")
+    if z_value is not None:
+        try:
+            phys_terms.append(min(2.0, abs(float(z_value)) / max(cfg.a2_z, 1e-6)))
+        except (TypeError, ValueError):
+            pass
+    phys_score = (sum(phys_terms) / len(phys_terms) / 2.0) if phys_terms else 0.0
+    area_ha = max(0.0, float(area_utm) / 10000.0)
+    area_score = min(1.0, math.log1p(area_ha) / math.log1p(50.0))
+    valid_ratio = None
+    try:
+        valid_ratio = float((quality or {}).get("valid_ratio"))
+    except (TypeError, ValueError):
+        pass
+    valid_score = min(1.0, max(0.0, valid_ratio if valid_ratio is not None else 0.5))
+    physical_strength = min(1.0, 0.70 * phys_score + 0.20 * area_score
+                            + 0.10 * valid_score)
+    score = min(100.0, score + 15.0 * physical_strength)
     score = max(0.0, score - float(gating.get("penalty") or 0.0))
     persist_scenes = int(evidence.get("persistence_scenes") or 1)
     opt_ok = (evidence.get("opt") or 0.0) > 0
@@ -471,9 +542,15 @@ def _candidate(
         "compactness": comp.get("compactness"),
         "elongation": comp.get("elongation"),
         "metrics": metrics,
+        # 扁平化供 factor_mapper/证据融合读取；缺失写 None，不补 0。
+        **{key: metrics.get(key) for key in
+           ("delta_ndvi", "delta_bsi", "delta_ndbi", "delta_ndti",
+            "ndvi_water", "delta_vv_db", "width_contraction")},
         "evidence": {k: evidence.get(k) for k in ("opt", "sar", "persist", "hr",
                                                   "persistence_scenes")},
         "rank_score": round(float(score), 2),
+        "rank_score_physical_bonus": round(15.0 * physical_strength, 3),
+        "physical_strength": round(physical_strength, 4),
         "gating_penalty": float(gating.get("penalty") or 0.0),
         "score_note": "0–100 证据排序分（未校准），不是违法概率或置信度。",
         "tier": tier,
@@ -533,6 +610,9 @@ def _model_a1(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalanc
             "isolated_pit_adjacent": pit_touch,
             "isolated_pit_ha": round(float((comp_mask & pit_dil).sum()) * (inp.pixel_size_m ** 2) / 10000.0, 3),
         }
+        sar_value, sar_metrics = _sample_sar_evidence(
+            inp, comp_mask, balance.w_core, cfg)
+        metrics.update(sar_metrics)
         lonlat = _point_centroid_lonlat(comp_mask, inp.transform, inp.crs)
         hit = _whitelist_hit(lonlat, inp.observed_at, whitelist)
         compliance = _compliance(hit, authorized)
@@ -545,7 +625,7 @@ def _model_a1(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalanc
             target="sand", subtype="A1_beach_sand", comp=comp,
             transform=inp.transform, crs=inp.crs, observed_at=inp.observed_at,
             metrics=metrics,
-            evidence={"opt": round(min(1.0, strength), 3), "sar": None,
+            evidence={"opt": round(min(1.0, strength), 3), "sar": sar_value,
                       "persist": _persist_evidence(inp, cfg), "hr": None,
                       "persistence_scenes": _persistence_scenes(inp)},
             gating=gating, quality=quality, compliance=compliance,
@@ -593,6 +673,9 @@ def _model_a2(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalanc
                     "z_ndti": z,
                     "zone_share": round(area_px / zone_px, 4),
                 }
+                sar_value, sar_metrics = _sample_sar_evidence(
+                    inp, comp_mask, zone_w, cfg)
+                metrics.update(sar_metrics)
                 lonlat = _point_centroid_lonlat(comp_mask, inp.transform, inp.crs)
                 hit = _whitelist_hit(lonlat, inp.observed_at, whitelist)
                 compliance = _compliance(hit, authorized)
@@ -607,7 +690,7 @@ def _model_a2(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalanc
                     target="sand", subtype="A2_dredging", comp=comp,
                     transform=inp.transform, crs=inp.crs, observed_at=inp.observed_at,
                     metrics=metrics,
-                    evidence={"opt": round(opt, 3), "sar": None,
+                    evidence={"opt": round(opt, 3), "sar": sar_value,
                               "persist": _persist_evidence(inp, cfg), "hr": None,
                               "persistence_scenes": _persistence_scenes(inp)},
                     gating=gating, quality=quality, compliance=compliance,
@@ -809,6 +892,13 @@ def _model_c(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalance
             if (comp["area_m2"] or 0) / 10000.0 < cfg.c_min_area_ha:
                 continue
             comp_mask = comp["mask"]
+            # opt 可为标量、逐像元数组或 comp_mask -> float 的函数；禁止整景 nanmax 顶满。
+            if callable(opt):
+                opt_value = float(opt(comp_mask))
+            elif isinstance(opt, np.ndarray):
+                opt_value = float(_nanmean(opt, comp_mask) or 0.0)
+            else:
+                opt_value = float(opt)
             lonlat = _point_centroid_lonlat(comp_mask, inp.transform, inp.crs)
             hit = _whitelist_hit(lonlat, inp.observed_at, whitelist)
             compliance = _compliance(hit, authorized)
@@ -821,11 +911,14 @@ def _model_c(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalance
             for key in list(local_metrics):
                 if isinstance(local_metrics[key], np.ndarray):
                     local_metrics[key] = round(float(_nanmean(local_metrics[key], comp_mask) or 0), 4)
+            sar_value, sar_metrics = _sample_sar_evidence(
+                inp, comp_mask, zone_w, cfg)
+            local_metrics.update(sar_metrics)
             out.append(_candidate(
                 target="water_anomaly", subtype=subtype, comp=comp,
                 transform=inp.transform, crs=inp.crs, observed_at=inp.observed_at,
                 metrics=local_metrics,
-                evidence={"opt": round(min(1.0, max(0.0, opt)), 3), "sar": None,
+                evidence={"opt": round(min(1.0, max(0.0, opt_value)), 3), "sar": sar_value,
                           "persist": _persist_evidence(inp, cfg), "hr": None,
                           "persistence_scenes": _persistence_scenes(inp)},
                 gating=gating, quality=quality, compliance=compliance,
@@ -856,8 +949,8 @@ def _model_c(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalance
         if ndci_post is not None:
             c1_metrics["ndci"] = ndci_post
         emit(mask, "C1_algae", c1_metrics,
-             float(np.nanmax(fai_post[zone_w]) if np.isfinite(fai_post[zone_w]).any() else 0)
-             / max(cfg.c1_fai, 1e-6) * 0.5 + 0.5,
+             lambda m: (float(_nanmean(fai_post, m) or 0)
+                        / max(cfg.c1_fai, 1e-6) * 0.5 + 0.5),
              "藻华/富营养化线索；需排除浅水沙底、岸边植被混合像元与太阳耀斑。")
 
     # C2 高浑浊：ΔNDTI + 上游参照
@@ -885,8 +978,8 @@ def _model_c(inp: RiverModelInputs, cfg: RiverModelConfig, balance: WaterBalance
             emit(mask, "C2_turbidity",
                  {"ndti_post": ndti_post, "delta_ndti": d_ndti,
                   "z_ndti": zmap if d_ndti is not None else None},
-                 float(np.nanmax(d_ndti[np.isfinite(d_ndti)]) if d_ndti is not None
-                       and np.isfinite(d_ndti).any() else 0) / max(cfg.c2_delta_ndti, 1e-6) * 0.6 + 0.4,
+                 lambda m: (float(_nanmean(d_ndti, m) or 0)
+                            / max(cfg.c2_delta_ndti, 1e-6) * 0.6 + 0.4),
                  "高浑浊/泥沙羽流线索；已与同季基线差分，暴雨窗口自动降权。")
 
     # C3 黑臭：BOI 显著偏低 + 低反射率 + 光谱马氏距离
@@ -975,6 +1068,44 @@ def _persist_evidence(inp: RiverModelInputs, cfg: RiverModelConfig) -> float | N
     return round(min(1.0, (scenes - 1) / max(cfg.persist_sat_scenes - 1, 1)), 3)
 
 
+def _sample_sar_evidence(inp: RiverModelInputs, comp_mask: np.ndarray,
+                         zone_w: np.ndarray | None,
+                         cfg: RiverModelConfig) -> tuple[float | None, dict]:
+    """候选级 SAR 证据采样（方案二 D2.3）。
+
+    优先用前后两期 VV 差分的斑块均值 ``delta_vv_db`` 归一化（仅正向增亮计为
+    同向佐证，反向不补 0）；仅有目标期 VV 时退回相对常年水面背景中位数的
+    对比度。返回 ``(sar 置信度, 需并入 metrics 的字典)``；斑块内无有效 SAR
+    像元时保持 ``(None, {})``，不伪造 0。
+    """
+    mask = np.asarray(comp_mask, dtype=bool)
+    post = inp.vv_post
+    pre = inp.vv_pre
+    if post is not None and pre is not None:
+        d_vv = np.asarray(post, dtype="float64") - np.asarray(pre, dtype="float64")
+        delta = _nanmean(d_vv, mask)
+        if delta is None or not np.isfinite(delta):
+            return None, {}
+        scale = max(float(cfg.b_delta_vv_db), 1e-6)
+        sar = min(1.0, max(0.0, float(delta) / scale)) if delta > 0 else None
+        return (None if sar is None else round(sar, 3),
+                {"delta_vv_db": round(float(delta), 2)})
+    if post is None:
+        return None, {}
+    post_arr = np.asarray(post, dtype="float64")
+    local = _nanmean(post_arr, mask)
+    if local is None or zone_w is None:
+        return None, {}
+    background = post_arr[np.asarray(zone_w, dtype=bool)]
+    background = background[np.isfinite(background)]
+    if background.size == 0:
+        return None, {}
+    contrast = float(local) - float(np.median(background))
+    scale = max(float(cfg.a2_bright_contrast_db), 1e-6)
+    sar = min(1.0, max(0.0, contrast / scale))
+    return round(sar, 3), {"vv_contrast_db": round(contrast, 2)}
+
+
 def _night_light(inp: RiverModelInputs, mask: np.ndarray) -> dict:
     if inp.viirs_night_delta is None:
         return {"delta": None}
@@ -1000,6 +1131,9 @@ def _index_arrays(bands: dict[str, np.ndarray] | None,
                   scl: np.ndarray | None, valid: np.ndarray | None) -> dict[str, np.ndarray]:
     if not bands:
         return {}
+    if valid is None and scl is not None:
+        valid = idx.valid_mask(scl, channel="river")
+    bands = idx.sanitize_reflectance(bands, valid)
     out = {
         "blue": bands["blue"], "green": bands["green"], "red": bands["red"],
         "nir": bands["nir"], "swir16": bands["swir16"], "swir22": bands["swir22"],
@@ -1095,6 +1229,79 @@ def recompute_scores(features: list[dict],
 
 
 # --------------------------------------------------------------------- 主入口
+def _dedup_river_candidates(candidates: list[dict],
+                            iou_threshold: float = 0.85) -> list[dict]:
+    """A2_dredging 与 C2_turbidity 同一物理斑块合并，避免双计数。
+
+    仅当 IoU >= 0.85 或几何完全一致时合并；保留 A2 为主 subtype，
+    C2 记入 co_detected_subtypes，指标并入 metrics。
+    """
+    if len(candidates) < 2:
+        return candidates
+    from shapely.geometry import shape
+
+    def _geom(feature: dict):
+        geometry = feature.get("geometry")
+        if not geometry:
+            return None
+        try:
+            geom = shape(geometry)
+            return geom.buffer(0) if not geom.is_valid else geom
+        except Exception:
+            return None
+
+    a2_items = [f for f in candidates
+                if (f.get("properties") or {}).get("subtype") == "A2_dredging"]
+    c2_items = [f for f in candidates
+                if (f.get("properties") or {}).get("subtype") == "C2_turbidity"]
+    if not a2_items or not c2_items:
+        return candidates
+    removed: set[int] = set()
+    for a2 in a2_items:
+        ga = _geom(a2)
+        if ga is None:
+            continue
+        a_props = a2.setdefault("properties", {})
+        for c2 in c2_items:
+            if id(c2) in removed:
+                continue
+            gc = _geom(c2)
+            if gc is None:
+                continue
+            union = ga.union(gc).area
+            overlap = float(ga.intersection(gc).area / union) if union > 0 else 0.0
+            if overlap < iou_threshold:
+                continue
+            c_props = c2.get("properties") or {}
+            a_props.setdefault("co_detected_subtypes", [])
+            if "C2_turbidity" not in a_props["co_detected_subtypes"]:
+                a_props["co_detected_subtypes"].append("C2_turbidity")
+            a_metrics = a_props.setdefault("metrics", {})
+            c_metrics = c_props.get("metrics") or {}
+            a_props.setdefault("co_detected_metrics", {})["C2_turbidity"] = c_metrics
+            for key, value in c_metrics.items():
+                if a_metrics.get(key) is None and value is not None:
+                    a_metrics[key] = value
+                if a_props.get(key) is None and value is not None:
+                    a_props[key] = value
+            a_props["dedup_iou"] = round(overlap, 4)
+            a_props["area_ha"] = max(float(a_props.get("area_ha") or 0),
+                                     float(c_props.get("area_ha") or 0))
+            a_props["area_m2_utm32651"] = max(
+                float(a_props.get("area_m2_utm32651") or 0),
+                float(c_props.get("area_m2_utm32651") or 0))
+            a_props["rank_score"] = max(float(a_props.get("rank_score") or 0),
+                                        float(c_props.get("rank_score") or 0))
+            a_evidence = a_props.setdefault("evidence", {})
+            c_evidence = c_props.get("evidence") or {}
+            a_evidence["opt"] = max(float(a_evidence.get("opt") or 0),
+                                    float(c_evidence.get("opt") or 0))
+            removed.add(id(c2))
+    if not removed:
+        return candidates
+    return [feature for feature in candidates if id(feature) not in removed]
+
+
 def analyze_river_models(inp: RiverModelInputs,
                          config: RiverModelConfig | None = None,
                          whitelist: list[dict] | None = None) -> dict[str, Any]:
@@ -1169,14 +1376,44 @@ def analyze_river_models(inp: RiverModelInputs,
             if feat["properties"]["tier"] == "一级":
                 feat["properties"]["tier"] = "二级"
 
+    # 河道必须携带同季真实基线日与观测质量标签，融合链路不得回退陆地基线。
+    quality_tags = list(quality.get("data_quality_tags") or [])
+    if quality.get("observation_status") == "gap":
+        quality_tags.append("gap_observation")
+    elif quality.get("observation_status") not in (None, "valid"):
+        quality_tags.append("degraded_observation")
+    if quality.get("scale_tier") == "scale_limited":
+        quality_tags.append("scale_limited")
+    for feat in candidates:
+        props = feat.setdefault("properties", {})
+        props.setdefault("baseline_at", inp.baseline_at)
+        props.setdefault("window_start", inp.baseline_at)
+        props.setdefault("window_end", inp.observed_at)
+        props.setdefault("segment_id", inp.segment_id)
+        props.setdefault("valid_frac", quality.get("valid_ratio"))
+        if inp.scene_ids:
+            props.setdefault("scene_ids", list(inp.scene_ids))
+        if quality_tags:
+            props["data_quality_tags"] = sorted(set(
+                list(props.get("data_quality_tags") or []) + quality_tags))
+
+    # A2/C2 同一物理斑块合并，必须在写 ID 前去重，避免双计数。
+    candidates = _dedup_river_candidates(candidates)
+
     for index, feat in enumerate(candidates, start=1):
         props = feat["properties"]
-        props["id"] = (f"RIV-{str(props.get('target') or 'x')[:3].upper()}-"
-                       f"{(inp.observed_at or date.today().isoformat()).replace('-', '')}-{index:04d}")
+        segment = _segment_code(inp.segment_id or "unknown")
+        target = str(props.get("target") or "x")[:3].upper()
+        observed = (inp.observed_at or date.today().isoformat()).replace("-", "")
+        props["id"] = f"RIV-{segment}-{target}-{observed}-{index:04d}"
         if feat.get("geometry") is None:
             feat["geometry"] = props.pop("geometry", None)
         else:
             props.pop("geometry", None)
+
+    ids = [str(f["properties"].get("id")) for f in candidates]
+    if len(ids) != len(set(ids)):
+        raise ValueError("河道候选 ID 不唯一：禁止写出去重前的 GeoJSON")
 
     summary = {
         "sand": sum(1 for f in candidates if f["properties"]["target"] == "sand"),

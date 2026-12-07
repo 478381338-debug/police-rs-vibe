@@ -3,6 +3,8 @@
 
   const $ = (id) => document.getElementById(id);
   const BOOT_STARTED = performance.now();
+  let initialEvent = new URLSearchParams(location.search).get("event_id");
+  let detailRequest = 0;
   const state = {
     data: null,
     event: null,
@@ -24,7 +26,7 @@
     focusPatches: [],
     selectedPatch: null,
     showAllLabels: false,
-    run: new URLSearchParams(window.location.search).get("run") || "",
+    run: new URLSearchParams(window.location.search).get("run") || (initialEvent ? "all" : ""),
     release: null,
     releasePoll: null,
     updatingRuns: false,
@@ -35,6 +37,7 @@
   };
 
   const DECISIONS = ["需补许可", "需高分复核", "需现场核查", "非采掘变化"];
+  const assist = window.YantaiAssist({ esc, api, state });
   const PRIORITY_LABEL = { P1: "P1 一级", P2: "P2 二级", P3: "P3 三级", Q: "Q 资料缺口" };
 
   function esc(value) {
@@ -304,6 +307,11 @@
     const event = state.events.find((e) => e.id === id);
     if (!event) return;
     state.event = event;
+    const url = new URL(location.href);
+    if (url.searchParams.has("event_id")) {
+      url.searchParams.set("event_id", id);
+      history.replaceState({}, "", url);
+    }
     document.querySelectorAll(".yw-event-card").forEach((el) => {
       el.classList.toggle("selected", el.dataset.id === id);
     });
@@ -315,7 +323,15 @@
         else if (layer.getLatLng) state.map.setView(layer.getLatLng(), initial ? 12 : 14);
       } catch (_) { /* ignore */ }
     }
-    renderDetail();
+    if (state.user) {
+      $("yw-detail").innerHTML = '<p class="yw-block" role="status">正在读取事件 ' + esc(id) + ' 的研判记录…</p>';
+      refreshEvent(id).catch((err) => {
+        if (state.event?.id !== id) return;
+        $("yw-detail").innerHTML = '<div class="yw-block" role="alert">无法加载研判记录。' + esc(err.message) +
+          ' <button class="yw-btn" id="yw-retry-detail">重新读取</button></div>';
+        $("yw-retry-detail").onclick = () => selectEvent(id, true);
+      });
+    } else renderDetail();
     if (event.region_id && state.regions.length) {
       setRegion(event.region_id, { focus: event.focus_patches || [] });
     } else if (!event.region_id) {
@@ -359,7 +375,8 @@
           stateTag("细排 " + num(event.rank_score_continuous, 1) + " · 覆盖 " +
             Math.round(Number(event.evidence_coverage || 0) * 100) + "%", "gray"),
       ].join("");
-      return '<button type="button" class="yw-event-card ' + priorityClass(event.priority) + '" data-id="' + esc(event.id) + '">' +
+      return '<button type="button" class="yw-event-card ' + priorityClass(event.priority) +
+        (state.event?.id === event.id ? ' selected' : '') + '" data-id="' + esc(event.id) + '">' +
         '<div class="yw-event-top"><span class="yw-priority ' + priorityClass(event.priority) + '">' + esc(event.priority) + '</span>' +
         '<span class="yw-tag">' + esc(event.domain_label || "") + '</span></div>' +
         '<h3>' + esc(event.title) + '</h3>' +
@@ -1533,19 +1550,20 @@
         (c.verdict ? '<li>复核结论：' + esc(c.verdict) + '</li>' : '') +
         '</ul><div class="yw-review-actions"><a class="yw-btn" href="/workspace?case=' + encodeURIComponent(c.id) + '">打开案件工作台</a></div></div>';
     }
-    const agentLink = '<a class="yw-btn" href="/agent?event_id=' + encodeURIComponent(event.id) + '">智能体研判</a>';
     const action = canDraftCase()
-      ? '<div class="yw-review-actions"><button type="button" class="yw-btn" id="yw-case-draft">创建案件草稿</button>' + agentLink + '</div>'
-      : '<p class="yw-state-note">当前角色不能建案草稿；需指挥员或管理员在案件工作台确认。</p><div class="yw-review-actions">' + agentLink + '</div>';
+      ? '<div class="yw-review-actions"><button type="button" class="yw-btn" id="yw-case-draft">创建案件草稿</button></div>'
+      : '<p class="yw-state-note">当前角色不能建案草稿，需指挥员或管理员确认。</p>';
     return '<div class="yw-block"><h3>关联案件</h3><p class="yw-state-note">尚未建案。智能体只提供研判建议，正式建案需有权限人员确认。</p>' + action + '</div>';
   }
 
   function feedbackBlock(event) {
     const items = event.feedback || [];
     const rows = items.map((f) => {
-      const canCurate = canReviewWarning() && Number(f.kb_candidate) === 1 && !f.curated_at;
+      const canCurate = canReviewWarning() && f.verdict !== "inconclusive" && Number(f.kb_candidate) === 1 && !f.curated_at;
       return '<li><b>' + esc(f.verdict) + '</b> · ' + esc(f.reason_code) +
         (f.note ? ' · ' + esc(f.note) : '') +
+        (f.assist_run_id ? ' · ' + (f.assessment === 'helpful' ? '建议有帮助' : '建议需纠正') +
+          '<details data-assist-history="' + esc(f.assist_run_id) + '"><summary>查看当时的建议</summary><p></p></details>' : '') +
         ' · ' + esc(f.reviewer_name || '审核员') +
         ' · ' + esc(String(f.reviewed_at || '').replace('T', ' ').slice(0, 19)) +
         (f.curated_at ? ' · 已策展 ' + esc(String(f.curated_at).replace('T', ' ').slice(0, 19)) : '') +
@@ -1554,17 +1572,19 @@
     }).join("");
     const form = canReviewWarning()
       ? '<div class="yw-feedback-form">' +
-        '<select id="yw-feedback-verdict">' +
-        '<option value="confirmed">confirmed 属实</option>' +
+        '<select aria-label="人工复核结论" id="yw-feedback-verdict">' +
+        '<option value="">请选择人工复核结论</option><option value="confirmed">confirmed 属实</option>' +
         '<option value="excluded">excluded 排除</option>' +
         '<option value="inconclusive">inconclusive 无法判定</option>' +
         '</select>' +
-        '<select id="yw-feedback-reason">' + FEEDBACK_REASON_CODES.map((r) => '<option value="' + esc(r) + '">' + esc(r) + '</option>').join("") + '</select>' +
+        '<select aria-label="复核原因" id="yw-feedback-reason"><option value="">请选择复核原因</option>' + FEEDBACK_REASON_CODES.map((r) => '<option value="' + esc(r) + '">' + esc(r) + '</option>').join("") + '</select>' +
+        '<label>对本次辅助判读的评价<select id="yw-assessment"' + (assist.referenceable(event) ? '' : ' disabled') +
+        '><option value="">不关联建议</option><option value="helpful">建议有帮助</option><option value="needs_correction">建议需纠正</option></select></label>' +
         '<textarea id="yw-feedback-note" placeholder="反馈说明（可选）"></textarea>' +
         '<div class="yw-review-actions"><button type="button" class="yw-btn" id="yw-feedback-submit">提交复核反馈</button></div>' +
         '</div>'
       : '<p class="yw-state-note">反馈仅审核员/管理员可提交；这里只显示历史反馈。</p>';
-    return '<div class="yw-block"><h3>复核反馈</h3>' +
+    return '<div class="yw-block" id="yw-event-feedback"><h3>复核反馈</h3>' +
       (rows ? '<ul class="yw-list">' + rows + '</ul>' : '<p class="yw-state-note">尚无审核员反馈记录。</p>') +
       '<p class="yw-state-note">反馈只记录人工结论与原因，不会自动改写遥感活动判断或规则。</p>' + form + '</div>';
   }
@@ -1589,7 +1609,9 @@
   }
 
   async function refreshEvent(eventId) {
+    const request = ++detailRequest;
     const event = await api("/api/yantai/events/" + encodeURIComponent(eventId));
+    if (request !== detailRequest || state.event?.id !== eventId) return;
     state.event = event;
     const list = (state.data && state.data.events) || [];
     const index = list.findIndex((e) => e.id === eventId);
@@ -1602,7 +1624,7 @@
     try {
       const result = await api("/api/yantai/events/" + encodeURIComponent(eventId) + "/case-draft", { method: "POST", body: {} });
       toast("案件草稿已创建：" + result.case.case_no);
-      await refreshEvent(eventId);
+      if (state.event?.id === eventId) await refreshEvent(eventId);
     } catch (err) {
       toast(err.message + (err.status === 403 ? "（当前角色无权限）" : ""));
     }
@@ -1612,18 +1634,25 @@
     const verdict = ($("yw-feedback-verdict") || {}).value || "";
     const reason = ($("yw-feedback-reason") || {}).value || "";
     const note = ($("yw-feedback-note") || {}).value || "";
+    const assessment = $("yw-assessment")?.value;
+    if (!verdict || !reason) { toast("请先选择人工结论和复核原因"); return; }
+    if (assessment === "needs_correction" && !note.trim()) { toast("请在反馈说明中填写需要纠正之处"); return; }
+    const submit = $("yw-feedback-submit");
+    submit.disabled = true;
     try {
       await api("/api/yantai/events/" + encodeURIComponent(eventId) + "/feedback", {
-        method: "POST", body: { verdict, reason_code: reason, note, kb_candidate: true },
+        method: "POST", body: { verdict, reason_code: reason, note, kb_candidate: verdict !== "inconclusive",
+          ...(assessment ? { assessment, assist_run_id: state.event.latest_assist.agent_run_id } : {}) },
       });
-      toast("复核反馈已提交；待人工策展后才进入反证库");
-      await refreshEvent(eventId);
+      toast(verdict === "inconclusive" ? "已记录无法判定，本次反馈不会进入反证库" : "反馈已保存，待审核员策展");
+      if (state.event?.id === eventId) await refreshEvent(eventId);
     } catch (err) {
       toast(err.message + (err.status === 403 ? "（当前角色无权限）" : ""));
-    }
+    } finally { submit.disabled = false; }
   }
 
   async function curateFeedback(feedbackId) {
+    const eventId = state.event?.id;
     const item = ((state.event && state.event.feedback) || []).find((f) => f.id === feedbackId);
     if (!item) { toast("反馈记录已变化，请刷新后重试"); return; }
     if (!window.confirm("确认把这条人工反馈晋升为反证记忆？晋升后可被相似检索引用，也可按版本回滚。")) return;
@@ -1637,7 +1666,7 @@
         body: { title: title.trim() || null, exclusion_rule: rule.trim() || null },
       });
       toast("已晋升为反证记忆；可在学习指标查看活跃记忆数");
-      await refreshEvent(state.event.id);
+      if (state.event?.id === eventId) await refreshEvent(eventId);
     } catch (err) {
       toast(err.message + (err.status === 403 ? "（当前角色无权限）" : ""));
     }
@@ -1656,7 +1685,7 @@
       ["观测窗口", event.window || "—"],
       ["规则证据分", event.rule_score == null ? "不评分" : num(event.rule_score) + "（未校准）"],
       ["影像", "Sentinel-2 10 m"],
-      ["有效像元", q.valid_ratio ? pct(q.valid_ratio) : "—"],
+      ["有效像元", q.valid_ratio != null ? pct(q.valid_ratio) : "未提供"],
     ].map(([k, v]) => '<div class="yw-fact"><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>').join("");
 
     const reviewButtons = DECISIONS.map((d) =>
@@ -1671,8 +1700,10 @@
       stateTag(PRIORITY_LABEL[event.priority] || event.priority, event.priority === "P2" ? "warn" : "") +
       stateTag(event.lifecycle || "", event.lifecycle === "已排除" ? "ok" : "gray") + "</div></div>" +
       '<div class="yw-detail-body">' +
+      assist.block(event) +
       '<div class="yw-block"><h3>四类状态</h3><div class="yw-state-grid">' +
-      '<div class="yw-state"><span>观测质量</span><b>' + (q.valid_ratio ? pct(q.valid_ratio) + " 有效" : "无有效观测") + '</b></div>' +
+      '<div class="yw-state"><span>观测质量</span><b>' + (q.valid_ratio != null ? pct(q.valid_ratio) + " 有效" :
+        (event.observation_status === "gap" ? "观测缺口" : "有效比例未提供")) + '</b></div>' +
       '<div class="yw-state"><span>活动判断</span><b>' + esc(event.activity_status) + '</b></div>' +
       '<div class="yw-state"><span>合规判断</span><b>' + esc(event.compliance_status) + '</b></div>' +
       '<div class="yw-state"><span>处置状态</span><b>' + esc(event.disposition_status || event.lifecycle) + '</b></div>' +
@@ -1687,7 +1718,7 @@
       "<li>观测日期是影像成像日期，不是活动起始时间；缺测不等于无异常。</li>" +
       "<li>当前可运行方法只对应 BC1（露天坡面裸化）；BC2—BC6（堆场、硐口、河道采砂、厂区、便道）未建模，不能用同一阈值解释。</li>" +
       "</ul></div>" +
-      '<div class="yw-review"><h3>人工研判</h3>' +
+      '<div class="yw-review" id="yw-human-review"><h3>人工研判</h3>' +
       (state.user ? '<p style="font-size:10px;color:#667085">当前：' + esc(state.user.display_name || state.user.username) + "（" + esc(state.user.role) + '）</p>' :
         '<p style="font-size:10px;color:#b54708">研判需案件工作台账号（管理员/指挥员/审核员）。<a href="/workspace">去登录</a></p>') +
       '<textarea id="yw-review-note" placeholder="补充依据、核查建议或排除理由（可选）"></textarea>' +
@@ -1697,8 +1728,21 @@
       "</div>" + caseBlock(event) + feedbackBlock(event) + timelineBlock() + "</div>";
 
     const buttons = $("yw-detail").querySelectorAll("[data-decision]");
+    assist.bind();
+    $("yw-detail").querySelectorAll("[data-assist-history]").forEach((el) => {
+      el.ontoggle = async () => {
+        if (!el.open || el.dataset.loaded) return;
+        const out = el.querySelector("p");
+        out.textContent = "读取中…";
+        try {
+          const b = await api("/api/yantai/events/" + encodeURIComponent(event.id) + "/assists/" + encodeURIComponent(el.dataset.assistHistory));
+          out.textContent = [b.reason, ...(b.actions || []), "分析批次 " + b.source_run_id, "运行 " + b.agent_run_id].join(" · ");
+          el.dataset.loaded = "1";
+        } catch (err) { out.textContent = "未能读取原建议，可折叠后重试。" + err.message; }
+      };
+    });
     buttons.forEach((btn) => {
-      btn.disabled = !state.user;
+      btn.disabled = !(canDraftCase() || canReviewWarning());
       btn.addEventListener("click", () => submitReview(event.id, btn.dataset.decision));
     });
     const draftBtn = $("yw-case-draft");
@@ -1722,6 +1766,7 @@
       const res = await api("/api/yantai/events/" + encodeURIComponent(eventId) + "/review", {
         method: "POST", body: { decision, note, basis },
       });
+      if (state.event?.id !== eventId) return;
       const index = state.data.events.findIndex((e) => e.id === eventId);
       if (index >= 0) state.data.events[index] = res.event;
       state.event = res.event;
@@ -1900,7 +1945,7 @@
     });
   }
 
-  async function applyRegionFilter(region) {
+  async function applyRegionFilter(region, preferredId) {
     state.filter.region = region;
     const params = new URLSearchParams({ region });
     // 横州/全部区域没有当前烟台运行批次的事件；切区时不用烟台 run 过滤，避免误显示 0 条。
@@ -1914,9 +1959,16 @@
     renderMap();
     renderCoverage();
     fitAll();
-    if (state.events.length) selectEvent(state.events[0].id, true, true);
+    selectInitial(preferredId);
     toast("已切换样区：" + ({ yantai: "烟台", hengzhou: "横州", all: "全部" }[region] || region) +
       "，共 " + state.data.events.length + " 条事件");
+  }
+
+  function selectInitial(id) {
+    const item = id ? state.events.find(e => e.id === id) : state.events[0];
+    if (item) selectEvent(item.id, !id, true);
+    else $("yw-detail").innerHTML = '<p class="yw-block" role="status">' +
+      (id ? '当前范围内没有事件 ' + esc(id) + '。请核对事件号或切换批次。' : '当前范围内没有可查看的事件。') + '</p>';
   }
 
   async function load() {
@@ -1950,7 +2002,16 @@
       $("yw-img-meta").innerHTML = '<span class="yw-caveat">样区影像列表加载失败：' +
         esc(state.regionError || "无可用样区") + "。缺测不显示“0 异常”。</span>";
     }
-    if (!state.event && state.data.events.length) selectEvent(state.data.events[0].id, true, true);
+    if (initialEvent) {
+      const target = initialEvent;
+      initialEvent = null;
+      if (target.toUpperCase().startsWith("HZ")) {
+        $("yw-filter-region").value = "hengzhou";
+        await applyRegionFilter("hengzhou", target);
+      } else selectInitial(target);
+      return;
+    }
+    if (!state.event && state.data.events.length) selectInitial();
     else if (state.event) {
       renderDetail();
       if (state.region) renderRegionEvidence();

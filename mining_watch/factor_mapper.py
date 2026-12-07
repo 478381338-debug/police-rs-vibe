@@ -282,6 +282,28 @@ def _f10_insar(props: dict, factors: list[dict],
         insar = {"coherence": props.get("insar_coherence")}
     if insar is None:
         return
+    low_support = bool(insar.get("low_spatial_support"))
+    try:
+        px = int(insar.get("valid_pixel_count"))
+        if px <= 2:
+            low_support = True
+    except (TypeError, ValueError):
+        px = None
+    try:
+        span = float(insar.get("span_days"))
+        if span < 180.0:
+            low_support = True
+    except (TypeError, ValueError):
+        span = None
+    if low_support:
+        # 空间支撑不足/短基线：F10 各分项封顶 0.33，且禁止“年垂直沉降”表述。
+        sensor_quality["insar"] = {
+            "status": "low_spatial_support",
+            "valid_pixel_count": px,
+            "span_days": span,
+            "note": ("有效相干像元≤2 或观测跨度<180 天：仅保留短基线 LOS "
+                     "视线向速率辅助信号，F10 封顶 0.33，不作年垂直沉降"),
+        }
     coherence = _num(insar.get("coherence"))
     if coherence is not None and coherence < INSAR_COHERENCE_MIN:
         # BUG-5：失相干是传感器级质量门，不触发全局 Q01。
@@ -301,7 +323,7 @@ def _f10_insar(props: dict, factors: list[dict],
     if ccd:
         factors.append({
             "id": "F10_ccd",
-            "strength": 0.67,
+            "strength": 0.33 if low_support else 0.67,
             "observed_at": insar.get("reference_date") or insar.get("observed_at"),
             "source": "CDSE Sentinel-1 IW SLC 局地失相干 CCD（D2）",
             "note": ("背景高相干而图斑内相干性崩塌：地表强物理扰动线索"
@@ -312,10 +334,11 @@ def _f10_insar(props: dict, factors: list[dict],
     if funnel is not None and funnel <= -10.0:
         factors.append({
             "id": "F10_disp",
-            "strength": 0.67,
+            "strength": 0.33 if low_support else 0.67,
             "observed_at": insar.get("reference_date") or insar.get("observed_at"),
             "source": "CDSE S1 SLC 去趋势沉降漏斗（D1）",
-            "note": f"去趋势漏斗对比度 {funnel:.1f} mm/yr（核区减外环）",
+            "note": (f"去趋势漏斗对比度 {funnel:.1f} mm/yr（核区减外环）"
+                     + ("；low_spatial_support，仅作辅助信号" if low_support else "")),
             "derived": True,
         })
         specific = True
@@ -325,7 +348,7 @@ def _f10_insar(props: dict, factors: list[dict],
         return
     factors.append({
         "id": "F10",
-        "strength": strength,
+        "strength": min(float(strength), 0.33) if low_support else strength,
         "observed_at": insar.get("reference_date") or insar.get("observed_at"),
         "source": "CDSE Sentinel-1 IW SLC 同轨 InSAR",
         "note": (f"LOS {insar.get('vel_mm_yr')} mm/yr，相干性 {insar.get('coherence')}；"

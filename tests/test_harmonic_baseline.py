@@ -151,6 +151,46 @@ class HarmonicBaselineTest(unittest.TestCase):
         self.assertLessEqual(float(info_clip["d"].max()), 10.0)
         self.assertLessEqual(float(state_clip.s.max()), 9.5)
 
+    def test_cusum_resets_first_alarm_after_valid_decay(self):
+        state = hb.CusumState.initialize((1, 1))
+        state, info = hb.update_cusum(
+            state, np.array([[6.0]]), when="2026-01-01", strong_z=None)
+        self.assertTrue(info["alarm"].all())
+        first_jan = int(state.first_alarm[0, 0])
+        self.assertGreater(first_jan, 0)
+
+        # 01-05 有效且衰减：必须清空 first_alarm，阻断跨月残留。
+        state, info = hb.update_cusum(
+            state, np.array([[-9.0]]), when="2026-01-05", strong_z=None)
+        self.assertFalse(info["alarm"].any())
+        self.assertEqual(int(state.first_alarm[0, 0]), 0)
+        self.assertEqual(int(state.streak[0, 0]), 0)
+
+        # 02-01、02-02 再次报警：只能从 02-01 重新起算，跨度 1 天不确认。
+        state, info = hb.update_cusum(
+            state, np.array([[6.0]]), when="2026-02-01", strong_z=None)
+        self.assertTrue(info["alarm"].all())
+        state, info = hb.update_cusum(
+            state, np.array([[6.0]]), when="2026-02-02", strong_z=None)
+        self.assertFalse(info["confirmed"].any())
+        self.assertEqual(float(info["span_days"][0, 0]), 1.0)
+
+    def test_cusum_cloud_gap_keeps_alarm_state(self):
+        state = hb.CusumState.initialize((1, 1))
+        state, _ = hb.update_cusum(
+            state, np.array([[6.0]]), when="2026-01-01", strong_z=None)
+        # 01-10 云掩膜：streak/first_alarm 不得被清零。
+        state, info = hb.update_cusum(
+            state, np.array([[np.nan]]), when="2026-01-10", strong_z=None)
+        self.assertFalse(info["alarm"].any())
+        self.assertEqual(int(state.streak[0, 0]), 1)
+        self.assertGreater(int(state.first_alarm[0, 0]), 0)
+        # 01-20 再次有效报警：连续第 2 景，跨度 19 天，应确认。
+        state, info = hb.update_cusum(
+            state, np.array([[6.0]]), when="2026-01-20", strong_z=None)
+        self.assertTrue(info["confirmed"].all())
+        self.assertEqual(float(info["span_days"][0, 0]), 19.0)
+
     def test_parameter_pack_roundtrip(self):
         dates, series, _ = self._synthetic(n=12)
         fit = hb.fit_harmonic(series, dates)

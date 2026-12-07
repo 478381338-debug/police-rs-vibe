@@ -17,6 +17,8 @@ SCENARIOS = {
     "S5": "河道采砂",
     "S6": "堆场/排土场/尾矿",
     "S7": "废弃矿山复采",
+    "S8": "河道侵占",
+    "S9": "水体扰动/水色异常",
 }
 
 # 情景专属检测阈值包（land BSI 通道）；S5 不走陆地检测器。
@@ -28,6 +30,14 @@ DETECTION_PACKS: dict[str, dict[str, float]] = {
     "S5": {"delta_bsi": 0.12, "ndvi_drop": 0.05, "z": 2.5, "min_area_m2": 500},
     "S6": {"delta_bsi": 0.08, "ndvi_drop": 0.05, "z": 2.5, "min_area_m2": 2000},
     "S7": {"delta_bsi": 0.08, "ndvi_drop": 0.05, "z": 2.5, "min_area_m2": 2000},
+    "S8": {"delta_bsi": 0.12, "ndvi_drop": 0.05, "z": 2.5, "min_area_m2": 500},
+    "S9": {"delta_bsi": 0.08, "ndvi_drop": 0.05, "z": 2.5, "min_area_m2": 300},
+}
+
+RIVER_TARGET_SCENARIOS = {
+    "sand": "S5",
+    "encroach": "S8",
+    "water_anomaly": "S9",
 }
 
 
@@ -68,10 +78,14 @@ def route(props: dict, *, aoi_type: str | None = None) -> ScenarioRoute:
     kind = str(aoi_type or props.get("aoi_type") or "").lower()
 
     if channel == "river" or layer == "river_candidate" or kind == "river_sand":
+        target = str(props.get("target") or "").lower()
+        scenario_id = RIVER_TARGET_SCENARIOS.get(target, "S5")
+        label = SCENARIOS[scenario_id]
         return ScenarioRoute(
-            "S5", ["S3"],
-            "河道走廊/AOI 类型为 river_sand：强制走双源水体平衡三目标流水线，不复用陆地 BSI",
-            "delegated", DETECTION_PACKS["S5"])
+            scenario_id, ["S3"],
+            f"河道走廊三目标={target or 'unknown'}：路由 {scenario_id}（{label}），"
+            "强制走双源水体平衡三目标流水线，不复用陆地 BSI",
+            "delegated", DETECTION_PACKS[scenario_id])
 
     insar_funnel = _num(props.get("insar_funnel_contrast_mm_yr"))
     insar_ccd = bool(props.get("insar_ccd"))

@@ -93,6 +93,16 @@ scenarios:
     weights: {O: 0.20, S: 0.25, L: 0.10, D: 0.10, T: 0.05, C: 0.20, H: 0.10}
     required_family_any: [O, S]
     key_factors: [F01, F06, F07, F10, F13, F14, F15, F17]
+  S8:
+    name: "河道侵占"
+    weights: {O: 0.25, S: 0.28, L: 0.08, D: 0.04, T: 0.03, C: 0.22, H: 0.10}
+    required_family_any: [O, S]
+    key_factors: [F01, F02, F03, F06, F11, F14, F15, F17]
+  S9:
+    name: "水体扰动/水色异常"
+    weights: {O: 0.38, S: 0.10, L: 0.05, D: 0.00, T: 0.02, C: 0.25, H: 0.20}
+    required_family_any: [O]
+    key_factors: [F01, F11, F12, F14, F15, F17]
 
 evidence_tiers:
   # 判定顺序 A→B→C→D；C 的 any 表示 min_score 或 min_families 任一满足即可

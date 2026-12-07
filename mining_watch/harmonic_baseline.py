@@ -358,9 +358,19 @@ def update_cusum(
     s_prev = state.s
     s = np.where(finite, np.maximum(0.0, s_prev + d_eff - k), s_prev)
     alarm = finite & (s > h)
-    streak = np.where(alarm, state.streak + 1, 0).astype("int16")
+    # 三态：有效且报警 -> streak+1；有效且退出报警 -> streak/first 归 0；
+    # 无效（云掩膜/缺测）-> 保持上一状态，避免单景云遮挡打断真实持续扰动。
+    streak = np.where(
+        finite, np.where(alarm, state.streak + 1, 0), state.streak
+    ).astype("int16")
     ordinal = _ordinal(when)
-    first = np.where((alarm & (state.first_alarm == 0)), ordinal, state.first_alarm)
+    first = np.where(
+        finite,
+        np.where(alarm,
+                 np.where(state.first_alarm == 0, ordinal, state.first_alarm),
+                 0),
+        state.first_alarm,
+    )
     spread = np.where(alarm & (first > 0), ordinal - first, 0)
     if strong_z is None:
         strong = np.zeros(d.shape, dtype=bool)

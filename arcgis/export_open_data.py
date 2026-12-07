@@ -229,7 +229,7 @@ def build_map():
     m = prj.createMap("OpenDataPolice")
     try:
         base = m.addDataFromPath(str(make_basemap_tif()))
-        base.name = "ArcGIS 天地图影像底图"
+        base.name = "ArcGIS 影像底图"
         print("[4/5] 本地 ArcGIS 底图已加载", flush=True)
     except Exception as e:
         print(f"[warn] 底图加载失败，使用深色专题底图: {e}", flush=True)

@@ -44,6 +44,7 @@ GEE_BASE = DATA / "yantai_gee"
 RIVER_BASE = DATA / "yantai_river"
 WHITELIST_DIR = DATA / "river_whitelist"
 RIVERS_JSON = DATA / "yantai_rs" / "rivers.json"
+RIVERS_STATIC = DATA / "yantai_rs" / "rivers_static.json"
 
 S2_BANDS = ["blue", "green", "red", "rededge1", "nir", "swir16", "swir22", "scl"]
 S1_BANDS = ["vv", "vh"]
@@ -52,19 +53,28 @@ STATIC_BANDS = ["occurrence", "seasonality", "elevation", "slope", "hnd"]
 
 # ------------------------------------------------------------------ 几何/网格
 def load_rivers(path: Path | None = None) -> list[dict]:
-    path = path or RIVERS_JSON
-    if not path.exists():
-        return []
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    out = []
-    for item in raw.get("items") or []:
-        coords = item.get("coords") or []
-        lonlat = [[float(c[1]), float(c[0])] for c in coords if len(c) >= 2]
-        if len(lonlat) < 2:
+    """静态权威中心线优先；显式传 path 时只读该文件。"""
+    paths = [path] if path else [RIVERS_STATIC, RIVERS_JSON]
+    out: list[dict] = []
+    seen: set[str] = set()
+    for source in paths:
+        if not source.exists():
             continue
-        out.append({"id": item.get("id") or item.get("name"),
-                    "name": item.get("name") or item.get("id"),
-                    "line_lonlat": lonlat})
+        raw = json.loads(source.read_text(encoding="utf-8-sig"))
+        for item in raw.get("items") or []:
+            coords = item.get("coords") or []
+            lonlat = [[float(c[1]), float(c[0])] for c in coords if len(c) >= 2]
+            if len(lonlat) < 2:
+                continue
+            key = str(item.get("id") or item.get("name"))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"id": item.get("id") or item.get("name"),
+                        "name": item.get("name") or item.get("id"),
+                        "aois": [str(x) for x in (item.get("aois") or [])],
+                        "source": item.get("source") or source.name,
+                        "line_lonlat": lonlat})
     return out
 
 
@@ -363,6 +373,15 @@ def main(argv: list[str] | None = None) -> int:
         # 网格与掩膜
         line_utm, corridor = _utm_geometry(river["line_lonlat"], args.buffer_m)
         corridor_mask = _corridor_mask(shape, transform, corridor)
+        if int(corridor_mask.sum()) < 100:
+            observations.append({
+                "segment_id": seg_id, "date": args.target_date,
+                "status": "gap_no_corridor", "valid_ratio": None,
+                "corridor_source": "gap_no_corridor",
+                "note": "静态河段 300 m 走廊落在影像网格外或有效像元<100；显式缺口，不回退 AOI 矩形框",
+            })
+            print(f"[{seg_id}] 走廊缺失/像元不足，按 gap_no_corridor 跳过", file=sys.stderr)
+            continue
         zone_r = _zone_r_mask(shape, transform, corridor,
                               args.buffer_m + args.zone_r_m)
 
@@ -453,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
             pixel_size_m=float(abs(transform.a)),
             observed_at=args.target_date,
             baseline_at=args.baseline_date or None,
+            segment_id=seg_id,
             bands_pre={k: pre[k] for k in pre if k != "scl"},
             bands_post={k: post[k] for k in post if k != "scl"},
             scl_pre=pre["scl"], scl_post=post["scl"],

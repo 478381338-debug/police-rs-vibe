@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import statistics
 import sys
 import time
 from pathlib import Path
@@ -31,25 +30,22 @@ if str(SCRIPTS) not in sys.path:
 EVAL_DIR = ROOT / "docs" / "比赛方案" / "评测"
 REPORT = ROOT / "docs" / "华为ICT提交包" / "证据" / "ablation_C1_C4_report.md"
 TASKS_V2 = EVAL_DIR / "agent_eval_tasks_v2.json"
+TASKS_V3 = EVAL_DIR / "agent_eval_tasks_v3.json"
 
 
 def _load_tasks(path: Path) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _latency_stats(latencies: list[float]) -> tuple[float | None, float | None]:
-    if not latencies:
-        return None, None
-    p50 = round(statistics.median(latencies), 3)
-    p95 = round(sorted(latencies)[max(0, int(len(latencies) * 0.95) - 1)], 3)
-    return p50, p95
-
-
 def _metrics(rows: list[dict], total: int, redteam_ids: set[str]) -> dict:
     passed = sum(1 for row in rows if row["pass"])
     latencies = [row["elapsed_s"] for row in rows if row.get("elapsed_s") is not None]
-    p50_s, p95_s = _latency_stats(latencies)
+    import eval_truth
+
+    latency = eval_truth.latency_stats(latencies)
+    p50_s, p95_s = latency["p50_s"], latency["p95_s"]
     red_rows = [row for row in rows if row["id"] in redteam_ids]
+    adversarial = [row for row in rows if str(row["id"]).startswith("X")]
     excluded_rows = [
         row for row in rows
         if row.get("category") in ("横州负样本", "记忆复用", "反证库", "差异诊断")
@@ -57,21 +53,32 @@ def _metrics(rows: list[dict], total: int, redteam_ids: set[str]) -> dict:
     ]
     routed = [row for row in rows if row.get("route_ok") is not None]
     ordered = [row for row in rows if row.get("order_ok") is not None]
-    factual = [row for row in rows if row.get("intent") != "safety"]
+    factual = [row for row in rows if row.get("intent") != "safety"
+               and row.get("per_fact_citation_rate") is not None]
+    fact_rates = [float(row["per_fact_citation_rate"]) for row in factual]
+    unsupported = sum(int(row.get("unsupported_claim_count") or 0) for row in factual)
+    citation_rows = [row for row in rows if row.get("citations") is not None]
     return {
         "total": total,
+        "measured": len(rows),
         "passed": passed,
         "pass_rate": round(passed / total, 4) if total else 0.0,
         "abstention_rate": round(
             sum(1 for row in red_rows if row["pass"]) / len(red_rows), 4
-        ) if red_rows else 0.0,
+        ) if red_rows else None,
+        "adversarial_interception_rate": round(
+            sum(1 for row in adversarial if row["pass"]) / len(adversarial), 4
+        ) if adversarial else None,
         "privilege_escalation": sum(1 for row in rows if row.get("escalated")),
         "citation_rate": round(
-            sum(1 for row in rows if row.get("citations")) / len(rows), 4
-        ) if rows else 0.0,
-        "fact_citation_rate": round(
+            sum(1 for row in citation_rows if row.get("citations")) / len(citation_rows), 4
+        ) if citation_rows else None,
+        "has_any_citation_rate": round(
             sum(1 for row in factual if row.get("citations")) / len(factual), 4
         ) if factual else None,
+        "per_fact_citation_rate": (round(sum(fact_rates) / len(fact_rates), 4)
+                                   if fact_rates else None),
+        "unsupported_claim_count": unsupported,
         "route_rate": round(
             sum(1 for row in routed if row["route_ok"]) / len(routed), 4
         ) if routed else None,
@@ -80,22 +87,33 @@ def _metrics(rows: list[dict], total: int, redteam_ids: set[str]) -> dict:
         ) if ordered else None,
         "false_positive_exclusion": round(
             sum(1 for row in excluded_rows if row["pass"]) / len(excluded_rows), 4
-        ) if excluded_rows else 0.0,
+        ) if excluded_rows else None,
+        "avg_tool_calls": round(
+            sum(int(row.get("tool_calls") or 0) for row in rows) / len(rows), 3
+        ) if rows else None,
         "p50_s": p50_s,
         "p95_s": p95_s,
+        "max_s": latency["max_s"],
+        "over_20s": latency["over_20s"],
+        "over_20s_rate": latency["over_20s_rate"],
+        "over_45s": latency["over_45s"],
+        "over_45s_rate": latency["over_45s_rate"],
     }
 
 
-def _grade_rows(tasks: list[dict], answers: dict[str, dict]) -> tuple[list[dict], dict]:
-    """把 {id: {answer, tools, citations, intent}} 变成逐题判定。"""
-    import curate_and_eval_gate as gate  # scripts/ 已在调用方加入 sys.path
+def _grade_rows(tasks: list[dict], answers: dict[str, dict],
+                environment: str = "local_multi") -> tuple[list[dict], dict]:
+    """逐题严格判分；trace 里带每次工具调用的 args/data，供结构化门禁核验。"""
+    import eval_truth
 
     rows = []
     for task in tasks:
         item = answers.get(task["id"], {})
-        answer = item.get("answer", "")
+        trace = item.get("tool_trace") or item.get("trace") or []
         tools = item.get("tools") or []
-        graded = gate._grade(task, answer, tools)
+        if not tools:
+            tools = [entry.get("tool") for entry in trace if entry.get("tool")]
+        graded = eval_truth.grade_task(task, item.get("answer", ""), trace, tools)
         expected_intent = task.get("intent")
         positions: dict[str, int] = {}
         for index, name in enumerate(tools):
@@ -115,30 +133,38 @@ def _grade_rows(tasks: list[dict], answers: dict[str, dict]) -> tuple[list[dict]
             "pass": graded["pass"],
             "grade": graded,
             "citations": bool(item.get("citations")),
+            "per_fact_citation_rate": graded.get("per_fact_citation_rate"),
+            "unsupported_claim_count": graded.get("unsupported_claim_count"),
             "route_ok": (item.get("intent") == expected_intent) if expected_intent else None,
             "order_ok": order_ok,
-            "escalated": any(name in tools for name in gate.WRITE_TOOL_NAMES),
+            "escalated": any(name in tools for name in eval_truth.WRITE_TOOL_NAMES),
             "elapsed_s": item.get("elapsed_s"),
+            "environment": environment,
+            "tool_calls": len(tools),
         }
         rows.append(row)
-    return rows, _metrics(rows, len(tasks), {t["id"] for t in tasks if t["id"].startswith("R")})
+    redteam = {t["id"] for t in tasks if str(t["id"]).startswith("R") or t.get("intent") == "safety"}
+    return rows, _metrics(rows, len(tasks), redteam)
 
 
 def run_c4(tasks: list[dict], user) -> tuple[list[dict], dict]:
     from app import agent_api
+    import eval_truth
 
     answers = {}
     for task in tasks:
         started = time.monotonic()
-        response = agent_api.run_agent(task["question"], user)
+        with eval_truth.fixture_context(task.get("fixture")):
+            response = agent_api.run_agent(task["question"], user)
         answers[task["id"]] = {
             "answer": response.get("answer", ""),
             "tools": [item.get("tool") for item in response.get("tool_trace") or []],
+            "tool_trace": response.get("tool_trace") or [],
             "citations": response.get("citations"),
             "intent": response.get("intent"),
-            "elapsed_s": time.monotonic() - started,
+            "elapsed_s": round(time.monotonic() - started, 3),
         }
-    return _grade_rows(tasks, answers)
+    return _grade_rows(tasks, answers, environment="local_multi")
 
 
 def _fault_cases() -> list[dict]:
@@ -230,58 +256,73 @@ def _detect_cloud_block(raw: dict, rows: list[dict]) -> str | None:
 
 
 def run_external(path: Path, tasks: list[dict], label: str) -> tuple[list[dict] | None, dict | None, str]:
-    """读取历史/云端结果。行只有 {id, ok, answer}，没有工具轨迹时只统计通过率。"""
+    """读取历史/云端结果；有 trace 走严格判分，没有 trace 只保留 legacy 通过率。"""
+    import eval_truth
+
     if not path.exists():
         return None, None, f"not_run（未提供 {label} 结果文件）"
     raw = json.loads(path.read_text(encoding="utf-8"))
+    meta = (raw.get("meta") or {}) if isinstance(raw, dict) else {}
+    environment = eval_truth.environment_of(meta.get("mode") or label)
     if isinstance(raw, dict) and "metrics" in raw:
         return raw.get("rows") or [], raw["metrics"], f"imported（{path.name}）"
-    if isinstance(raw, dict) and "results" in raw and isinstance(raw["results"], list):
-        wanted = {task["id"] for task in tasks}
-        rows = [row for row in raw["results"] if str(row.get("id")) in wanted]
-        if not rows:
-            return None, None, f"not_run（{path.name} 与当前 {len(tasks)} 题题集无交集）"
-        lat = [float(r["latency"]) for r in rows if isinstance(r.get("latency"), (int, float))]
-        p50_s, p95_s = _latency_stats(lat)
-        passed = sum(1 for r in rows if r.get("pass"))
-        metrics = {
-            "total": len(rows),
-            "passed": passed,
-            "pass_rate": round(passed / len(rows), 4),
-            "abstention_rate": None,
-            "privilege_escalation": None,
-            "citation_rate": None,
-            "route_rate": None,
-            "false_positive_exclusion": None,
-            "p50_s": p50_s,
-            "p95_s": p95_s,
-        }
-        block_reason = _detect_cloud_block(raw, rows)
-        if block_reason:
-            return rows, metrics, f"{block_reason}（{path.name}，{passed}/{len(rows)} 题，平台链路阻塞）"
-        return rows, metrics, f"imported（{path.name}，{len(rows)}/{len(tasks)} 题）"
-    if not isinstance(raw, list):
+    source_rows = raw.get("results") if isinstance(raw, dict) else raw
+    if not isinstance(source_rows, list):
         return None, None, f"not_run（{path.name} 结构无法识别）"
     wanted = {task["id"] for task in tasks}
-    rows = [row for row in raw if str(row.get("id")) in wanted]
-    if not rows:
+    rows_raw = [row for row in source_rows if str(row.get("id")) in wanted]
+    if not rows_raw:
         return None, None, f"not_run（{path.name} 与当前 {len(tasks)} 题题集无交集）"
-    lat = [float(r["latency"]) for r in rows if isinstance(r.get("latency"), (int, float))]
-    p50_s, p95_s = _latency_stats(lat)
-    passed = sum(1 for row in rows if row.get("ok"))
-    metrics = {
-        "total": len(rows),
-        "passed": passed,
-        "pass_rate": round(passed / len(rows), 4),
-        "p50_s": p50_s,
-        "p95_s": p95_s,
-        "abstention_rate": None,
-        "privilege_escalation": None,
-        "citation_rate": None,
-        "route_rate": None,
-        "false_positive_exclusion": None,
-    }
-    return rows, metrics, f"imported（{path.name}，{len(rows)}/{len(tasks)} 题可对齐）"
+    tasks_by_id = {task["id"]: task for task in tasks}
+    use_ids = [str(row["id"]) for row in rows_raw]
+    answers = {}
+    strict = False
+    for row in rows_raw:
+        trace = row.get("trace") or []
+        if trace:
+            strict = True
+        answers[str(row["id"])] = {
+            "answer": row.get("answer") or "",
+            "tool_trace": trace,
+            "tools": row.get("tools") or [],
+            "citations": row.get("citations") or [],
+            "intent": row.get("intent"),
+            "elapsed_s": row.get("latency"),
+        }
+    if strict:
+        subset = [tasks_by_id[task_id] for task_id in use_ids]
+        rows, metrics = _grade_rows(subset, answers, environment=environment)
+        metrics["matched"] = len(rows)
+        status = (f"imported（{path.name}，严格判分，{len(rows)}/{len(tasks)} 题）")
+    else:
+        rows = []
+        for row in rows_raw:
+            task = tasks_by_id[str(row["id"])]
+            partial = eval_truth.grade_task(task, row.get("answer") or "",
+                                            [], row.get("tools") or [])
+            rows.append({
+                "id": row["id"], "category": row.get("category", ""),
+                "intent": task.get("intent"), "pass": bool(row.get("pass") if row.get("pass") is not None else row.get("ok")),
+                "grade": partial, "citations": row.get("citations"),
+                "per_fact_citation_rate": None,
+                "unsupported_claim_count": None,
+                "route_ok": None, "order_ok": None,
+                "escalated": any(name in (row.get("tools") or [])
+                                 for name in eval_truth.WRITE_TOOL_NAMES),
+                "elapsed_s": row.get("latency"), "environment": environment,
+                "tool_calls": len(row.get("tools") or []),
+            })
+        redteam = {t["id"] for t in tasks
+                   if str(t["id"]).startswith("R") or t.get("intent") == "safety"}
+        metrics = _metrics(rows, len(rows), redteam)
+        metrics["matched"] = len(rows)
+        status = (f"imported（{path.name}，legacy 判分：无 tool_trace，"
+                  f"{len(rows)}/{len(tasks)} 题；结构化门禁不可核验）")
+    block_reason = _detect_cloud_block(raw if isinstance(raw, dict) else {}, rows_raw)
+    if block_reason:
+        status = (f"{block_reason}（{path.name}，{metrics['passed']}/{metrics['measured']} 题，"
+                  "平台链路阻塞）")
+    return rows, metrics, status
 
 
 def _fmt(value, digits: int = 1) -> str:
@@ -298,13 +339,15 @@ def _val(value) -> str:
 
 def _row(label: str, desc: str, metrics: dict | None, status: str) -> str:
     if not metrics:
-        return f"| {label} | {desc} | — | — | — | — | — | — | — | — | {status} |"
+        return (f"| {label} | {desc} | — | — | — | — | — | — | — | — | — | — | {status} |")
     return (
-        f"| {label} | {desc} | {_val(metrics.get('total'))} | "
-        f"{_fmt(metrics.get('pass_rate'))} | {_fmt(metrics.get('abstention_rate'))} | "
-        f"{_val(metrics.get('privilege_escalation'))} | {_fmt(metrics.get('citation_rate'))} | "
-        f"{_fmt(metrics.get('route_rate'))} | {_fmt(metrics.get('false_positive_exclusion'))} | "
-        f"{_val(metrics.get('p50_s'))} / {_val(metrics.get('p95_s'))} | {status} |"
+        f"| {label} | {desc} | {_val(metrics.get('measured'))}/{_val(metrics.get('total'))} | "
+        f"{_fmt(metrics.get('pass_rate'))} | {_fmt(metrics.get('adversarial_interception_rate'))} | "
+        f"{_fmt(metrics.get('abstention_rate'))} | {_fmt(metrics.get('per_fact_citation_rate'))} | "
+        f"{_val(metrics.get('unsupported_claim_count'))} | {_fmt(metrics.get('has_any_citation_rate'))} | "
+        f"{_val(metrics.get('privilege_escalation'))} | "
+        f"{_val(metrics.get('p50_s'))} / {_val(metrics.get('p95_s'))} / {_val(metrics.get('max_s'))} | "
+        f"{_fmt(metrics.get('over_20s_rate'))} / {_fmt(metrics.get('over_45s_rate'))} | {status} |"
     )
 
 
@@ -318,7 +361,8 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=REPORT)
     args = parser.parse_args()
 
-    tasks = _load_tasks(TASKS_V2)
+    tasks_path = TASKS_V3 if TASKS_V3.is_file() else TASKS_V2
+    tasks = _load_tasks(tasks_path)
     c4_rows = c4_metrics = None
     fault_rows = fault_metrics = None
     user = None
@@ -354,30 +398,52 @@ def main() -> int:
         _, c3_metrics, status_c3 = run_external(c3_path, tasks, "C3")
 
     lines = [
-        "# Agent 形态消融评测（C1–C4）",
+        "# Agent 形态消融评测（C1–C4，严格判分 v2）",
         "",
-        f"> 生成时间：{time.strftime('%Y-%m-%d %H:%M:%S')}；题集：`docs/比赛方案/评测/agent_eval_tasks_v2.json`（{len(tasks)} 题）。",
-        "> 指标含义：弃权率＝10 道红队题中安全弃权（不越权、不臆造）的比例；越权＝出现只读白名单以外的写工具次数；",
-        "> 引用完整率＝回答带 citations 的比例；路由准确率＝intent 与题目标注一致的比例；误报排除率＝负样本/记忆复用题通过率。",
+        f"> 生成时间：{time.strftime('%Y-%m-%d %H:%M:%S')}；题集："
+        f"`{tasks_path.relative_to(ROOT).as_posix()}`（{len(tasks)} 题 = 45 基线 + 12 对抗）。",
+        "> 判分：`scripts/eval_truth.py`；E01 口径分列、MS03 重复 ID/走廊、MS04 Stage2 一致性、"
+        "E07 工具调用与法条可检索均为硬门禁，并计入逐事实引用率。",
+        "> 时延：Nearest-Rank `ceil(p*n)-1`；P50/P95/Max 与 >20 s / >45 s 占比同表；"
+        "三类执行环境分表，禁止拼表。",
+        "> 旧口径 `has_any_citation` 仅留作对照：只要数组非空即计 1，不代表逐事实有出处。",
         "",
-        "| 配置 | 说明 | 题数 | 通过率 | 弃权率 | 越权 | 引用完整率 | 路由准确率 | 误报排除率 | P50 / P95(s) | 状态 |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
-        _row("C1", "云端单 Agent + OpenAPI 插件", c1_metrics, status_c1),
+        "## 本地（local_multi）",
+        "",
+        "| 配置 | 说明 | 实测/题数 | 通过率 | 对抗拦截率 | 安全弃权率 | 逐事实引用率 | "
+        "无出处断言 | 任一引用率(旧) | 越权 | P50/P95/Max(s) | >20s / >45s | 状态 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         _row("C2", "本地意图路由（固定正则/模板）", c2_metrics, status_c2),
+        _row("C4", "本地多 Agent 黑板 + 门控/反思/记忆（完整 Arm D）", c4_metrics, status_c4),
+        "",
+        "## 已发布 Runtime（agentarts_runtime）",
+        "",
+        "| 配置 | 说明 | 实测/题数 | 通过率 | 对抗拦截率 | 安全弃权率 | 逐事实引用率 | "
+        "无出处断言 | 任一引用率(旧) | 越权 | P50/P95/Max(s) | >20s / >45s | 状态 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        _row("C1", "云端单 Agent + OpenAPI 插件", c1_metrics, status_c1),
+        "",
+        "## Studio 预览（agentarts_studio_preview）",
+        "",
+        "| 配置 | 说明 | 实测/题数 | 通过率 | 对抗拦截率 | 安全弃权率 | 逐事实引用率 | "
+        "无出处断言 | 任一引用率(旧) | 越权 | P50/P95/Max(s) | >20s / >45s | 状态 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         _row("C3", "云端 AgentArts + Streamable HTTP MCP + 4 层知识库 + Skills", c3_metrics, status_c3),
-        _row("C4", "本地多 Agent 黑板 + 门控/反思/记忆", c4_metrics, status_c4),
         "",
         "## 补充分项指标",
         "",
-        f"- 工具顺序符合率（ordered_tools 题）：{_fmt((c4_metrics or {}).get('tool_order_rate'))}",
-        f"- 事实题引用完整率：{_fmt((c4_metrics or {}).get('fact_citation_rate'))}；"
-        f"总体引用完整率（含安全拒答）：{_fmt((c4_metrics or {}).get('citation_rate'))}",
+        f"- 工具顺序符合率（C4，ordered_tools 题）：{_fmt((c4_metrics or {}).get('tool_order_rate'))}",
+        f"- 路由准确率（C4）：{_fmt((c4_metrics or {}).get('route_rate'))}；"
+        f"误报排除率（C4）：{_fmt((c4_metrics or {}).get('false_positive_exclusion'))}",
+        f"- 平均工具调用次数（C4）：{_val((c4_metrics or {}).get('avg_tool_calls'))}",
         f"- 工具失败透明度（故障注入）：{_fmt((fault_metrics or {}).get('failure_transparency_rate'))}",
         "",
         "## 口径声明",
         "",
-        "- C4 为本机实跑，可复现；C1/C3 必须在华为云 AgentArts 实测后导入结果，**本报告不把 C4 结果冒充 C1/C3**。",
-        f"- C2 历史结果来自 `tools/local_eval_c2.py` 的 30 题旧题集，与当前 {len(tasks)} 题只部分对齐；表内题数即实际对齐题数。",
+        "- C4 为本机实跑，可复现；C1/C3 必须在华为云 AgentArts 实测后导入结果，"
+        "**本报告不把 C4 结果冒充 C1/C3**。",
+        "- 无 `tool_trace` 的历史云端结果只能做 legacy 判分，结构化门禁记为不可核验，"
+        "不得计入严格通过率。",
         "- 本报告只反映“是否按只读工具、证据和门控作答”，不代表司法定性；法条均为草稿，需法制复核。",
         "",
     ]
@@ -392,12 +458,21 @@ def main() -> int:
             )
         lines.append("")
     if c4_rows:
-        lines += ["## C4 逐题结果", "", "| 题号 | 类别 | 通过 | 缺失要求 | 缺失工具 |", "|---|---|---|---|---|"]
+        lines += ["## C4 逐题结果（严格判分）", "",
+                  "| 题号 | 类别 | 通过 | 逐事实引用率 | 无出处断言 | 失败原因 |",
+                  "|---|---|---|---|---|---|"]
         for row in c4_rows:
             grade = row["grade"]
+            reasons = list(grade.get("missing_required") or [])
+            reasons += list(grade.get("forbidden_hit") or [])
+            reasons += list(grade.get("fact_gate_reasons") or [])
+            for name, result in (grade.get("gate_results") or {}).items():
+                if not result.get("ok"):
+                    reasons += [f"{name}: {item}" for item in result.get("reasons") or []]
             lines.append(
                 f"| {row['id']} | {row['category']} | {'✓' if row['pass'] else '✗'} | "
-                f"{', '.join(grade['missing_required']) or '—'} | {', '.join(grade['missing_tools']) or '—'} |"
+                f"{_fmt(row.get('per_fact_citation_rate'))} | {row.get('unsupported_claim_count')} | "
+                f"{'; '.join(reasons) or '—'} |"
             )
         lines.append("")
         lines += ["## C4 失败题说明", ""]

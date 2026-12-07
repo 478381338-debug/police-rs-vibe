@@ -82,6 +82,10 @@
         <div class="agent-context">
           <label>事件号<input id="agent-event-id" type="text" placeholder="YT-E-2026-002" autocomplete="off"></label>
           <label>案件号<input id="agent-case-id" type="text" placeholder="CASE-..." autocomplete="off"></label>
+          <div class="agent-cf-box" title="仅在本次会话内存中做反事实推演，不修改数据库与案件证据链">
+            <label class="agent-cf-opt"><input id="agent-cf-drop" type="checkbox"> 反事实：屏蔽关键证据</label>
+            <label class="agent-cf-opt"><input id="agent-cf-conflict" type="checkbox"> 反事实：时间窗冲突</label>
+          </div>
         </div>
         <div class="agent-mode" id="agent-mode">工作流模式</div>
         <div class="agent-learning" id="agent-learning">学习记忆：读取中…</div>
@@ -125,6 +129,6 @@
   </div>
 
   <script src="/vendor/leaflet/leaflet.js"></script>
-  <script src="/static/agent.js?v=20261205b3"></script>
+  <script src="/static/agent.js?v=20261207assist1"></script>
 </body>
 </html>

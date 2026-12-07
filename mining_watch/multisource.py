@@ -414,8 +414,16 @@ def coherence_ok(value: Any, threshold: float = 0.35) -> bool:
 
 def strength_from_velocity(vel_mm_yr: Any, coherence: Any,
                            *, coherence_min: float = 0.35,
-                           single_period_mm: Any = None) -> tuple[float | None, str]:
-    """把 LOS 速率映射为 F10 强度；失相干或未达异常门槛写 None（不是 0）。"""
+                           single_period_mm: Any = None,
+                           valid_pixel_count: int | None = None,
+                           span_days: float | None = None) -> tuple[float | None, str]:
+    """把 LOS 速率映射为 F10 强度；失相干或未达异常门槛写 None（不是 0）。
+
+    短基线/低空间支撑（<=2 个有效相干像元或跨度 <180 天）不得给满分：
+    速率只能表述为“观测窗内 LOS 视线向短基线增量等效速率”。
+    """
+    low_support = ((valid_pixel_count is not None and int(valid_pixel_count) <= 2)
+                   or (span_days is not None and float(span_days) < 180.0))
     if not coherence_ok(coherence, coherence_min):
         return None, "传感器级失相干（coherence < 0.35），F10 记 null"
     try:
@@ -424,6 +432,11 @@ def strength_from_velocity(vel_mm_yr: Any, coherence: Any,
         vel = None
     if vel is not None and math.isfinite(vel):
         mag = abs(vel)
+        if low_support:
+            return 0.33, (
+                f"low_spatial_support：有效相干像元 {valid_pixel_count}、"
+                f"跨度 {span_days} 天；|LOS| {mag:.1f} mm/yr 仅作"
+                "短基线 LOS 视线向位移速率辅助信号，非年垂直沉降")
         if mag >= 30.0:
             return 1.0, f"|LOS| {mag:.1f} mm/yr ≥ 30，局部沉降/抬升明显"
         if mag >= 15.0:
@@ -436,6 +449,8 @@ def strength_from_velocity(vel_mm_yr: Any, coherence: Any,
     except (TypeError, ValueError):
         single = None
     if single is not None and math.isfinite(single):
+        if low_support:
+            return 0.33, "low_spatial_support：单期位移仅作辅助参考，不给满分"
         if single >= 20.0:
             return 0.67, f"单期 LOS 突变 {single:.1f} mm ≥ 20"
         return None, f"单期 LOS 突变 {single:.1f} mm 未达门槛，F10 记 null"
@@ -443,10 +458,34 @@ def strength_from_velocity(vel_mm_yr: Any, coherence: Any,
 
 
 # ------------------------------------------------------------- 河流观测契约
+SCENE_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})T\d{6}")
+
+
+def date_from_scene_id(scene_id: Any) -> str | None:
+    """从 Sentinel-2 `system:index`（YYYYMMDDTHHMMSS_...）取真实成像日期。
+
+    GEE 导出的 `date` 属性出现过 `2026-12-337` 这类“日字段写成年内第几天”
+    的坏值；`scene_id` 前 8 位是权威成像时间，用它回写日期不是猜测。
+    """
+    match = SCENE_DATE_RE.match(str(scene_id or "").strip())
+    if not match:
+        return None
+    try:
+        from datetime import date as _date
+
+        return _date(int(match.group(1)), int(match.group(2)),
+                     int(match.group(3))).isoformat()
+    except ValueError:
+        return None
+
+
 def normalize_river_observation(payload: dict) -> dict:
     """把 GEE 导出的河道观测统一为：
     {"segments":[{"id","name","observations":[{date,scene_id,valid_ratio,status,cloud_pct}],
                   "max_gap_days","valid_days","degraded_days","gap_days"}]}
+
+    `date` 优先取 `scene_id` 前 8 位的真实成像日期；坏值原样保留在
+    `date_raw` 供审计，不静默丢弃。
     """
     if not isinstance(payload, dict):
         return {"segments": []}
@@ -459,16 +498,23 @@ def normalize_river_observation(payload: dict) -> dict:
         for obs in seg.get("observations") or []:
             ratio = obs.get("valid_ratio")
             status = obs.get("status")
-            if status not in ("valid", "degraded", "gap"):
+            if status not in ("valid", "degraded", "gap", "gap_no_corridor"):
                 status = _obs_status(ratio)
-            observations.append({
-                "date": str(obs.get("date") or obs.get("acquired_at") or "")[:10] or None,
+            raw_date = str(obs.get("date") or obs.get("acquired_at") or "").strip() or None
+            date_short = raw_date[:10] if raw_date else None
+            scene_date = date_from_scene_id(obs.get("scene_id"))
+            item = {
+                "date": scene_date or date_short,
                 "scene_id": obs.get("scene_id"),
                 "valid_ratio": None if ratio is None else round(float(ratio), 4),
                 "status": status,
                 "cloud_pct": obs.get("cloud_pct"),
                 "river_pixels": obs.get("river_pixels"),
-            })
+            }
+            if scene_date and raw_date and scene_date != date_short:
+                item["date_raw"] = raw_date
+                item["date_source"] = "scene_id"
+            observations.append(item)
         observations.sort(key=lambda x: x.get("date") or "")
         dates = [o["date"] for o in observations if o.get("date")]
         out.append({
@@ -477,7 +523,8 @@ def normalize_river_observation(payload: dict) -> dict:
             "observations": observations,
             "valid_days": sum(1 for o in observations if o["status"] == "valid"),
             "degraded_days": sum(1 for o in observations if o["status"] == "degraded"),
-            "gap_days": sum(1 for o in observations if o["status"] == "gap"),
+            "gap_days": sum(1 for o in observations
+                            if o["status"] in ("gap", "gap_no_corridor")),
             "max_gap_days": seg.get("max_gap_days", _max_gap_days(dates)),
             "first_observation": dates[0] if dates else None,
             "last_observation": dates[-1] if dates else None,

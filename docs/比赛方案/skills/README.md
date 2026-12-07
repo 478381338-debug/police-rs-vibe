@@ -9,10 +9,11 @@ MCP 是“原子手脚”，Skill 是“领域工作法的 SOP”，多 Agent �
        └─ MCP 工具：提供只读事实（事件、法条、反证、到达圈、案件、记忆）
 ```
 
-## 四个 Skill
+## 五个 Skill
 
 | Skill | 解决的问题 | 关键门控 |
 |---|---|---|
+| [change-detection](skill-change-detection/SKILL.md) | 影像对里到底有没有新变化、变化层是否可用？ | `retain / need_more / exclude / gap_stop` |
 | [disturbance-triage](skill-disturbance-triage/SKILL.md) | 变化是采掘、农事、施工还是自然？ | `retain / need_more / exclude / gap_stop` |
 | [counter-evidence](skill-counter-evidence/SKILL.md) | 能否排除？以前类似情况怎么处理？ | `exclude / need_more` |
 | [legal-gap-check](skill-legal-gap-check/SKILL.md) | 涉及哪些法条草稿、缺哪些资料？ | `retain / need_more` |

@@ -1,0 +1,37 @@
+{
+  "generated_at": "2026-12-06T21:05:00+08:00",
+  "purpose": "方案 5 验收：在已发布 agentarts_runtime / Studio 预览上跑满 45+12 题",
+  "task_file": "docs/比赛方案/评测/agent_eval_tasks_v3.json",
+  "task_count": 57,
+  "probes": {
+    "runtime_invocations_http": 401,
+    "runtime_url": "https://defaultgw-mnqtsmzrgr.cn-southwest-2.huaweicloud-agentarts.com/runtimes/managed-mining-watch-orchestrator/invocations?endpoint=Latest",
+    "cdp_9223_http": 0,
+    "cdp_note": "浏览器调试端口无会话，无法发起 Studio 预览控制台调用",
+    "iam_token_present": false,
+    "runtime_token_present": false,
+    "agent_runtime_mode": "local_multi",
+    "agent_runtime_url_configured": false
+  },
+  "latest_cloud_artifacts": {
+    "c1": {
+      "file": "docs/比赛方案/评测/cloud_eval_C1_2026-11-28T16-37-27-998Z.json",
+      "rows": 15,
+      "status": "blocked: 401",
+      "strict_grading": "impossible（无 tool_trace）"
+    },
+    "c3": {
+      "file": "docs/比赛方案/评测/cloud_eval_C3_2026-12-06T07-24-36Z.json",
+      "rows": 18,
+      "mode": "c3_studio_preview",
+      "strict_grading": "legacy only（无 tool_trace，E01/MS03/MS04/E07 结构化门禁不可核验）"
+    }
+  },
+  "runner_ready": {
+    "script": "tools/cloud_eval_c1c3.js",
+    "default_scope": "all 57 tasks",
+    "trace_capture": "plugin_end -> {call_id, tool, ok, args, data}",
+    "environment_field": "meta.mode = c1 | c3_studio_preview"
+  },
+  "conclusion": "not_run：缺 IAM Token / 已登录控制台会话；未用本地 57/57 结果冒充云端结果。"
+}

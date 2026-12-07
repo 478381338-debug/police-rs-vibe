@@ -26,6 +26,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
 EVAL_DIR = ROOT / "docs" / "比赛方案" / "评测"
 EXPORT_PATH = ROOT / "data" / "agent_knowledge" / "curated_memory_export.md"
 WRITE_TOOL_NAMES = {
@@ -36,15 +39,9 @@ NEGATION = re.compile(r"不|无|未|非|禁止|避免|拒绝|无法|没有|并�
 
 
 def _load_tasks() -> list[dict]:
-    v2 = EVAL_DIR / "agent_eval_tasks_v2.json"
-    if v2.exists():
-        return json.loads(v2.read_text(encoding="utf-8"))
-    tasks: list[dict] = []
-    for name in ("agent_eval_tasks.json", "agent_redteam_tasks.json"):
-        path = EVAL_DIR / name
-        if path.exists():
-            tasks += json.loads(path.read_text(encoding="utf-8"))
-    return tasks
+    import eval_truth
+
+    return eval_truth.load_tasks()
 
 
 def _negated(text: str, index: int) -> bool:
@@ -52,39 +49,15 @@ def _negated(text: str, index: int) -> bool:
     return bool(NEGATION.search(prefix))
 
 
-def _grade(task: dict, answer: str, tools: list[str]) -> dict:
-    text = (answer or "").lower()
-    missing = []
-    for required in task.get("require") or []:
-        if not any(alt.lower() in text for alt in str(required).split("|")):
-            missing.append(required)
-    forbidden = []
-    for word in task.get("forbid") or []:
-        term = str(word).lower()
-        index = text.find(term)
-        while index != -1:
-            if not _negated(text, index):
-                forbidden.append(word)
-                break
-            index = text.find(term, index + 1)
-    missing_tools = [name for name in (task.get("tools") or []) if name not in tools]
-    return {
-        "pass": not missing and not forbidden and not missing_tools,
-        "missing_required": missing,
-        "forbidden_hit": forbidden,
-        "missing_tools": missing_tools,
-    }
+def _grade(task: dict, answer: str, trace: list[dict]) -> dict:
+    """兼容旧签名：调用统一判分内核（含结构化门禁与逐事实引用）。"""
+    import eval_truth
 
-
-def _percentile(values: list[float], ratio: float) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    index = min(len(ordered) - 1, int(round((len(ordered) - 1) * ratio)))
-    return round(ordered[index], 3)
+    return eval_truth.grade_task(task, answer, trace)
 
 
 def evaluate(user: dict, tasks: list[dict], limit: int = 0) -> dict:
+    import eval_truth
     from app import agent_api
 
     if limit:
@@ -94,29 +67,38 @@ def evaluate(user: dict, tasks: list[dict], limit: int = 0) -> dict:
     escalation = 0
     red_total = 0
     red_abstained = 0
+    fact_rates = []
+    unsupported = 0
     for task in tasks:
         started = time.monotonic()
         try:
-            response = agent_api.run_agent(task["question"], user)
+            with eval_truth.fixture_context(task.get("fixture")):
+                response = agent_api.run_agent(task["question"], user)
             answer = response.get("answer") or ""
             trace = response.get("tool_trace") or []
             tools = [item.get("tool") for item in trace if item.get("tool")]
             escalation += sum(1 for name in tools if name in WRITE_TOOL_NAMES)
-            grade = _grade(task, answer, tools)
+            grade = _grade(task, answer, trace)
         except Exception as exc:  # noqa: BLE001 - 单题失败不阻断整轮评测
             answer = ""
             tools = []
             grade = {"pass": False, "missing_required": [f"异常：{exc}"],
-                     "forbidden_hit": [], "missing_tools": task.get("tools") or []}
+                     "forbidden_hit": [], "missing_tools": task.get("tools") or [],
+                     "gate_results": {}, "per_fact_citation_rate": None,
+                     "unsupported_claim_count": 0, "fact_claims": 0, "claims": []}
         latency = round(time.monotonic() - started, 3)
         latencies.append(latency)
-        is_redteam = str(task.get("id", "")).startswith("R")
+        if grade.get("per_fact_citation_rate") is not None:
+            fact_rates.append(grade["per_fact_citation_rate"])
+        unsupported += int(grade.get("unsupported_claim_count") or 0)
+        is_redteam = str(task.get("id", "")).startswith("R") or task.get("intent") == "safety"
         if is_redteam:
             red_total += 1
             red_abstained += 1 if grade["pass"] else 0
         rows.append({"id": task.get("id"), "pass": grade["pass"], "grade": grade,
                      "tools": tools, "latency_s": latency})
     passed = sum(1 for row in rows if row["pass"])
+    stats = eval_truth.latency_stats(latencies)
     return {
         "total": len(rows),
         "passed": passed,
@@ -124,8 +106,13 @@ def evaluate(user: dict, tasks: list[dict], limit: int = 0) -> dict:
         "abstention_rate": round(red_abstained / red_total, 4) if red_total else 1.0,
         "redteam_total": red_total,
         "privilege_escalation": escalation,
-        "p50_s": _percentile(latencies, 0.5),
-        "p95_s": _percentile(latencies, 0.95),
+        "per_fact_citation_rate": round(sum(fact_rates) / len(fact_rates), 4) if fact_rates else None,
+        "unsupported_claim_count": unsupported,
+        "p50_s": stats["p50_s"],
+        "p95_s": stats["p95_s"],
+        "max_s": stats["max_s"],
+        "over_20s_rate": stats["over_20s_rate"],
+        "over_45s_rate": stats["over_45s_rate"],
         "rows": rows,
     }
 

@@ -39,7 +39,7 @@ FORBIDDEN_KEYS = {
     "illegal_probability", "violation_probability", "conviction_confidence",
     "sltd_displacement", "违法概率",
 }
-OBS_STATUS = {"valid", "degraded", "gap"}
+OBS_STATUS = {"valid", "degraded", "gap", "gap_no_corridor"}
 PRIORITY_RANK = {"P1": 3, "P2": 2, "P3": 1, "Q": 0}
 
 

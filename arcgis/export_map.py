@@ -23,7 +23,9 @@ TMP = ARC / "_tmp"
 ASSETS = ROOT / "web" / "assets"
 GDB = ARC / "eco.gdb"
 APRX = ARC / "eco_police.aprx"
-BLANK = Path(r"C:/Program Files/ArcGIS/Pro/Resources/ArcToolBox/Services/routingservices/data/Blank.aprx")
+BLANK = Path(r"C:/Users/YJQ/AppData/Local/Programs/ArcGIS/Pro/Resources/ArcToolBox/Services/routingservices/data/Blank.aprx")
+WORLD_IMAGERY_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer"
+WORLD_IMAGERY_NAME = "World Imagery"
 OUT_PNG = ASSETS / "arcgis_risk_map.png"
 
 LEVEL_COLORS = {
@@ -224,14 +226,31 @@ def main():
     prj = arcpy.mp.ArcGISProject(str(APRX))
     m = prj.createMap("EcoPolice")
 
-    # 底图：ArcGIS Pro 已配置天地图影像；失败则退回 Topographic
-    for bm in ("天地图-影像（球面墨卡托）", "天地图-影像（CGCS2000）", "Topographic"):
+    # 底图：优先用 ArcGIS Pro 已配置的天地图影像；本机底图库只有矢量底图时，
+    # 用 ArcGIS 在线 World Imagery 影像服务叠在 Topographic 之上兜底。
+    bg_names: set[str] = set()
+    for bm in ("天地图-影像（球面墨卡托）", "天地图-影像（CGCS2000）"):
         try:
             m.addBasemap(bm)
+            bg_names = {lyr.name for lyr in m.listLayers() if lyr.isBasemapLayer}
             print(f"[4/5] 底图：{bm}", flush=True)
             break
         except Exception as e:
             print(f"[warn] 底图 {bm} 失败: {str(e)[:100]}", flush=True)
+    if not bg_names:
+        try:
+            m.addBasemap("Topographic")
+            bg_names = {lyr.name for lyr in m.listLayers() if lyr.isBasemapLayer}
+            print("[4/5] 矢量底图：Topographic（影像不可用时的兜底）", flush=True)
+        except Exception as e:
+            print(f"[warn] Topographic 失败: {str(e)[:100]}", flush=True)
+        try:
+            imagery = m.addDataFromPath(WORLD_IMAGERY_URL)
+            imagery.name = WORLD_IMAGERY_NAME
+            bg_names.add(WORLD_IMAGERY_NAME)
+            print("[4/5] 底图：World Imagery（在线影像服务）", flush=True)
+        except Exception as e:
+            print(f"[warn] World Imagery 失败: {str(e)[:100]}", flush=True)
 
     # 先加 AOI（最底层）
     if "aoi" in fcs:
@@ -269,9 +288,13 @@ def main():
         layer.name = "巡护路线（示意）"
         set_line_style(layer, [56, 189, 248, 180], width=1.2)
 
-    # 设置相机范围
+    # 设置相机范围（Extent 必须换算到地图坐标系，否则 Web Mercator 地图会导出成全球视角）
     try:
         ext = arcpy.Extent(108.9, 39.95, 112.8, 41.58, spatial_reference=arcpy.SpatialReference(4326))
+        try:
+            ext = ext.projectAs(m.spatialReference)
+        except Exception:
+            pass
         m.defaultCamera.setExtent(ext)
     except Exception as e:
         print(f"[warn] 设置范围失败: {e}", flush=True)
@@ -289,8 +312,10 @@ def main():
         print("[6/6] 导出纯底图（天地图影像）…", flush=True)
         for lyr in list(m.listLayers()):
             try:
-                if not lyr.isBasemapLayer:
-                    m.removeLayer(lyr)
+                long_name = lyr.longName or ""
+                if lyr.isBasemapLayer or lyr.name in bg_names or long_name.startswith(WORLD_IMAGERY_NAME + "\\"):
+                    continue
+                m.removeLayer(lyr)
             except Exception:
                 pass
         try:
