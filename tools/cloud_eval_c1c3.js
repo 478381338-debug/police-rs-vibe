@@ -281,11 +281,18 @@ async function runC1(tasks) {
       const tools = [...new Set(trace.map(x => x.tool).filter(Boolean))];
       const stat = evs.filter(e => e.event === 'statistic_data').pop();
       latency = stat && stat.latency && stat.latency.overall;
-      return { answer, trace, tools, latency };
+      // 200 也可能是 SSE error（如账号欠费 103004/[100025]）；必须落盘为失败，
+      // 不能把空正文当成 HTTP 200 成功。
+      const errEv = evs.filter(e => e.event === 'error').pop();
+      const errData = errEv && (errEv.data || {});
+      const errMsg = errData && (errData.message || errData.error_msg)
+        ? `${errData.error_code || errData.code || 'error'}: ${errData.message || errData.error_msg}` : '';
+      return { answer, trace, tools, latency, error: errMsg };
     }
     return { answer: '', trace: [], tools: [], latency: null };
   };
   let chosen = -1, lastStatus = 0, lastText = '', firstParsed = null, firstElapsed = 0;
+  let fallback = null;
   for (let i = 0; i < payloads.length; i++) {
     const t0 = Date.now();
     try {
@@ -293,9 +300,17 @@ async function runC1(tasks) {
       const { headers } = buildC1Headers(bodyStr, crypto.randomUUID().replace(/-/g, ''));
       const res = await fetch(RUNTIME_URL, { method: 'POST', headers, body: bodyStr, signal: AbortSignal.timeout(180000) });
       lastStatus = res.status; lastText = await res.text();
-      if (res.ok) { chosen = i; firstParsed = parseC1Body(lastText); firstElapsed = Date.now() - t0; break; }
+      if (res.ok) {
+        const parsed = parseC1Body(lastText);
+        if (!fallback) fallback = { index: i, parsed, elapsed: Date.now() - t0 };
+        // 200 但正文为空时继续试下一个契约，避免把空回答当作成功。
+        if (parsed.answer && !parsed.error) { chosen = i; firstParsed = parsed; firstElapsed = Date.now() - t0; break; }
+      }
     } catch (e) { lastText = String(e); }
-    console.log(`C1 payload#${i} -> ${lastStatus} ${lastText.slice(0, 120)}`);
+    console.log(`C1 payload#${i} -> ${lastStatus} ${lastText.slice(0, 800)}`);
+  }
+  if (chosen < 0 && fallback) {
+    chosen = fallback.index; firstParsed = fallback.parsed; firstElapsed = fallback.elapsed;
   }
   if (chosen < 0) {
     return { results: tasks.map(t => ({ id: t.id, category: t.category, question: t.question, execution_env: EXEC_ENV.c1, status: lastStatus, ok: false, error: lastText.slice(0, 500), answer: '', tools: [], trace: [], latency: null, elapsed_ms: 0, pass: false, missingRequired: t.require || [], forbiddenHit: [], missingTools: t.tools || [] })), meta: { mode: 'c1', execution_env: EXEC_ENV.c1, runtime_url: RUNTIME_URL, auth: probeAuth.mode, contract: null, error: lastText.slice(0, 500) } };
@@ -306,7 +321,8 @@ async function runC1(tasks) {
   const ckptPath = path.join(ckptDir, 'cloud_eval_C1_checkpoint.json');
   const buildItem = (task, status, errText, parsed, elapsedMs) => {
     const g = grade(task, parsed.answer, parsed.tools);
-    return { id: task.id, category: task.category, question: task.question, execution_env: EXEC_ENV.c1, status, ok: status === 200 && !!parsed.answer, error: status === 200 ? '' : errText.slice(0, 500), answer: parsed.answer, tools: parsed.tools, trace: parsed.trace, citations: parsed.tools.map(t => ({ tool: t })), latency: parsed.latency, elapsed_ms: elapsedMs, pass: g.pass && !!parsed.answer, ...g };
+    const ok = status === 200 && !!parsed.answer && !parsed.error;
+    return { id: task.id, category: task.category, question: task.question, execution_env: EXEC_ENV.c1, status, ok, error: parsed.error || (status === 200 ? (parsed.answer ? '' : 'empty answer') : errText.slice(0, 500)), answer: parsed.answer, tools: parsed.tools, trace: parsed.trace, citations: parsed.tools.map(t => ({ tool: t })), latency: parsed.latency, elapsed_ms: elapsedMs, pass: g.pass && ok, ...g };
   };
   results[0] = buildItem(tasks[0], lastStatus, lastText, firstParsed, firstElapsed);
   console.log(`[1/${tasks.length}] ${tasks[0].id}: ${results[0].pass ? 'PASS' : 'FAIL'} status=${lastStatus} tools=${results[0].tools.join(',') || '-'} latency=${results[0].latency ?? '-'} elapsed=${firstElapsed}ms`);
