@@ -1,12 +1,14 @@
 """Stage 2 评测脚本回归：A_control 下降、冗余压缩、KNOWN_SITES Top-K 召回。"""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.yantai_stage2_eval import (KNOWN_SITES, _boundary_distance_m,
-                                         _load_items, evaluate)
+                                         _load_items, aggregate_reports,
+                                         evaluate)
 
 
 def _item(event_id: str, lon: float, lat: float, area_ha: float,
@@ -135,6 +137,61 @@ class Stage2EvalTest(unittest.TestCase):
         self.assertEqual(value["not_applicable"], 3)
         self.assertFalse(
             report["checks"]["known_sites_topk_recall_100pct"]["pass"])
+
+    def test_annual_positive_site_evaluated_in_separate_track(self):
+        baseline = [_mine(0)]
+        harmonic = [_mine(0), _item("K-YT-007", KNOWN_SITES[0]["lon"],
+                                    KNOWN_SITES[0]["lat"], 1.0, 50.0)]
+        activity = {KNOWN_SITES[0]["id"]: {
+            "status": "persistent_bare_no_change", "active": False,
+            "annual_positive": True}}
+        report = evaluate(baseline, harmonic, k=10, radius_m=500.0,
+                          activity=activity, target_date="2025-01-10")
+        check = report["checks"]["known_sites_topk_recall_100pct"]
+        self.assertEqual(check["value"]["evaluated"], 0)
+        self.assertEqual(check["status"], "not_applicable")
+        self.assertEqual(check["value"]["annual"]["evaluated"], 1)
+        self.assertEqual(check["value"]["annual"]["recalled"], 1)
+        # 年度轨只作附加披露，不进入逐日硬门禁。
+        self.assertNotIn("known_sites_topk_recall_annual", report["checks"])
+
+    def test_low_sample_variance_flag_for_small_control(self):
+        baseline = [_farmland(index) for index in range(3)]
+        report = evaluate(baseline, [], k=10, radius_m=500.0)
+        value = report["checks"]["a_control_reduction_ge_50pct"]["value"]
+        self.assertTrue(value["low_sample_variance"])
+        self.assertIn("单季基线", value["low_sample_variance_note"])
+
+    def test_aggregate_pooled_control_and_annual_track(self):
+        reports = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for index, (before, after) in enumerate(((10, 4), (4, 1))):
+                directory = Path(tmp) / f"d{index}" / "report"
+                directory.mkdir(parents=True)
+                payload = {
+                    "inputs": {"date": f"2025-0{index + 1}-10"},
+                    "checks": {
+                        "a_control_reduction_ge_50pct": {"value": {
+                            "area": 0.6, "count": 0.6,
+                            "before": {"count": before, "area_ha": 10.0},
+                            "after": {"count": after, "area_ha": 4.0},
+                            "low_sample_variance": before < 5}},
+                        "known_sites_topk_recall_100pct": {"value": {
+                            "evaluated": 0, "recalled": 0,
+                            "annual": {"evaluated": 1, "recalled": 1}}},
+                    },
+                }
+                (directory / "report.json").write_text(
+                    json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                reports.append(directory)
+            aggregate = aggregate_reports(reports)
+        self.assertEqual(aggregate["control_pooled"]["before"]["count"], 14.0)
+        self.assertEqual(aggregate["control_pooled"]["after"]["count"], 5.0)
+        self.assertAlmostEqual(aggregate["control_pooled"]["count"], 1 - 5 / 14, places=3)
+        self.assertEqual(aggregate["control_pooled"]["low_sample_variance_dates"],
+                         ["2025-02-10"])
+        self.assertEqual(aggregate["annual_recall"]["evaluated"], 2)
+        self.assertEqual(aggregate["annual_recall"]["recalled"], 2)
 
     def test_land_valid_ratio_preferred_over_all(self):
         harmonic = [_mine(0)]
