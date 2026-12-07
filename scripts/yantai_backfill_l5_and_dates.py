@@ -110,6 +110,14 @@ def _backfill_l5_slope() -> dict:
     land_fc = json.loads((Path(active_l1.get("directory") or active_l1["dir"]) / "candidates_land.geojson").read_text(encoding="utf-8"))
     to_utm = Transformer.from_crs("EPSG:4326", "EPSG:32651", always_xy=True).transform
 
+    def _geom_utm(geometry: dict):
+        """兼容两种 L1 来源：earth-search 直接给 EPSG:32651，GEE 导出给 WGS84。"""
+        geom = shape(geometry)
+        if geom.is_empty:
+            return geom
+        minx = float(geom.bounds[0])
+        return geom if abs(minx) > 180 else shp_transform(to_utm, geom)
+
     filled = 0
     slopes: list[float] = []
     with rasterio.open(dem_path) as ds:
@@ -117,7 +125,7 @@ def _backfill_l5_slope() -> dict:
             cid = str((feat.get("properties") or {}).get("id") or "")
             if not cid or not feat.get("geometry"):
                 continue
-            geom_utm = shp_transform(to_utm, shape(feat["geometry"]))
+            geom_utm = _geom_utm(feat["geometry"])
             try:
                 out, _ = rio_mask(ds, [mapping(geom_utm)], crop=True, all_touched=True)
             except ValueError:
