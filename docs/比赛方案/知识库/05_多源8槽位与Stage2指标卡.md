@@ -2,7 +2,7 @@
 
 - **doc_id**: `kb-multisource-8slots-v2`
 - **适用范围**: 烟台生态警务多源遥感预警（陆地采矿 + 河道三目标）与广西横州跨区迁移验证
-- **更新日期**: `2026-12-06`
+- **更新日期**: `2026-12-07`
 - **口径声明**: 所有规则评分与排序分均为“未校准排序分”，禁止输出违法概率；缺失槽位或字段表示未取得，禁止补 0。
 
 ---
@@ -11,11 +11,11 @@
 
 | 槽位 ID | 名称与分辨率 | 来源与版本口径 | 当前关键产出与边界 |
 |---|---|---|---|
-| `L1_optical_change` | 光学谐波变化与蚀变层（10–20 m） | GEE `S2_SR_HARMONIZED` + CDSE `Sentinel-2 L2A`（已防 BOA offset 重复扣除） | 本地优化发布 `yt-nrt-20261207-003835-layers-clean`：`32` 个陆地重算候选（稳定空间哈希 ID，`102.88 ha`，取消 3×3 闭运算；`valid_dates_count` 标 `missing_band_legacy_export`）+ `95` 个河道候选（A2/C2 同斑块 23 对合并，118→95；旧 `300` 条已隔离至 `quarantine_20261203_batch`） |
-| `L2_dynamic_lulc` | 动态土地覆盖与农田概率（10–20 m） | GEE `GOOGLE/DYNAMICWORLD/V1`（8 AOI 20 m 栅格 `dw_crops_prob.tif` + 陆地对象统计） | 仅作 `N01/N02` 农田观测软降权（0.67），不硬删除候选项 |
-| `L3_alphaearth_emb` | 年度卫星表征嵌入（10 m，64 维） | GEE `GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL` | 已有 `ae_cosine_dist` 与 64 维对象均值；`ae_mine_similarity` 待原型库启用 |
+| `L1_optical_change` | 光学谐波变化与蚀变层（10–20 m） | GEE `S2_SR_HARMONIZED` + CDSE `Sentinel-2 L2A`（已防 BOA offset 重复扣除） | 当前发布 `yt-nrt-20261207-125935-layers-7642`（2026-12-07 13:00 属性回填再发布；事件 ID 与 127 条构成不变，仅补齐 L2/L3/L5）：`32` 个陆地重算候选（稳定空间哈希 ID，`102.88 ha`，取消 3×3 闭运算；`valid_dates_count` 标 `missing_band_legacy_export`）+ `95` 个河道候选（A2/C2 同斑块 23 对合并，118→95；旧 `300` 条已隔离至 `quarantine_20261203_batch`） |
+| `L2_dynamic_lulc` | 动态土地覆盖与农田概率（10–20 m） | GEE `GOOGLE/DYNAMICWORLD/V1`（8 AOI 20 m 栅格 + 陆地对象 `reduceRegions` 中位数） | 32/32 陆地候选已回填 `dw_crops_p50/dw_bare_p50/dw_built_p50`；仅作 `N01/N02` 农田观测软降权（0.67），不硬删除候选项 |
+| `L3_alphaearth_emb` | 年度卫星表征嵌入（10 m，64 维） | GEE `GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL` | 32/32 陆地候选已回填 `ae_cosine_dist`；`ae_mine_similarity` 待原型库启用 |
 | `L4_sar_insar` | 微波极化与干涉形变（10–20 m） | ASF HyP3 `INSAR_GAMMA`（2025-11-12 至 2026-02-16 8 像对，约 96 天） | `27` 条候选（`23` 条有速率）；`<=2 px` 或 `<180` 天全部标 `low_spatial_support` 且 `F10` 封顶 `0.33`；只写短基线单轨 LOS 视线向速率，禁止写年垂直沉降 |
-| `L5_terrain_dem` | 地形坡度与地形位置指数（20 m） | GEE COPERNICUS/DEM + 本地 SRTM 合并栅格（EPSG:32651） | 已回填陆地重算候选地形坡度（`slope_deg`）与 `tpi_m`；静态地形先验与动态变化评分分列存放 |
+| `L5_terrain_dem` | 地形坡度与地形位置指数（20 m） | GEE COPERNICUS/DEM + 本地 SRTM 合并栅格（EPSG:32651） | 32/32 陆地候选已回填 `slope_deg`（0–6.6°）与 `tpi`；`roughness` 缺测保持 null；静态地形先验与动态变化评分分列存放 |
 | `L6_history_night` | 历史老坑本底与夜光异常（~463 m） | NOAA VIIRS DNB 月度产品 | 空壳及未来日期已清理，待简化 `VIIRS`（`cf_cvg >= 3`）重入槽 |
 | `L7_highres_verify` | 高分目视复核与亚米/米级切片（0.31–0.5 m） | Wayback 亚米前后对比目视核验（`labeling_queue_60.csv` / `verified_labels.csv`）；2026-12-06 生成时 `42` 条（`14` 正 `28` 负），方案 1 隔离 `5` 条 2026-12-03 河道负样本后 live `37` 条（`14` 正 `23` 负），`field_verified=0` | 已解锁 **M1**；三层标签 `geomorph_history/window_change/compliance_status` 已回填；每事件 F07/GF `hr_factors.json` 仍待 `gscloud` 激活 L7 槽位 |
 | `L8_permits_boundary` | 采矿权/采砂许可与生态红线边界 | 未接入（`available=false`） | 合规判断严格返回“暂不评估/缺资料”，严禁猜测无证 |
@@ -25,12 +25,12 @@
 ## 2. 河道三目标通道口径
 
 - 覆盖河段：界河（`jiehe`，当前 `corridor_source=river_line`、观测 `gap`）、五龙河（`wulonghe`，`corridor_source=river_line`、`degraded`）、大沽夹河（`dagujiahe`，`corridor_source=river_line`、`valid`）。
-- 最新优化运行（`yt-nrt-20261207-003835-layers-clean`，`as_of=2026-12-03`，`status=accepted`）：共 `95` 条河道候选，唯一 ID `95/95`，光谱越界 `0`；A2/C2 同斑块 `23` 对合并（IoU≥0.85）：
+- 最新发布（`yt-nrt-20261207-125935-layers-7642`，`as_of=2026-12-03`，`status=accepted`）：共 `95` 条河道候选，唯一 ID `95/95`，光谱越界 `0`；A2/C2 同斑块 `23` 对合并（IoU≥0.85）：
   - `sand`（河道采砂候选）：`39` 条（局部自适应 CFAR + 河段中心线 300 m 走廊约束）
   - `encroach`（河道侵占/涉河扰动候选）：`37` 条
   - `water_anomaly`（水体浊度/光谱异常）：`19` 条
 - 旧批次隔离说明：原 2026-12-03 问题批次（`300` 条、含 `197` 条光谱越界与 `7` 对重复 ID）已迁入 `quarantine_20261203_batch`，禁止进入默认展示或 M1 样本池。
-- 注意：`get_yantai_overview` / `list_yantai_events` 区分 `curated`（人工冻结算例 3 条）与 `active`（冻结样区 + 当前活跃发布快照 `127` 条［陆地 `32` + 河道 `95`］，按优先级队列同步入库），两类口径禁止混算。
+- 注意：`get_yantai_overview` / `list_yantai_events` 区分 `curated`（人工冻结算例 3 条）与 `active`（冻结样区 + 当前活跃发布快照 `127` 条［陆地 `32` + 河道 `95`］，加冻结样例 3 条后 `active_total=130`），两类口径禁止混算。
 
 ---
 
