@@ -536,6 +536,11 @@
       }
     }).catch(() => {
       box.textContent = `事件 ${eventId} 案件关联读取失败；不影响本次研判结论。`;
+    }).finally(() => {
+      const back = document.createElement("a");
+      back.href = "/yantai?event_id=" + encodeURIComponent(eventId);
+      back.textContent = "返回此事件核对影像与反馈";
+      box.append(" · ", back);
     });
   }
 

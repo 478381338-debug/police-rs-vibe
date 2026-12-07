@@ -25,6 +25,7 @@ from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from rasterio.warp import transform, transform_bounds, transform_geom
 from shapely.geometry import mapping, shape
@@ -1278,6 +1279,8 @@ class FeedbackIn(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
     case_id: str | None = Field(default=None, max_length=60)
     kb_candidate: bool = False
+    assist_run_id: str | None = Field(default=None, max_length=64)
+    assessment: Literal["helpful", "needs_correction"] | None = None
 
 
 class CurateIn(BaseModel):
@@ -2387,6 +2390,9 @@ def event_detail(event_id: str, request: Request):
                 case = {"id": case["id"], "case_no": case["case_no"], "status": case["status"], "restricted": True}
             detail["case_ref"] = case
             detail["feedback"] = warning_store.list_review_feedback(event_id=event_id, limit=5) if user else []
+            if user:
+                detail["review_history"] = warning_store.list_warning_reviews(event_id)
+                detail["latest_assist"] = warning_store.get_event_assist(event_id)
             detail["evidence_sources"] = _family_sources(detail)
             detail["data_contract"] = {
                 "as_of": detail.get("observed_at"),
@@ -2403,6 +2409,35 @@ def event_detail(event_id: str, request: Request):
             }
             return detail
     raise HTTPException(404, "事件不存在")
+
+
+@router.post("/events/{event_id}/assist")
+async def assist_event(event_id: str, request: Request):
+    from app import agent_api, event_assist
+
+    user = case_api.current_user(request)
+    events = await run_in_threadpool(_events, _region_of(event_id))
+    event = next((e for e in events if e["id"] == event_id), None)
+    if event is None:
+        raise HTTPException(404, "事件不存在或不在当前可研判批次")
+    # inputs/studio 契约只传 query，因此对象标识也须进入实际送云的提问。
+    message = (f"请辅助判读事件 {event_id} 的遥感变化。先读取本事件及其分析批次，再检查干扰类型、"
+               "已有反证、相似人工反馈及缺失材料，给出下一步核对建议。缺观测时停止推断。")
+    result = await agent_api.chat(agent_api.ChatIn(event_id=event_id, message=message), user)
+    brief = event_assist.make_brief(event, result)
+    if not brief["agent_run_id"]:
+        raise HTTPException(503, "运行审计未保存，无法生成可引用的判读卡")
+    await run_in_threadpool(warning_store.save_event_assist, brief)
+    return brief
+
+
+@router.get("/events/{event_id}/assists/{run_id}")
+def saved_assist(event_id: str, run_id: str, request: Request):
+    case_api.current_user(request)
+    brief = warning_store.get_event_assist(event_id, run_id)
+    if brief is None:
+        raise HTTPException(404, "未找到该事件的判读记录")
+    return brief
 
 
 @router.get("/regions")
@@ -2520,6 +2555,8 @@ def write_event_feedback(event_id: str, body: FeedbackIn, request: Request):
             case_id=body.case_id,
             note=body.note,
             kb_candidate=body.kb_candidate,
+            assist_run_id=body.assist_run_id,
+            assessment=body.assessment,
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc

@@ -162,6 +162,19 @@ CREATE TABLE IF NOT EXISTS review_feedback (
 CREATE INDEX IF NOT EXISTS idx_review_feedback_event ON review_feedback(event_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_review_feedback_case ON review_feedback(case_id, created_at);
 
+CREATE TABLE IF NOT EXISTS event_assists (
+    run_id TEXT PRIMARY KEY REFERENCES agent_runs(id),
+    event_id TEXT NOT NULL REFERENCES warning_events(event_id),
+    brief_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_event_assists_event ON event_assists(event_id, created_at);
+CREATE TABLE IF NOT EXISTS feedback_assist_refs (
+    feedback_id TEXT PRIMARY KEY REFERENCES review_feedback(id),
+    assist_run_id TEXT NOT NULL REFERENCES event_assists(run_id),
+    assessment TEXT NOT NULL CHECK(assessment IN ('helpful','needs_correction'))
+);
+
 CREATE TABLE IF NOT EXISTS agent_episodic_memory (
     id TEXT PRIMARY KEY,
     source_feedback_id TEXT NOT NULL UNIQUE REFERENCES review_feedback(id),
@@ -973,6 +986,26 @@ def get_agent_run_trace(run_id: str | None = None, event_id: str | None = None,
     }
 
 
+def save_event_assist(brief: dict) -> None:
+    with case_store.write_conn() as conn:
+        conn.execute(
+            "INSERT INTO event_assists(run_id,event_id,brief_json,created_at) VALUES(?,?,?,?)",
+            (brief["agent_run_id"], brief["event_id"], json.dumps(brief, ensure_ascii=False),
+             datetime.now(timezone.utc).isoformat(timespec="microseconds")),
+        )
+
+
+def get_event_assist(event_id: str, run_id: str | None = None) -> dict | None:
+    sql = "SELECT brief_json FROM event_assists WHERE event_id=?"
+    params = [event_id]
+    if run_id is not None:
+        sql += " AND run_id=?"
+        params.append(run_id)
+    with case_store.read_conn() as conn:
+        row = conn.execute(sql + " ORDER BY created_at DESC, run_id DESC LIMIT 1", params).fetchone()
+    return json.loads(row["brief_json"]) if row else None
+
+
 def record_review_feedback(
     actor: dict,
     verdict: str,
@@ -983,6 +1016,8 @@ def record_review_feedback(
     evidence_ids: list[str] | None = None,
     evidence_hashes: list[str] | None = None,
     kb_candidate: bool = False,
+    assist_run_id: str | None = None,
+    assessment: str | None = None,
 ) -> dict:
     if verdict not in VERDICTS:
         raise ValueError("复核结论只能是 confirmed/excluded/inconclusive")
@@ -995,10 +1030,24 @@ def record_review_feedback(
     created = now_iso()
     feedback_id = "FB-" + uuid.uuid4().hex[:12].upper()
     with case_store.write_conn() as conn:
+        if assist_run_id is not None or assessment is not None:
+            ref = conn.execute("SELECT a.brief_json, e.run_id FROM event_assists a "
+                               "JOIN warning_events e ON e.event_id=a.event_id "
+                               "WHERE a.run_id=? AND a.event_id=?",
+                               (assist_run_id, event_id)).fetchone()
+            brief = json.loads(ref["brief_json"]) if ref else {}
+            if (not ref or brief.get("source_run_id") != ref["run_id"]
+                    or assessment not in ("helpful", "needs_correction")
+                    or brief.get("gate") not in ("gap_stop", "retain", "exclude", "need_more")):
+                raise ValueError("只能评价本事件已核对来源的判读记录")
+            if assessment == "needs_correction" and not (note or "").strip():
+                raise ValueError("请说明哪项建议需要纠正")
         if case_id:
             case = conn.execute("SELECT id, warning_event_id FROM cases WHERE id=?", (case_id,)).fetchone()
             if not case:
                 raise LookupError("案件不存在")
+            if assist_run_id and case["warning_event_id"] != event_id:
+                raise ValueError("反馈案件与判读事件不匹配")
             event_id = event_id or case["warning_event_id"]
         if event_id:
             event = conn.execute("SELECT event_id FROM warning_events WHERE event_id=?", (event_id,)).fetchone()
@@ -1026,6 +1075,9 @@ def record_review_feedback(
                 created,
             ),
         )
+        if assist_run_id:
+            conn.execute("INSERT INTO feedback_assist_refs(feedback_id,assist_run_id,assessment) "
+                         "VALUES(?,?,?)", (feedback_id, assist_run_id, assessment))
         case_store.audit(
             conn,
             actor,
@@ -1035,7 +1087,7 @@ def record_review_feedback(
             {"feedback_id": feedback_id, "verdict": verdict, "reason_code": reason_code},
         )
         row = conn.execute("SELECT * FROM review_feedback WHERE id=?", (feedback_id,)).fetchone()
-    return dict(row)
+    return {**dict(row), "assist_run_id": assist_run_id, "assessment": assessment}
 
 
 def list_review_feedback(event_id: str | None = None, case_id: str | None = None,
@@ -1048,7 +1100,8 @@ def list_review_feedback(event_id: str | None = None, case_id: str | None = None
     if case_id:
         where.append("case_id=?")
         args.append(case_id)
-    sql = "SELECT * FROM review_feedback"
+    sql = ("SELECT f.*, r.assist_run_id, r.assessment FROM review_feedback f "
+           "LEFT JOIN feedback_assist_refs r ON r.feedback_id=f.id")
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY created_at DESC LIMIT ?"
@@ -1200,8 +1253,9 @@ def event_timeline(event_id: str, user: dict | None = None) -> dict:
                 }
             )
         for fb in conn.execute(
-            "SELECT verdict, reason_code, reviewed_at, created_at FROM review_feedback WHERE event_id=? "
-            "ORDER BY created_at",
+            "SELECT f.verdict, f.reason_code, f.reviewed_at, f.created_at, r.assist_run_id, r.assessment "
+            "FROM review_feedback f LEFT JOIN feedback_assist_refs r ON r.feedback_id=f.id "
+            "WHERE f.event_id=? ORDER BY f.created_at",
             (event_id,),
         ).fetchall():
             items.append(
@@ -1209,9 +1263,22 @@ def event_timeline(event_id: str, user: dict | None = None) -> dict:
                     "at": fb["reviewed_at"] or fb["created_at"],
                     "kind": "feedback",
                     "title": f"复核反馈：{fb['verdict']}",
-                    "detail": f"原因码 {fb['reason_code']}",
+                    "detail": f"原因码 {fb['reason_code']}" + (
+                        f" · {'建议有帮助' if fb['assessment'] == 'helpful' else '建议需纠正'}"
+                        f" · {fb['assist_run_id']}" if user and fb["assist_run_id"] else ""),
                 }
             )
+        if user:
+            for mem in conn.execute(
+                "SELECT id, source_feedback_id, version, active, created_at, curated_by "
+                "FROM agent_episodic_memory WHERE event_id=?", (event_id,),
+            ).fetchall():
+                items.append({
+                    "at": mem["created_at"], "kind": "memory_curated", "title": "人工反馈已策展",
+                    "detail": f"{mem['source_feedback_id']} → {mem['id']} · {mem['version']} · "
+                              + ("当前可检索" if mem["active"] else "当前已停用"),
+                    "actor": mem["curated_by"],
+                })
     items.sort(key=lambda item: item.get("at") or "")
     return {
         "event_id": event_id,
