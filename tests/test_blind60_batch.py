@@ -45,14 +45,31 @@ class Blind60BatchTest(unittest.TestCase):
     def test_key_strata_phase_and_spatial_holdout(self):
         key = _read(KEY)
         strata = Counter(r["stratum"] for r in key)
-        self.assertEqual(strata, {"high_suspicion": 20,
-                                  "construction_confusion": 20,
-                                  "forest_seasonal_control": 20})
-        self.assertEqual(sum(1 for r in key if r["spatial_holdout"] == "yes"), 20)
-        self.assertEqual({r["aoi"] for r in key if r["spatial_holdout"] == "yes"}, {"qixia"})
-        phases = Counter(r["phase_id"] for r in key)
-        self.assertEqual(len(phases), 3)
-        self.assertTrue(all(v >= 15 for v in phases.values()))
+        self.assertEqual(strata, {"out_of_known_alarm": 25,
+                                  "unalerted_control": 15,
+                                  "spatial_holdout_qixia": 10,
+                                  "temporal_holdout": 10})
+        spatial = [r for r in key if r["spatial_holdout"] == "yes"]
+        self.assertGreaterEqual(len(spatial), 10)
+        self.assertEqual({r["aoi"] for r in spatial}, {"qixia"})
+        temporal = [r for r in key if r["temporal_holdout"] == "yes"]
+        self.assertEqual(len(temporal), 10)
+        self.assertTrue(all(r["stratum"] == "temporal_holdout" for r in temporal))
+        self.assertTrue(all(r["phase_id"].endswith("temporal_holdout")
+                            for r in temporal))
+        self.assertEqual(sum(1 for r in key if r["is_alerted"] == "yes"), 45)
+        self.assertEqual(sum(1 for r in key if r["is_out_of_known"] == "yes"), 60)
+
+    def test_frozen_scores_cover_all_tasks(self):
+        scores_path = BLIND / "admin" / "blind_60_scores_frozen.csv"
+        self.assertTrue(scores_path.is_file(), "缺少 blind_60_scores_frozen.csv")
+        scores = _read(scores_path)
+        tasks = _read(TASKS)
+        self.assertEqual(len(scores), 60)
+        self.assertEqual({r["blind_id"] for r in scores},
+                         {r["blind_id"] for r in tasks})
+        self.assertTrue(all(r["score"] not in ("", None) for r in scores))
+        self.assertTrue(all(float(r["score"]) >= 0 for r in scores))
 
     def test_spatial_buffer_and_min_spacing(self):
         tasks = _read(TASKS)

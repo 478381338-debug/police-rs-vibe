@@ -2,7 +2,8 @@
 
 设计要点：
 - 与现有 42 条已核验样本保持 >=2 km 空间缓冲，盲点之间 >=800 m；
-- 三层抽样：高怀疑变化斑块 / 工程施工混淆斑块 / 林地季节变动对照；
+- 四层抽样（方案二 D4.1，25/15/10/10）：已知点外模型报警区 / 未报警随机对照 /
+  空间留出（栖霞）/ 时间留出期（P2 目标期 2026）；
 - 每点绑定一个跨期“时相组合”（P1 同季回顾、P2 未来时间留出、P3 跨期），
   其中 qixia（栖霞，无现有样本）作为独立空间留出片区；
 - 复核任务表不含模型分数、已知点名称、候选排名与抽样层，答案键单独存放；
@@ -58,11 +59,20 @@ PHASES: dict[str, dict[str, Any]] = {
     },
 }
 PHASE_ORDER = list(PHASES)
-STRATA = ["high_suspicion", "construction_confusion", "forest_seasonal_control"]
+STRATA = ["out_of_known_alarm", "unalerted_control",
+          "spatial_holdout_qixia", "temporal_holdout"]
 STRATUM_CN = {
-    "high_suspicion": "高怀疑变化斑块",
-    "construction_confusion": "工程施工混淆斑块",
-    "forest_seasonal_control": "林地季节变动对照",
+    "out_of_known_alarm": "已知点外模型报警区",
+    "unalerted_control": "未报警随机对照",
+    "spatial_holdout_qixia": "空间留出（栖霞）",
+    "temporal_holdout": "时间留出期（P2 目标期 2026）",
+}
+# 方案二 D4.1 四层配额；合计 60。
+STRATUM_QUOTA = {
+    "out_of_known_alarm": 25,
+    "unalerted_control": 15,
+    "spatial_holdout_qixia": 10,
+    "temporal_holdout": 10,
 }
 AOI_RASTERS = {
     "laizhou": "20261203_land_raster_laizhou.tif",
@@ -73,7 +83,6 @@ AOI_RASTERS = {
     "p07_pilot": "20261203_land_raster_p07_pilot.tif",
 }
 SPATIAL_HOLDOUT_AOIS = {"qixia"}
-AOI_QUOTA = {"qixia": 12}
 
 HIGH_CONFIGS = [
     {"bsi_pct": 90, "r_bsi_pct": 75, "ndvi_pct": 25, "alarm": 2, "min_dense": 5},
@@ -196,7 +205,8 @@ def _candidates_for_raster(path: Path, aoi: str, cfg: dict, kind: str,
                     & (alarm >= cfg.get("alarm", 1)))
             score = (bsi - b_thr) + np.maximum(-d_ndvi, 0)
         else:
-            mask = (valid & (ndvi >= n_thr) & (bsi <= b_thr))
+            mask = (valid & (ndvi >= n_thr) & (bsi <= b_thr)
+                    & (alarm <= cfg.get("alarm_max", 0)))
             score = (ndvi - n_thr) - (bsi - b_thr)
         mask = _dense(mask, int(cfg.get("min_dense", 3)))
         idx = np.argwhere(mask)
@@ -219,6 +229,7 @@ def _candidates_for_raster(path: Path, aoi: str, cfg: dict, kind: str,
             out.append({
                 "aoi": aoi,
                 "stratum": stratum_name,
+                "alerted": "no" if kind == "forest" else "yes",
                 "lon": round(float(lon), 7),
                 "lat": round(float(lat), 7),
                 "selection_score": round(float(score[row, col]), 5),
@@ -256,69 +267,78 @@ def _distance(a: dict, b: dict) -> float:
 
 def select_points(labeled: np.ndarray, seed: int, buffer_m: float,
                   min_spacing_m: float) -> list[dict]:
+    """按方案二 D4.1 四层配额选点：25 报警区 / 15 未报警对照 / 10 栖霞 / 10 时间留出。
+
+    报警池 = 高怀疑 + 施工混淆（模型有报警）；对照池 = 林地低变化且 alarm=0。
+    各层互斥，合计 60；先保空间留出与时间留出，再补报警区与对照。
+    """
     rng = np.random.default_rng(seed)
     prng = random.Random(seed)
     srtm = Srtm(ROOT)
-    pools: dict[str, list[dict]] = {s: [] for s in STRATA}
-    configs = {"high_suspicion": HIGH_CONFIGS, "construction_confusion": CONS_CONFIGS,
-               "forest_seasonal_control": FOREST_CONFIGS}
-    for stratum in STRATA:
-        for cfg in configs[stratum]:
-            for aoi, name in AOI_RASTERS.items():
-                path = RASTER_DIR / name
-                if not path.is_file():
-                    continue
-                pools[stratum].extend(_candidates_for_raster(
-                    path, aoi, cfg, stratum.split("_")[0], stratum, rng, srtm,
-                    labeled, buffer_m))
-            if len(pools[stratum]) >= 80:
-                break
-        print(f"[select] {stratum} pool={len(pools[stratum])}", flush=True)
+    alarm_pool: list[dict] = []
+    control_pool: list[dict] = []
+    for cfg in HIGH_CONFIGS + CONS_CONFIGS:
+        for aoi, name in AOI_RASTERS.items():
+            path = RASTER_DIR / name
+            if not path.is_file():
+                continue
+            kind = "high" if cfg in HIGH_CONFIGS else "construction"
+            alarm_pool.extend(_candidates_for_raster(
+                path, aoi, cfg, kind, "alarm_pool", rng, srtm,
+                labeled, buffer_m))
+        if len(alarm_pool) >= 160:
+            break
+    for cfg in FOREST_CONFIGS:
+        for aoi, name in AOI_RASTERS.items():
+            path = RASTER_DIR / name
+            if not path.is_file():
+                continue
+            control_pool.extend(_candidates_for_raster(
+                path, aoi, cfg, "forest", "unalerted_control", rng, srtm,
+                labeled, buffer_m))
+        if len(control_pool) >= 80:
+            break
+    print(f"[select] alarm_pool={len(alarm_pool)} control_pool={len(control_pool)}",
+          flush=True)
 
     selected: list[dict] = []
-    targets = {s: 20 for s in STRATA}
-    # 先保栖霞空间留出配额：优先在林地和施工层各取 6 个
-    qixia = [c for c in pools["forest_seasonal_control"] if c["aoi"] == "qixia"]
-    q_pick = _thin(qixia, 6, prng, min_spacing_m, selected, cap_by_aoi=99)
-    selected.extend(q_pick)
-    qixia = [c for c in pools["construction_confusion"] if c["aoi"] == "qixia"]
-    q_pick = _thin(qixia, 6, prng, min_spacing_m, selected, cap_by_aoi=99)
-    selected.extend(q_pick)
 
-    for stratum in STRATA:
-        already = [c for c in selected if c["stratum"] == stratum]
-        need = targets[stratum] - len(already)
-        if need <= 0:
-            continue
-        chosen = _thin(pools[stratum], need, prng, min_spacing_m, selected,
-                       cap_by_aoi=6)
-        # 若 AOI 上限导致不足，放开上限再补
+    def _take(pool: list[dict], stratum: str, need: int,
+              phases: list[str]) -> None:
+        chosen = _thin(pool, need, prng, min_spacing_m, selected, cap_by_aoi=99)
         if len(chosen) < need:
-            rest = [c for c in pools[stratum] if c not in chosen]
-            chosen.extend(_thin(rest, need - len(chosen), prng, min_spacing_m,
-                                selected + chosen, cap_by_aoi=99))
+            raise SystemExit(
+                f"{stratum} 仅选到 {len(chosen)}/{need} 个盲点；"
+                f"请放宽阈值/缩小间距，禁止用其他层凑数")
+        for index, cand in enumerate(chosen):
+            cand["stratum"] = stratum
+            cand["phase_id"] = phases[index % len(phases)]
         selected.extend(chosen)
-        print(f"[select] {stratum} chosen={len(chosen)} total={len(already)+len(chosen)}",
-              flush=True)
+        print(f"[select] {stratum} chosen={len(chosen)}", flush=True)
 
-    if len(selected) < 60:
-        # 兜底：允许跨层放宽，优先补足总数
-        leftover = [c for pool in pools.values() for c in pool if c not in selected]
-        selected.extend(_thin(leftover, 60 - len(selected), prng, min_spacing_m,
-                              selected, cap_by_aoi=99))
-    if len(selected) < 60:
-        raise SystemExit(f"仅选到 {len(selected)} 个盲点，请放宽阈值或缩小缓冲距离")
-    selected = selected[:60]
-    # 层内轮转分配时相，保证每层三相位均衡
-    for stratum in STRATA:
-        group = [c for c in selected if c["stratum"] == stratum]
-        prng.shuffle(group)
-        for i, cand in enumerate(group):
-            cand["phase_id"] = PHASE_ORDER[i % len(PHASE_ORDER)]
+    qixia_alarm = [c for c in alarm_pool if c["aoi"] in SPATIAL_HOLDOUT_AOIS]
+    _take(qixia_alarm, "spatial_holdout_qixia",
+          STRATUM_QUOTA["spatial_holdout_qixia"],
+          ["P1_2023_2025_same_season", "P3_2022_2025_cross_period"])
+    temporal_pool = [c for c in alarm_pool if c["aoi"] not in SPATIAL_HOLDOUT_AOIS]
+    _take(temporal_pool, "temporal_holdout", STRATUM_QUOTA["temporal_holdout"],
+          ["P2_2024_2026_temporal_holdout"])
+    remaining_alarm = [c for c in alarm_pool if c not in selected]
+    _take(remaining_alarm, "out_of_known_alarm",
+          STRATUM_QUOTA["out_of_known_alarm"],
+          ["P1_2023_2025_same_season", "P3_2022_2025_cross_period"])
+    _take(control_pool, "unalerted_control", STRATUM_QUOTA["unalerted_control"],
+          ["P1_2023_2025_same_season", "P3_2022_2025_cross_period"])
+    if len(selected) != sum(STRATUM_QUOTA.values()):
+        raise SystemExit(f"选点总数 {len(selected)} != 60")
     prng.shuffle(selected)
     for i, cand in enumerate(selected, 1):
         cand["blind_id"] = f"B60-{i:04d}"
-        cand["spatial_holdout"] = "yes" if cand["aoi"] in SPATIAL_HOLDOUT_AOIS else "no"
+        cand["spatial_holdout"] = (
+            "yes" if cand["aoi"] in SPATIAL_HOLDOUT_AOIS else "no")
+        cand["temporal_holdout"] = (
+            "yes" if cand["stratum"] == "temporal_holdout" else "no")
+        cand["is_out_of_known"] = "yes"
     return selected
 
 
@@ -466,7 +486,8 @@ def write_outputs(tasks: list[dict], manifest: dict) -> dict[str, Path]:
     ]
     key_fields = [
         "blind_id", "stratum", "stratum_cn", "phase_id", "phase_kind", "aoi",
-        "spatial_holdout", "lon", "lat", "selection_score", "bsi", "ndvi",
+        "spatial_holdout", "temporal_holdout", "is_out_of_known", "is_alerted",
+        "lon", "lat", "selection_score", "bsi", "ndvi",
         "r_bsi", "alarm_scenes", "slope_deg", "baseline_release", "target_release",
         "baseline_date", "target_date", "reference_polygon_wkt",
     ]
@@ -494,7 +515,11 @@ def write_outputs(tasks: list[dict], manifest: dict) -> dict[str, Path]:
             "blind_id": task["blind_id"], "stratum": task["stratum"],
             "stratum_cn": STRATUM_CN[task["stratum"]], "phase_id": task["phase_id"],
             "phase_kind": phase["kind"], "aoi": task["aoi"],
-            "spatial_holdout": task["spatial_holdout"], "lon": task["lon"],
+            "spatial_holdout": task["spatial_holdout"],
+            "temporal_holdout": task["temporal_holdout"],
+            "is_out_of_known": task["is_out_of_known"],
+            "is_alerted": task["alerted"],
+            "lon": task["lon"],
             "lat": task["lat"], "selection_score": task["selection_score"],
             "bsi": task["bsi"], "ndvi": task["ndvi"], "r_bsi": task["r_bsi"],
             "alarm_scenes": task["alarm_scenes"], "slope_deg": task["slope_deg"],
@@ -576,18 +601,22 @@ def write_protocol(manifest: dict) -> Path:
 1. **复核员只见** `review/blind_60_tasks.csv` 与 `chips/*.png`：中心坐标、两期图幅、客观编号；
    不得查看 `admin/`、`manifest.json` 中的抽样层、候选分数、AOI 名称或既有已知点名称。
 2. **算法组在 60 条全部锁定前不得查看已填 `label`**；模型分数在标注锁定后由算法组一次性提交
-   `blind_60_scores.csv`（`blind_id,score`），再运行评分脚本。
+   `blind_60_scores.csv`（`blind_id,score`），再运行评分脚本。封存分已提前生成在
+   `admin/blind_60_scores_frozen.csv`（60/60，仅管理员可见），开标后复制到 `review/` 参与评分。
 3. 任务表不含模型打分、候选排名、已知点名称；如发现泄露，本批结果作废。
 4. 拿不准的任务填 `label=uncertain`，不得硬猜；`truth_source` 只能填
    `highres_visual_wayback`，**严禁**把目视写成 `field_survey`。
 5. 建议 20% 任务由第二名复核员独立判读，分歧由第三人裁决并记录。
 
-## 2. 抽样层（仅管理员可见）
+## 2. 抽样层（仅管理员可见，四层配额合计 60）
 
 | 层 ID | 含义 | 任务数 |
 |---|---|---|
 {strata_lines}
 
+四层定义与方案二 D4.1 一致：`out_of_known_alarm` 为已知点外模型报警区（≥25）、
+`unalerted_control` 为未报警随机对照（≥15）、`spatial_holdout_qixia` 为空间留出县区（≥10）、
+`temporal_holdout` 为时间留出期（≥10，统一 P2 目标期 2026-06）。各层互斥，禁止用其他层凑数。
 抽样层只是选择先验，不是真值；真值以复核员两期目视判读为准。
 
 ## 3. 时相组合
@@ -611,7 +640,9 @@ def write_protocol(manifest: dict) -> Path:
 - 业务：人工复核中位耗时，及相对纯人工基线的变化率（目标 `>=20%`，且 `R@20` 损失 `<=5` 个百分点）；
 - 斑块：有参考多边形时计算 IoU，无参考时报告 `null`，禁止编造；
 - 分组：按抽样层、时相、空间留出（qixia）与未来时间留出分别报告；
-- **抽样边界**：高怀疑层按 2026-12-03 变化栅格分位阈值抽样，施工/林地层为分层对照，因此 `P@20`、`FP/100 km²` 只在本分层样本内可解释，**不是全市总体估计**；报告须同时给出分层构成与样本量。
+- **抽样边界**：`out_of_known_alarm`/`temporal_holdout`/`spatial_holdout_qixia` 按 2026-12-03 变化栅格分位阈值抽样，
+  `unalerted_control` 为低变化且 alarm=0 的随机对照，因此 `P@20`、`FP/100 km²` 只在本分层样本内可解释，
+  **不是全市总体估计**；报告须同时给出分层构成与样本量。
 
 ## 6. 通过条件与 M2 联动
 
@@ -638,6 +669,9 @@ def write_protocol(manifest: dict) -> Path:
 - 图幅来自 Esri Wayback 对应释放版；释放日不等于该点位实际拍摄日，复核时须在 `note` 记录图幅可见日期/季节；可能有云与镶嵌差异；
 - 现有 42 条样本的 `wayback_url` 曾统一指向 `active=3692`（2026-11-18 释放版），与 `capture_date` 不一致；复核旧样本时须按 `capture_date` 重选释放版，本批已按日期使用正确 release；
 - 2026-12-06 20:55 方案 1 隔离 2026-12-03 河道批次 5 条负样本（见 `../quarantine_20261203/`），live 样本降为 37 条；本批盲点仍按生成时 42 条计算空间缓冲；
+- 封存分来自生成时的生效发布（见 `admin/blind_60_scores_frozen.meta.json` 的 `release_id` 与 `n_matched_events`）：
+  点位落在陆地事件多边形内或边界 <=50 m 才取模型分，无覆盖记 0（未报警），不补伪分；
+  正式人工标注前如模型换版，须重跑 `yantai_blind60_freeze_scores.py` 并保留旧得分表；
 - 本批为**目视盲测**，不替代现地/无人机核查；`field_verified` 仍为 0 时不得称 M2。
 """, encoding="utf-8")
     return path
@@ -668,14 +702,21 @@ def main(argv: list[str] | None = None) -> int:
     for task in tasks:
         counts_by_aoi[task["aoi"]] = counts_by_aoi.get(task["aoi"], 0) + 1
     manifest = {
-        "batch_id": "YT-BLIND60-20261206",
-        "generated_at": "2026-12-06",
+        "batch_id": "YT-BLIND60-20261207-G4",
+        "generated_at": "2026-12-07",
         "seed": args.seed,
         "n_tasks": len(tasks),
         "buffer_from_labeled_m": args.buffer_m,
         "min_spacing_m": args.min_spacing_m,
         "n_labeled_reference": len(labeled_rows),
         "counts_by_stratum": counts_by_stratum,
+        "strata_quota": STRATUM_QUOTA,
+        "selection_rules": {
+            "out_of_known_alarm": "高怀疑/施工混淆池中 alarm>=1 且距已知样本 >=buffer_m，25 条",
+            "unalerted_control": "林地低变化池且 alarm=0，15 条",
+            "spatial_holdout_qixia": "栖霞 AOI 报警池，10 条",
+            "temporal_holdout": "非栖霞报警池，统一 P2 目标期 2026-06，10 条",
+        },
         "counts_by_phase": counts_by_phase,
         "counts_by_aoi": counts_by_aoi,
         "spatial_holdout_aois": sorted(SPATIAL_HOLDOUT_AOIS),
