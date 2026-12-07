@@ -650,6 +650,7 @@ def _detect(profile: str = "full") -> dict[str, Any]:
                 "baseline_patches": base["baseline_patches"],
                 "ai_patches": len(filtered),
                 "high_rule_consistency": high_rule_consistency,
+                "lead_rule_consistency": filtered[0]["rule_consistency"] if filtered else None,
                 "mean_rule_consistency": round(sum(r["rule_consistency"] for r in filtered) / len(filtered), 2) if filtered else 0,
                 "suppressed": base["suppressed"],
                 "threshold": base["threshold"],
@@ -986,7 +987,7 @@ def _demo(scenario: str, params: dict[str, Any] | None = None) -> dict[str, Any]
     case = {
         "case_no": case_no,
         "title": f"6G 遥感智能体发现{lead['class']}线索",
-        "source": "天枢·6G 空天地一体公共安全智能体",
+        "source": "生态警务遥感预警平台 · 空地协同链路推演",
         "hazard": lead["class"],
         "location": "演示区域（内蒙古中部，Sentinel-2 T49TCG）",
         "center_lonlat": lead["center_lonlat"],
@@ -1071,9 +1072,9 @@ def _report(network: dict[str, Any], detection: dict[str, Any], plan: dict[str, 
     law_lines = "\n".join(
         f"{idx}. {law['law']}{law['article']} {law['heading']}" for idx, law in enumerate(laws, 1)
     ) or "暂未匹配到法条，请人工研判。"
-    return f"""# 天枢·6G 空天地一体公共安全智能体
+    return f"""# 生态警务遥感预警平台 · 链路推演核查报告
 
-## 线索核查报告（演示）
+## 线索核查报告
 
 - 报告编号：{case['case_no']}
 - 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}
@@ -1144,10 +1145,10 @@ def _report(network: dict[str, Any], detection: dict[str, Any], plan: dict[str, 
 
 {chr(10).join(f"{idx}. {item}" for idx, item in enumerate(case['suggestions'], 1))}
 
-## 八、数据与仿真说明
+## 八、数据与推演说明
 
 - 影像为 Sentinel-2 真实观测数据，图斑由算法自动提取，面积按像元估算，需人工复核。
-- 6G 网络时延、带宽、丢包、切片利用率为数字孪生仿真值，用于演示空天地一体保障流程，不代表真实网络实测。
+- 6G 网络时延、带宽、丢包、切片利用率为链路推演估值，用于评估空天地保障流程，不代表现网实测。
 - 本报告不构成执法结论，仅作为线索发现与核查辅助材料。
 """
 
@@ -1159,8 +1160,8 @@ def _report(network: dict[str, Any], detection: dict[str, Any], plan: dict[str, 
 def overview() -> dict[str, Any]:
     detection = _detect()
     return {
-        "product": "天枢·6G 空天地一体公共安全智能体",
-        "version": "0.3.0-demo",
+        "product": "生态警务遥感预警平台 · 空地协同链路推演",
+        "version": "0.3.0",
         "scenarios": [
             {"id": key, "label": value["label"], "code": value["code"], "desc": value["desc"]}
             for key, value in SCENARIOS.items()
@@ -1173,7 +1174,7 @@ def overview() -> dict[str, Any]:
         ],
         "sandbox": {"outage_at_s": 10, "slice_quota_pct": 100, "uav_enabled": True},
         "simulated": True,
-        "disclaimer": "6G 网络指标为数字孪生仿真；影像为 Sentinel-2 真实数据；图斑需人工复核。",
+        "disclaimer": "6G 网络指标为链路推演估值；影像为 Sentinel-2 真实数据；图斑需人工复核。",
     }
 
 

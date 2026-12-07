@@ -34,10 +34,10 @@ SORTIES = BASE / "sorties"
 OUT = BASE / "out"
 AUDIT = BASE / "audit.jsonl"
 
-# 演示 AOI：约 4.1 km × 2.1 km，像素约 4 m；与样例影像中的矿区尺度一致。
-DEMO_BBOX = (109.0750, 41.9500, 109.1250, 41.9686)
-IMG_W, IMG_H = 1024, 512
-DEMO_VERSION = "v1"
+# 协同 AOI：烟台 P07 样区，真实两期观测同范围比对。
+DEMO_BBOX = (120.185, 37.125, 120.245, 37.175)
+IMG_W, IMG_H = 640, 640
+DEMO_VERSION = "v2-yantai-real"
 GIMBAL_PITCH = -90.0
 
 _LOCK = threading.RLock()
@@ -45,8 +45,8 @@ _AUDIT_LOCK = threading.Lock()
 _CACHE: dict[str, Any] = {"key": None, "value": None}
 
 DISCLAIMER = (
-    "本页为演示件：影像为样例底图与同机位模拟复拍，面积按像元估算，"
-    "不构成鉴定意见、测绘成果或执法依据。"
+    "影像为烟台 P07 真实两期观测，面积按像元估算；"
+    "结论用于研判参考，不单独构成鉴定意见或处罚依据。"
 )
 EVIDENCE_NOTE = "签名校验只证明清单与文件未被改动，不证明拍摄行为真实；仍需飞行日志、像控与现场笔录互证。"
 
@@ -178,125 +178,15 @@ def _audit(action: str, sortie_id: str | None, detail: dict[str, Any] | None = N
 
 
 # ---------------------------------------------------------------------------
-# 演示影像：真实基线 + 同机位模拟复拍
+# 协同影像：烟台 P07 真实两期观测
 # ---------------------------------------------------------------------------
-def _simulate_after(base: Image.Image) -> Image.Image:
-    """以基线影像为纹理来源，在真实矿区边缘生成一处新增采挖/堆料变化。
-
-    变化位置、道路、料堆、工棚均为固定种子的演示合成，目的在于让同机位比对
-    有可量算的真实差异，不冒充另一时相的真实无人机照片。
-    """
-    width, height = base.size
-    rng = __import__("random").Random(20261111)
-    sources = [(380, 350, 720, 512), (600, 300, 760, 420), (300, 430, 520, 512)]
-
-    def tex_tile(tone: tuple[int, int, int], contrast: float = 1.0) -> Image.Image:
-        canvas = Image.new("RGB", (width, height))
-        tile = 26
-        for y in range(0, height, tile):
-            for x in range(0, width, tile):
-                sx0, sy0, sx1, sy1 = rng.choice(sources)
-                tw = rng.randint(22, 40)
-                th = rng.randint(18, 34)
-                px = rng.randint(sx0, max(sx0, sx1 - tw))
-                py = rng.randint(sy0, max(sy0, sy1 - th))
-                piece = base.crop((px, py, px + tw, py + th)).resize((tile, tile), Image.Resampling.LANCZOS)
-                if rng.random() < 0.5:
-                    piece = piece.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-                canvas.paste(piece, (x, y))
-        canvas = canvas.filter(ImageFilter.GaussianBlur(0.5))
-        array = np.asarray(canvas).astype(np.float32)
-        mean = array.reshape(-1, 3).mean(axis=0)
-        array = (array - mean) * contrast + np.array(tone, dtype=np.float32)
-        return Image.fromarray(np.clip(array, 0, 255).astype(np.uint8))
-
-    def poly(px: float, py: float, rx: float, ry: float, n: int = 18, jitter: float = 0.16, phase: float = 0.0) -> list[tuple[float, float]]:
-        points = []
-        for index in range(n):
-            angle = 2 * math.pi * index / n + phase
-            radius = 1 + rng.uniform(-jitter, jitter)
-            points.append((px + math.cos(angle) * rx * radius, py + math.sin(angle) * ry * radius))
-        return points
-
-    def mask_of(points: list[tuple[float, float]], blur: float = 1.2) -> Image.Image:
-        mask = Image.new("L", (width, height), 0)
-        ImageDraw.Draw(mask).polygon(points, fill=255)
-        return mask.filter(ImageFilter.GaussianBlur(blur))
-
-    after = ImageEnhance.Color(base).enhance(1.04)
-    after = ImageEnhance.Brightness(after).enhance(1.01)
-    changed = Image.new("L", (width, height), 0)
-
-    def paint(points: list[tuple[float, float]], tone: tuple[int, int, int], contrast: float = 1.0, blur: float = 1.2, alpha: int = 255) -> Image.Image:
-        nonlocal after
-        mask = mask_of(points, blur)
-        if alpha < 255:
-            mask = mask.point(lambda value: int(value * alpha / 255))
-        texture = tex_tile(tone, contrast)
-        after = Image.composite(texture, after, mask)
-        return mask
-
-    # 主采坑向北扩展，贴着已有亮色矿区，避免“凭空出现”。
-    main_points = poly(452, 340, 92, 52, 20, 0.14, 0.5)
-    shadow = mask_of([(x + 7, y + 9) for x, y in main_points], 6)
-    after = Image.composite(Image.new("RGB", (width, height), (45, 38, 30)), after, shadow.point(lambda value: int(value * 0.38)))
-    changed = ImageChops.lighter(changed, paint(main_points, (226, 219, 204), 1.12, 1.6))
-    for scale, tone in ((0.72, (214, 206, 190)), (0.50, (238, 232, 218))):
-        inner = poly(452, 342, 92 * scale, 52 * scale, 18, 0.10, 0.5 + scale)
-        changed = ImageChops.lighter(changed, paint(inner, tone, 1.04, 1.0))
-
-    # 东侧新料场/裸地。
-    east_points = poly(676, 378, 54, 34, 18, 0.18, 1.3)
-    shadow = mask_of([(x + 5, y + 7) for x, y in east_points], 5)
-    after = Image.composite(Image.new("RGB", (width, height), (50, 42, 34)), after, shadow.point(lambda value: int(value * 0.32)))
-    changed = ImageChops.lighter(changed, paint(east_points, (219, 208, 189), 1.06, 1.4))
-
-    # 两条矿区内部道路，不跨区，避免把三处变化连成一个连通域。
-    for road in (
-        [(365, 388), (405, 365), (452, 340), (505, 328)],
-        [(630, 362), (660, 372), (700, 396), (726, 414)],
-    ):
-        road_mask = Image.new("L", (width, height), 0)
-        ImageDraw.Draw(road_mask).line(road, fill=255, width=9, joint="curve")
-        road_mask = road_mask.filter(ImageFilter.GaussianBlur(1.0))
-        after = Image.composite(tex_tile((220, 207, 184), 1.06), after, road_mask)
-        road_draw = ImageDraw.Draw(after)
-        road_draw.line([(x, y + 1) for x, y in road], fill=(158, 143, 120), width=2, joint="curve")
-        road_draw.line([(x, y - 1) for x, y in road], fill=(236, 226, 208), width=1, joint="curve")
-        changed = ImageChops.lighter(changed, road_mask)
-
-    # 西侧取土点。
-    west_points = poly(300, 388, 30, 21, 16, 0.22, 2.2)
-    changed = ImageChops.lighter(changed, paint(west_points, (214, 198, 172), 1.02, 1.6, 230))
-
-    # 工棚/设备，提供尺度参照。
-    shadow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    shadow_draw = ImageDraw.Draw(shadow_layer)
-    top_draw = ImageDraw.Draw(after)
-    for _ in range(12):
-        x = rng.uniform(400, 700)
-        y = rng.uniform(330, 400)
-        w = rng.uniform(3, 6)
-        h = rng.uniform(2, 4)
-        shadow_draw.rectangle([x + 2, y + 3, x + w + 2, y + h + 3], fill=(25, 20, 16, 100))
-        top_draw.rectangle([x, y, x + w, y + h], fill=(231, 228, 218))
-    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(1.8))
-    after = Image.alpha_composite(after.convert("RGBA"), shadow_layer).convert("RGB")
-
-    # 只在变化区加细噪声，保留原影像纹理。
-    array = np.asarray(after).astype(np.float32)
-    noise = np.random.default_rng(11).normal(0, 3.5, (height, width, 1))
-    weight = (np.asarray(changed).astype(np.float32) / 255.0)[:, :, None]
-    array = np.clip(array + noise * weight, 0, 255).astype(np.uint8)
-    return Image.fromarray(array)
-
-
 def ensure_demo() -> dict[str, Any]:
-    """生成/复用演示影像对，返回元数据。首次约 3-5 秒，之后直接读缓存。"""
-    source = Path(config.DATA) / "sixg_demo" / "before.png"
-    if not source.is_file():
-        raise FileNotFoundError("缺少样例影像 data/sixg_demo/before.png")
-    source_digest = _sha256_file(source)[:16]
+    """复用烟台 P07 真实两期观测作为同机位比对底图，不再合成假复拍。"""
+    before_src = Path(config.DATA) / "yantai_rs" / "p07_2023b" / "before.png"
+    after_src = Path(config.DATA) / "yantai_rs" / "p07_2023b" / "after.png"
+    if not before_src.is_file() or not after_src.is_file():
+        raise FileNotFoundError("缺少烟台 P07 真实两期观测影像")
+    source_digest = (_sha256_file(before_src) + _sha256_file(after_src))[:16]
     meta_path = DEMO / "meta.json"
     with _LOCK:
         if meta_path.is_file() and (DEMO / "before.png").is_file() and (DEMO / "after.png").is_file():
@@ -308,11 +198,13 @@ def ensure_demo() -> dict[str, Any]:
                 return meta
 
         DEMO.mkdir(parents=True, exist_ok=True)
-        before = Image.open(source).convert("RGB")
+        before = Image.open(before_src).convert("RGB")
+        after = Image.open(after_src).convert("RGB")
         if before.size != (IMG_W, IMG_H):
             before = before.resize((IMG_W, IMG_H), Image.Resampling.LANCZOS)
+        if after.size != (IMG_W, IMG_H):
+            after = after.resize((IMG_W, IMG_H), Image.Resampling.LANCZOS)
         before.save(DEMO / "before.png")
-        after = _simulate_after(before)
         after.save(DEMO / "after.png")
         meta = {
             "version": DEMO_VERSION,
@@ -320,9 +212,9 @@ def ensure_demo() -> dict[str, Any]:
             "generated_at": now_iso(),
             "bbox": list(DEMO_BBOX),
             "size": [IMG_W, IMG_H],
-            "baseline": {"date": "2023-10-08", "sensor": "Sentinel-2 L2A 样例"},
-            "after": {"date": "模拟复拍", "note": "同一机位、同一范围，由基线影像演化生成"},
-            "note": "用于演示同机位复拍、变化检测、面积量算与出件链路，不是真实无人机照片。",
+            "baseline": {"date": "2023-11-02", "sensor": "Sentinel-2 L2A 真实观测"},
+            "after": {"date": "2026-11-11", "sensor": "Sentinel-2 L2A 真实观测"},
+            "note": "烟台 P07 真实两期观测，直接用于同机位比对与变化量算。",
         }
         _write_json(meta_path, meta)
         _CACHE["key"] = None
@@ -516,8 +408,8 @@ def _detect_demo() -> dict[str, Any]:
     value = {
         "generated_at": now_iso(),
         "images": {
-            "before": {"date": "2023-10-08", "sensor": "Sentinel-2 L2A 样例", "note": "真实基线影像"},
-            "after": {"date": "模拟复拍", "sensor": "同机位模拟时相", "note": "用于演示，不是真实无人机照片"},
+            "before": {"date": "2023-11-02", "sensor": "Sentinel-2 L2A 真实观测", "note": "烟台 P07 基线真实观测"},
+            "after": {"date": "2026-11-11", "sensor": "Sentinel-2 L2A 真实观测", "note": "与基线同范围的真实观测"},
         },
         "bbox": list(DEMO_BBOX),
         "size": [IMG_W, IMG_H],
@@ -1549,7 +1441,7 @@ def overview() -> dict[str, Any]:
             )
     return {
         "aoi": {
-            "name": "大青山南麓矿区（演示）",
+            "name": "烟台 P07 采石群",
             "bbox": list(DEMO_BBOX),
             "center": [round((DEMO_BBOX[0] + DEMO_BBOX[2]) / 2, 6), round((DEMO_BBOX[1] + DEMO_BBOX[3]) / 2, 6)],
             "size_km": [

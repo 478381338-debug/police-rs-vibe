@@ -1,4 +1,4 @@
-/* 6G 空天地一体 · 演示线索转正式案件。独立于空中办案主脚本，复用同一页面。 */
+/* 6G 空天地一体 · 推演线索转正式案件。独立于空中办案主脚本，复用同一页面。 */
 (function () {
   "use strict";
 
@@ -115,11 +115,11 @@
     }
     $("sixg-lead").innerHTML =
       '<div class="lead-no">' + esc(c.case_no || "SIXG-…") + "</div>" +
-      "<h3>" + esc(c.title || "6G 演示线索") + "</h3>" +
+      "<h3>" + esc(c.title || "链路推演线索") + "</h3>" +
       '<div class="lead-row">' +
         '<span>类型 <b class="am">' + esc(c.hazard || lead.class || "待核查") + "</b></span>" +
         "<span>面积 <b>" + num(c.area_ha) + " ha</b></span>" +
-        "<span>规则一致 <b>" + num(c.rule_consistency, 2) + "</b></span>" +
+        "<span>首选图斑一致性 <b>" + num(c.rule_consistency, 2) + "</b></span>" +
         "<span>状态 <b>" + esc(c.status || "待核查") + "</b></span>" +
       "</div>" +
       '<div class="lead-row" style="margin-top:5px">' +
@@ -157,7 +157,7 @@
       renderLead(data);
       $("sixg-convert").disabled = false;
       $("sixg-convert").innerHTML = "一键转正式线索 <span>→</span>";
-      $("sixg-result").innerHTML = "演示线索已生成；转办后写入真实案件表，并生成期限、任务与证据链。";
+      $("sixg-result").innerHTML = "推演线索已生成；转办后写入真实案件表，并生成期限、任务与证据链。";
       checkConverted(data.case.case_no);
     } catch (err) {
       state.data = null;

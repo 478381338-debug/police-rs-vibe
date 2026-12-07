@@ -5,7 +5,9 @@ ENV PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai \
     POLICE_INSTANCE_DIR=/app/instance
 
-RUN apt-get update && apt-get install -y --no-install-recommends libexpat1 \
+# 国内/代理网络下 http 源可能被拦截，改用 https 源再装 libexpat1。
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true \
+    && apt-get update && apt-get install -y --no-install-recommends libexpat1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
@@ -22,8 +24,8 @@ COPY --chown=appuser:appuser matlab ./matlab
 COPY --chown=appuser:appuser arcgis ./arcgis
 COPY --chown=appuser:appuser config_yantai_evidence.yaml ./config_yantai_evidence.yaml
 
-RUN mkdir -p /app/instance /app/logs /app/data/cache \
-    && chown -R appuser:appuser /app/instance /app/logs /app/data/cache
+RUN mkdir -p /app/instance /app/logs /app/data/cache /app/data/thumbs /app/data/zhangqiu /app/data/external \
+    && chown -R appuser:appuser /app/instance /app/logs /app/data
 
 USER appuser
 EXPOSE 8080

@@ -90,7 +90,7 @@
         <div class="ywa-card warn"><b>${data.dispatchable_count == null ? "—" : data.dispatchable_count}</b><span>可派单 P1+P2（证据口径）</span></div>
         <div class="ywa-card"><b>A${(data.evidence_counts || {}).A || 0}·B${(data.evidence_counts || {}).B || 0}·C${(data.evidence_counts || {}).C || 0}·D${(data.evidence_counts || {}).D || 0}</b><span>证据等级分布</span></div>
         <div class="ywa-card"><b>${n(data.candidate_area_ha)}</b><span>候选面积 ha（非违法面积）</span></div>
-        <div class="ywa-card"><b>${esc(lv)}</b><span>项目阶段层级 · 不是分数</span></div>
+        <div class="ywa-card"><b>${esc(lv)}</b><span>方法验证层级（非 F1 分数）</span></div>
       </div>
       <div class="ywa-banner"><strong>${esc(data.title || "2025 试点")}</strong><br>
         ${esc(data.scope_label || data.scope || "")}<br>

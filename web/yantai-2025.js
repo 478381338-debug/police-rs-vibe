@@ -57,7 +57,7 @@
       <div class="ywa25-stat"><b>${n(d.candidate_area_ha)}</b><span>候选面积 ha · 非违法</span></div>
       <div class="ywa25-stat ${d.dispatchable_count ? "warn" : ""}"><b>${d.dispatchable_count == null ? "—" : d.dispatchable_count}</b><span>可派单 P1+P2</span></div>
       <div class="ywa25-stat"><b>${d.scene_count}</b><span>目标景（两样区共用）</span></div>
-      <div class="ywa25-stat"><b>${esc(d.level || "F1")}</b><span>阶段层级 · 不是分数</span></div>`;
+      <div class="ywa25-stat"><b>${esc(d.level || "验证阶段")}</b><span>方法验证层级（非 F1 分数）</span></div>`;
     const note = $("ywa25-hp-note");
     if (note) {
       const ev = d.evidence_counts || {};

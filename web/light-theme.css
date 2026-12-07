@@ -143,8 +143,11 @@
 #app-view .section-head h3{color:#182433;font-size:12px;font-weight:700;letter-spacing:.01em}
 #app-view .section-head .hint{color:#8a96a8}
 #app-view .section-body{padding:14px 15px}
-#app-view .kv span{color:#8a96a8}
-#app-view .kv b{color:#344054}
+#app-view .kv span{color:#66758a}
+#app-view .kv b{color:#182433}
+#app-view #warning-source-body .kv-grid > div > span{color:#66758a}
+#app-view #warning-source-body .kv-grid > div > b{color:#182433}
+#app-view #warning-source-body .kv-grid > div > ul{color:#344054}
 #app-view .factor-track{background:#eef2f7}
 #app-view .factor-track i{background:#206bc4}
 #app-view .factor-row span{color:#66758a}

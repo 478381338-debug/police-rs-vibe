@@ -21,6 +21,7 @@ API_LIMIT = int(os.getenv("POLICE_RATE_API_PER_MIN", "300"))
 EXPENSIVE_LIMIT = int(os.getenv("POLICE_RATE_EXPENSIVE_PER_MIN", "30"))
 REFRESH_LIMIT = int(os.getenv("POLICE_RATE_REFRESH_PER_5MIN", "6"))
 AGENT_LIMIT = int(os.getenv("POLICE_RATE_AGENT_PER_MIN", "60"))
+ASSIST_LIMIT = int(os.getenv("POLICE_RATE_ASSIST_PER_MIN", "20"))
 
 CSP = (
     "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; "
@@ -44,6 +45,9 @@ def _rule(method: str, path: str) -> tuple[str, int, int]:
         return ("login", LOGIN_LIMIT, 60)
     if method == "POST" and (path == "/api/agent/chat" or path.startswith("/api/mcp")):
         return ("agent", AGENT_LIMIT, 60)
+    if (method == "POST" and path.startswith("/api/yantai/events/")
+            and path.endswith("/assist")):
+        return ("assist", ASSIST_LIMIT, 60)
     if method == "POST" and (
         path in {"/api/arrival/circle", "/api/drone/plan"}
         or path.endswith("/arrival-circle")

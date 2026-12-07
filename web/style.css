@@ -431,3 +431,38 @@ select:focus{border-color:var(--accent)}
 .leaflet-tooltip-bottom:before{border-bottom-color:#22364a!important}
 .leaflet-tooltip-left:before{border-left-color:#22364a!important}
 .leaflet-tooltip-right:before{border-right-color:#22364a!important}
+
+/* 单一图层管理抽屉内的开放数据折叠块 */
+.od-sub { margin-top: 8px; border-top: 1px dashed var(--border2); padding-top: 6px; }
+.od-sub > summary {
+  cursor: pointer; list-style: none; color: var(--muted); font-size: 11.5px;
+  padding: 6px 0 4px; user-select: none;
+}
+.od-sub > summary::-webkit-details-marker { display: none; }
+.od-sub > summary::before { content: "▸ "; color: var(--accent2); }
+.od-sub[open] > summary::before { content: "▾ "; }
+#topbar .app-nav { margin-left: auto; }
+
+/* 专项勤务：活动安保与线性巡护以浅色样式收进全域态势 */
+#special-panel { background: #f8fafc; border-color: #d7dee8; color: #182433; }
+#special-panel .panel-head h2 { color: #182433; }
+#special-panel .panel-tag { background: #e8f1fb; color: #206bc4; border-color: #bfd6f6; }
+#special-panel.is-focus { box-shadow: 0 0 0 2px #206bc4; }
+.special-forms { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 6px; }
+.special-form {
+  border: 1px solid #e3e8ef; border-radius: 8px; padding: 8px;
+  display: grid; gap: 5px; background: #ffffff;
+}
+.special-form b { color: #206bc4; font-size: 11.5px; }
+.special-form label { display: grid; gap: 2px; font-size: 10.5px; color: #66758a; }
+.special-form input, .special-form select {
+  height: 26px; border: 1px solid #d7dee8; border-radius: 5px;
+  background: #ffffff; color: #182433; padding: 0 6px; font-size: 11.5px;
+}
+.special-row { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.special-form button {
+  height: 28px; border: 1px solid #206bc4; border-radius: 6px;
+  background: #e8f1fb; color: #206bc4; cursor: pointer; font-size: 11.5px; font-weight: 600;
+}
+.special-result { margin-top: 6px; font-size: 11.5px; color: #475467; line-height: 1.6; }
+.special-result b { color: #182433; }

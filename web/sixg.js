@@ -1,4 +1,4 @@
-/* 天枢 6G 演示页交互：原生 JS，无构建链 */
+/* 链路推演页交互：原生 JS，无构建链 */
 (function () {
   "use strict";
 
@@ -523,16 +523,18 @@
 
   function renderDetection(detection) {
     var metrics = detection.metrics || {};
+    var patches = detection.patches || [];
+    var leadScore = patches.length ? patches[0].rule_consistency : metrics.lead_rule_consistency;
     var box = $("vision-metrics");
     if (box) {
       box.innerHTML = [
         { label: "AI 图斑", value: metrics.ai_patches, unit: "个", tone: "cyan" },
-        { label: "高规则一致", value: metrics.high_rule_consistency, unit: "个", tone: "green" },
+        { label: "首选一致 / 均值", value: (leadScore == null ? "--" : fmt(leadScore, 2)) + " / " + (metrics.mean_rule_consistency == null ? "--" : fmt(metrics.mean_rule_consistency, 2)), unit: "", tone: "green" },
         { label: "ROI 复核", value: metrics.roi_verified == null ? "--" : metrics.roi_verified, unit: "个", tone: "amber" },
         { label: "推理耗时", value: metrics.inference_ms, unit: "ms", tone: "cyan" },
       ].map(function (item) {
         return '<div class="vm"><label>' + esc(item.label) + '</label><b class="' + item.tone + '">' +
-          esc(item.value == null ? "--" : item.value) + "<em>" + esc(item.unit) + "</em></b></div>";
+          esc(item.value == null ? "--" : item.value) + (item.unit ? "<em>" + esc(item.unit) + "</em>" : "") + "</b></div>";
       }).join("");
     }
 
@@ -657,11 +659,11 @@
       '<div class="case-meta">' +
         '<span>线索类型<br><b>' + esc(item.hazard || "--") + "</b></span>" +
         '<span>估算面积<br><b>' + fmt(item.area_ha, 1) + " 公顷</b></span>" +
-        '<span>规则一致性分<br><b>' + fmt(item.rule_consistency, 2) + "</b></span>" +
+        '<span>规则一致性（首选）<br><b>' + fmt(item.rule_consistency, 2) + "</b></span>" +
         '<span>中心坐标<br><b>' + fmt(item.center_lonlat && item.center_lonlat[0], 4) + ", " + fmt(item.center_lonlat && item.center_lonlat[1], 4) + "</b></span>" +
       "</div>" +
       (legalHtml ? '<ul class="case-legal">' + legalHtml + "</ul>" : "") +
-      '<div class="case-tags"><span>' + esc(item.status || "待核查") + "</span><span>演示线索</span><span>不写入案件库</span></div>";
+      '<div class="case-tags"><span>' + esc(item.status || "待核查") + "</span><span>推演线索</span><span>待人工确认</span></div>";
 
     if (tag) {
       tag.textContent = item.status || "待核查";
@@ -681,7 +683,7 @@
     var url = URL.createObjectURL(blob);
     var link = document.createElement("a");
     link.href = url;
-    link.download = "天枢6G核查报告-" + ((data.case && data.case.case_no) || "demo") + ".md";
+    link.download = "空地协同链路核查报告-" + ((data.case && data.case.case_no) || "draft") + ".md";
     document.body.appendChild(link);
     link.click();
     link.remove();

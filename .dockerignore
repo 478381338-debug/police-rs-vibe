@@ -25,3 +25,9 @@ _zcode_submission/
 public_url*.txt
 deploy/huggingface/
 _tmp/
+_迁移包/
+_backup/
+.env
+.env.prod
+.env.*
+!.env.example

@@ -285,7 +285,7 @@ function initMap() {
     center: [center[1], center[0]],
     zoom,
     zoomControl: true,
-    attributionControl: true,
+    attributionControl: false,
     preferCanvas: true,
   });
   state.map = map;
@@ -317,12 +317,12 @@ function initMap() {
   const esriImg = L.tileLayer('/api/tile/esri/{z}/{x}/{y}', {
     maxZoom: 17, maxNativeZoom: 17,
     errorTileUrl: '/static/assets/tile-fallback.png',
-    attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics',
+    attribution: '',
   });
   const osm = L.tileLayer('/api/tile/osm/{z}/{x}/{y}', {
     maxZoom: 18, maxNativeZoom: 17,
     errorTileUrl: '/static/assets/tile-fallback.png',
-    attribution: '&copy; OpenStreetMap contributors',
+    attribution: '',
   });
   state.baseLayers = { esriImg, osm };
   esriImg.addTo(map);
@@ -478,19 +478,13 @@ function clearGroup(name) {
 }
 
 function buildArcgisBase() {
+  // 研究区不再贴静态底图：统一由 /api/tile/esri 实时瓦片常驻渲染。
   clearGroup('arcgisBase');
-  state.arcgisBaseOverlay = L.imageOverlay('/assets/arcgis_basemap_hd.jpg?t=' + Date.now(), [[39.95, 108.9], [41.58, 112.8]], {
-    opacity: 1, interactive: false, pane: 'arcgisBase', className: 'arcgis-base',
-    attribution: 'ArcGIS Pro · 天地图影像',
-  }).addTo(state.overlays.arcgisBase);
 }
 
 function buildChina() {
   clearGroup('china');
   if (!state.china?.features?.length) return;
-  state.gmtChinaOverlay = L.imageOverlay('/assets/gmt_china_mercator.jpg?v=20261108perf1', [[15, 70], [55, 140]], {
-    opacity: 0.82, interactive: false, pane: 'chinaBase', className: 'gmt-china-base',
-  }).addTo(state.overlays.china);
   L.geoJSON(state.china, {
     pane: 'chinaBase',
     renderer: L.svg({ pane: 'chinaBase' }),
@@ -588,7 +582,7 @@ function buildZhangqiu() {
         layer.bindPopup(
           '<div class="pop-title">' + esc(p.name || p.kind || '公开设施') + '</div>' +
           '<div class="pop-row"><span>类型</span><b>' + esc(p.kind || '--') + '</b></div>' +
-          '<div class="pop-row"><span>来源</span><b>OpenStreetMap · ODbL</b></div>' +
+          '' +
           '<div class="pop-row"><span>说明</span><b>公开设施点，不是警力部署</b></div>',
           { className: 'eco-popup' }
         );
@@ -604,7 +598,7 @@ function buildZhangqiu() {
   });
   L.marker([36.6522767, 117.520686], { icon: collegeIcon, zIndexOffset: 1300, keyboard: false })
     .addTo(state.overlays.zq)
-    .bindPopup('<div class="pop-title">山东警察学院（明水校区）</div><div class="pop-row"><span>类型</span><b>公安院校</b></div><div class="pop-row"><span>坐标</span><b>117.520686°E, 36.6522767°N</b></div><div class="pop-row"><span>来源</span><b>OpenStreetMap · ODbL</b></div><div class="pop-row"><span>说明</span><b>校园设施点位，不是警情或校区边界</b></div>', { className: 'eco-popup' });
+    .bindPopup('<div class="pop-title">山东警察学院（明水校区）</div><div class="pop-row"><span>类型</span><b>公安院校</b></div><div class="pop-row"><span>坐标</span><b>117.520686°E, 36.6522767°N</b></div><div class="pop-row"><span>说明</span><b>校园设施点位，不是警情或校区边界</b></div>', { className: 'eco-popup' });
 
   const nmLabel = L.marker([40.90, 111.05], {
     icon: areaTagIcon('内蒙古 · 大青山研究区', (state.summary?.hotspot_count ?? 31) + ' 个核查点 · 历史异常筛查', 'nm'),
@@ -614,7 +608,7 @@ function buildZhangqiu() {
 
   const zqBound = boundaryLayer.getBounds();
   const zqCount = risks.filter((f) => String(f.properties?.level || '').includes('较高')).length;
-  const zqLabel = L.marker([36.76, 117.54], {
+  const zqLabel = L.marker([36.88, 117.56], {
     icon: areaTagIcon('济南 · 章丘区', (risks.length || 430) + ' 格网 · ' + zqCount + ' 个较高关注', 'zq'),
     zIndexOffset: 1200, keyboard: false,
   }).addTo(state.overlays.zq);
@@ -655,15 +649,8 @@ function syncZqDetail() {
 
 function syncChinaBaseOpacity() {
   if (!state.map) return;
-  const zoom = state.map.getZoom();
-  const c = state.map.getCenter();
-  const national = zoom < 6;
-  const inNm = zoom >= 6 && c.lng >= 108.4 && c.lng <= 113.2 && c.lat >= 39.5 && c.lat <= 42.0;
-  // 双区域全图用一张本地 GMT 中国地形，避免全国尺度开放瓦片被限流产生黑块；
-  // 放大到章丘/内蒙古后，再切换为开放底图与高分辨率研究区影像。
-  state.gmtChinaOverlay?.setOpacity(national ? 1 : 0);
-  state.arcgisBaseOverlay?.setOpacity(inNm ? 1 : 0);
-  state.baseLayers?.esriImg?.setOpacity(national ? 0 : (inNm ? 0.32 : 1));
+  // 全国与区域视图都由实时瓦片直接渲染，不再依赖静态国家底图。
+  state.baseLayers?.esriImg?.setOpacity(1);
 }
 
 function chinaBounds() {
@@ -805,10 +792,11 @@ function initTerrain3D() {
           zqRisk: { type: 'geojson', data: state.zq?.riskGrid || { type: 'FeatureCollection', features: [] } },
           zqBuildings: { type: 'geojson', data: state.zq?.buildings || { type: 'FeatureCollection', features: [] } },
           hotspots: { type: 'geojson', data: state.hotspots || { type: 'FeatureCollection', features: [] } },
-          fallback: {
-            type: 'image',
-            url: '/assets/gmt_china_mercator_fast.jpg',
-            coordinates: [[70, 55], [140, 55], [140, 15], [70, 15]],
+          sat: {
+            type: 'raster',
+            tiles: ['/api/tile/esri/{z}/{x}/{y}'],
+            tileSize: 256,
+            maxzoom: 17,
           },
           hillshadeDem: {
             type: 'raster-dem',
@@ -821,8 +809,8 @@ function initTerrain3D() {
         layers: [
           { id: 'bg', type: 'background', paint: { 'background-color': '#cfe8f2' } },
           {
-            id: 'fallback', type: 'raster', source: 'fallback',
-            paint: { 'raster-opacity': 0.72, 'raster-fade-duration': 0 },
+            id: 'sat', type: 'raster', source: 'sat',
+            paint: { 'raster-opacity': 0.95, 'raster-fade-duration': 0 },
           },
           {
             id: 'relief', type: 'raster', source: 'relief',
@@ -937,7 +925,7 @@ function initTerrain3D() {
       .addTo(map);
     new maplibregl.Marker({ color: '#2dd4bf', scale: 0.7 })
       .setLngLat([117.520686, 36.6522767])
-      .setPopup(new maplibregl.Popup({ offset: 14 }).setHTML('<b>山东警察学院（明水校区）</b><br>OSM 公开设施点'))
+      .setPopup(new maplibregl.Popup({ offset: 14 }).setHTML('<b>山东警察学院（明水校区）</b><br>公开校园点位'))
       .addTo(map);
     const collegeEl = document.createElement('div');
     collegeEl.className = 'dual-college-3d';
@@ -946,7 +934,7 @@ function initTerrain3D() {
       e.stopPropagation();
       new maplibregl.Popup({ offset: 20, maxWidth: '330px' })
         .setLngLat([117.520686, 36.6522767])
-        .setHTML('<b>山东警察学院（明水校区）</b><br>OSM 公开设施点 · ODbL<br><small>校园点位，不是警情或校区边界</small>')
+        .setHTML('<b>山东警察学院（明水校区）</b><br><small>校园点位，不是警情或校区边界</small>')
         .addTo(map);
     });
     new maplibregl.Marker({ element: collegeEl, anchor: 'bottom' })
@@ -1038,7 +1026,7 @@ function buildIncidents() {
         `<div class="pop-title">${esc(p.class)} #${esc(p.id)}</div>
          <div class="pop-row"><span>面积</span><b>${Number(p.area_ha || 0).toFixed(2)} ha</b></div>
          <div class="pop-row"><span>期次</span><b>${esc(p.period_label || '')}</b></div>
-         <div class="pop-row"><span>来源</span><b>青山卫士检测结果</b></div>`,
+         <div class="pop-row"><span>来源</span><b>历史遥感检测结果</b></div>`,
         { className: 'eco-popup' }
       );
     },
@@ -1177,7 +1165,7 @@ function buildWeather() {
       <div class="pop-row"><span>湿度</span><b>${c.relative_humidity_2m != null ? Number(c.relative_humidity_2m).toFixed(0) + '%' : '--'}</b></div>
       <div class="pop-row"><span>风速</span><b>${c.wind_speed_10m != null ? Number(c.wind_speed_10m).toFixed(1) + ' m/s' : '--'}</b></div>
       <div class="pop-row"><span>降水</span><b>${c.precipitation != null ? Number(c.precipitation).toFixed(1) + ' mm' : '--'}</b></div>
-      <div class="pop-row"><span>来源/时间</span><b>Open-Meteo · ${esc(fmtDate(state.weather?.fetched_at))}</b></div>`,
+      <div class="pop-row"><span>来源/时间</span><b>${esc(fmtDate(state.weather?.fetched_at))}</b></div>`,
       { className: 'eco-popup' }).addTo(state.overlays.weather);
   });
 }
@@ -1250,7 +1238,7 @@ function buildS2Layers() {
     if (s.tile_url) {
       const opts = {
         opacity: 0.72, maxZoom: 18,
-        attribution: 'Sentinel-2 &copy; Microsoft Planetary Computer',
+        attribution: '',
       };
       if (s.bbox && s.bbox.length >= 4) {
         opts.bounds = [[s.bbox[1], s.bbox[0]], [s.bbox[3], s.bbox[2]]];
@@ -1420,6 +1408,7 @@ function renderHazardOptions() {
 
 function renderCatalog() {
   const el = $('catalog-list');
+  if (!el) return;
   const hazards = state.catalog?.hazards || state.config?.hazards || [];
   if (!hazards.length) { el.innerHTML = '<div class="empty">目录为空</div>'; return; }
   el.innerHTML = hazards.map((h) => `
@@ -1554,7 +1543,7 @@ function showHotspotDetail(p) {
   const nat = p.current_natural_risk;
   const natColor = colorForLevel(p.current_natural_level || 'blue');
   const natText = nat == null ? '不适用' : Number(nat).toFixed(1);
-  const weatherLine = `${esc(p.weather_point || '--')} · ${esc(fmtDate(p.weather_time))} · Open-Meteo`;
+  const weatherLine = `${esc(p.weather_point || '--')} · ${esc(fmtDate(p.weather_time))}`;
 
   $('detail-body').innerHTML = `
     <div class="detail-title">
@@ -1630,7 +1619,7 @@ function showGridDetail(p) {
   const gridContract = state.riskGrid?.data_contract || {};
   const peak = Number(p.forecast_peak ?? 0);
   const peakDay = p.forecast_peak_day ? fmtDate(p.forecast_peak_day, false) : '--';
-  const weatherLine = `${esc(p.current_weather_point || p.weather_point || '--')} · ${esc(fmtDate(p.current_weather_time || p.weather_time))} · Open-Meteo`;
+  const weatherLine = `${esc(p.current_weather_point || p.weather_point || '--')} · ${esc(fmtDate(p.current_weather_time || p.weather_time))}`;
 
   $('detail-body').innerHTML = `
     <div class="detail-title">
@@ -1657,7 +1646,7 @@ function showGridDetail(p) {
     <div class="section-label">当前危险构成（0-100）</div>
     ${riskRows || '<div class="empty">暂无细分危险数据</div>'}
     <div class="action-box"><b>说明：</b>当前 + 14 天预报；集合频率是情景分布，暴雨等级不是官方预警；需结合现场核查。</div>
-    <div class="detail-source">数据契约：${esc(gridContract.source || 'Open-Meteo')} · 截至 ${esc(fmtDate(gridContract.as_of))} · ${esc(gridContract.model_version || '--')} · 运行 ${esc(gridContract.run_id || '--')} · 质量 ${esc((gridContract.quality || {}).status || '--')}</div>
+    <div class="detail-source">数据截至 ${esc(fmtDate(gridContract.as_of))} · ${esc(gridContract.model_version || '--')} · 运行 ${esc(gridContract.run_id || '--')} · 质量 ${esc((gridContract.quality || {}).status || '--')}</div>
     <div class="detail-actions">
       <button class="mini-btn" id="btn-locate-cell">地图定位</button>
       <button class="mini-btn primary" id="btn-task-cell">生成核查任务</button>
@@ -1721,8 +1710,9 @@ function renderTodoQueue() {
 
 function renderTasks() {
   const el = $('task-list');
-  $('task-count').textContent = '0';
-  el.innerHTML = '<li class="empty">案件已统一进入<a href="/workspace" target="_blank" rel="noopener">案件工作台</a>；建案、派单、证据、复核和归档都在那里完成。</li>';
+  if (!el) return;
+  if ($('task-count')) $('task-count').textContent = '0';
+  el.innerHTML = '<li class="empty">案件已统一进入<a href="/workspace" target="_blank" rel="noopener">案件办理</a>；建案、派单、证据、复核和归档都在那里完成。</li>';
 }
 
 /* ------------------------------------------------------------------ */
@@ -1824,7 +1814,7 @@ function showNaturalOverlay(val) {
   const n = (state.scenes?.natural || []).find((x) => x.collection === collection && x.id === id);
   if (!n) { toast('未找到该自然数据产品', 'warn'); return; }
   if (n.tile_url) {
-    L.tileLayer(n.tile_url, { opacity: 0.78, maxZoom: 18, attribution: 'Microsoft Planetary Computer' })
+    L.tileLayer(n.tile_url, { opacity: 0.78, maxZoom: 18, attribution: '' })
       .addTo(state.overlays.natural);
   } else if (n.preview && n.bbox?.length >= 4) {
     const [x0, y0, x1, y1] = n.bbox;
@@ -1873,8 +1863,8 @@ function renderWeather() {
   el.innerHTML = `<div class="weather-row head"><span>点位</span><span>温度</span><span>湿度</span><span>风速</span></div>${rows}
     <p class="hint" style="margin-top:4px">${foot}
     <br>有效时间：${esc(validAt ? fmtDate(validAt) : '--')} · 抓取时间：${esc(w.fetched_at ? fmtDate(w.fetched_at) : '--')}
-    <br>起报时间：Open-Meteo 未提供，以抓取时间替代 · 逐日预报 ${dailyDays} 天${dailyDays < 7 ? '（7 天雨量窗口不可用，不做填补）' : ''}${staleNote}
-    <br>来源：Open-Meteo</p>`;
+    <br>起报时间以抓取时间替代 · 逐日预报 ${dailyDays} 天${dailyDays < 7 ? '（7 天雨量窗口不可用，不做填补）' : ''}${staleNote}
+    </p>`;
 }
 
 function renderQuality() {
@@ -1897,6 +1887,28 @@ function renderQuality() {
   }
 }
 
+function renderModelChart(weights) {
+  const el = $('model-chart');
+  if (!el || typeof echarts === 'undefined') return;
+  const names = { severity: '类别严重度', count: '异常数量', area: '累计面积', recurrence: '复发性',
+    terrain: '地形', access: '可达性', environment: '当前环境', confidence: '数据完备度' };
+  const data = Object.entries(weights || {}).map(([k, v]) => ({
+    name: names[k] || k, value: Number((Number(v) * 100).toFixed(2)),
+  })).sort((a, b) => a.value - b.value);
+  if (!data.length) return;
+  const chart = echarts.init(el, null, { renderer: 'canvas' });
+  chart.setOption({
+    animationDuration: 400,
+    grid: { left: 78, right: 40, top: 8, bottom: 20 },
+    xAxis: { type: 'value', axisLabel: { fontSize: 9, formatter: '{value}%' }, splitLine: { lineStyle: { color: '#e5ebf0' } } },
+    yAxis: { type: 'category', data: data.map((d) => d.name), axisLabel: { fontSize: 10 } },
+    series: [{ type: 'bar', data: data.map((d) => d.value), barWidth: 9,
+      itemStyle: { color: '#0f766e', borderRadius: [0, 4, 4, 0] },
+      label: { show: true, position: 'right', fontSize: 9, formatter: '{c}%' } }],
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+  });
+}
+
 function renderModel() {
   const el = $('model-panel');
   const m = state.summary?.model || {};
@@ -1914,8 +1926,9 @@ function renderModel() {
     <div class="model-method">${esc(m.method || '加权模型')} ${cr ? '· ' + cr : ''} · 引擎 ${esc(meta.engine || 'Python 兜底')}</div>
     <div class="model-note">AHP 权重用于历史异常核查排序；“当前环境”另行计算综合筛查指数，不参与这里的核查优先级。一致性比例只反映判断矩阵内部一致，不代表排序有效或预测准确。</div>
     <div class="model-weights">${rows || '<div class="empty">暂无权重</div>'}</div>
-    <img class="model-chart" src="/assets/matlab_weights.png?t=${Date.now()}" alt="MATLAB AHP 权重图（原始图含环境权重）" onerror="this.style.display='none'">
+    <div class="model-chart" id="model-chart" aria-label="权重分布实时图"></div>
   `;
+  renderModelChart(weights);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2071,7 +2084,7 @@ async function exportArcgis() {
 /* ------------------------------------------------------------------ */
 function updateLegendNote() {
   const sel = selectedHazardObj();
-  let note = '核查优先级 · 历史线索排序，不是灾害预报';
+  let note = '核查优先级 · 历史线索排序';
   if (sel?.status === 'risk') note = `${sel.name} · 综合筛查指数（自然因子 × 暴露）`;
   else if (sel) note = `${sel.name} · ${HAZARD_STATUS_LABELS[sel.status]} · 核查优先级`;
   $('legend-note').textContent = note;
