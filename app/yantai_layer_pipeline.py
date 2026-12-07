@@ -699,13 +699,14 @@ def _reanalyze(changed_slots: list[str], *, actor: dict | None,
 
     as_of = _max_observed(land + river) or str(_now().date())
     prev_run = yantai_release.latest().get("active_run_id")
+    observations = _observations(layers)
     events, _evidence, inputs = merge.fuse_candidates(
         land, river, as_of=as_of, layers=layers,
         gee_dir=multisource.latest_run(config.DATA / "yantai_gee"),
         cdse_dir=multisource.latest_run(config.DATA / "yantai_cdse"),
         gscloud_dir=multisource.latest_run(config.DATA / "yantai_gscloud"),
+        observations=observations,
     )
-    observations = _observations(layers)
     candidates = [{
         "type": "Feature",
         "geometry": event.get("geometry"),

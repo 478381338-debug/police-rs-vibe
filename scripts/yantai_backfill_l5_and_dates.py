@@ -45,8 +45,18 @@ def _fix_l1_dates(export_date: str = "2026-12-03") -> dict:
         fixed_count = 0
         for feat in land.get("features") or []:
             props = feat.setdefault("properties", {})
-            if str(props.get("observed_at") or "")[:10] > date.today().isoformat():
+            original = str(props.get("observed_at") or "")[:10]
+            if original > date.today().isoformat():
+                # 保留原始导出窗上界，不再把日期钳位当作真实观测日期。
+                props.setdefault("observed_at_original", original)
+                props.setdefault("window_end_original", props.get("window_end") or original)
                 props["observed_at"] = export_date
+                props["observed_at_clamped"] = True
+                props.setdefault("window_start", "2022-01-01")
+                props.setdefault("window_end", export_date)
+                props.setdefault("baseline_at", props.get("window_start") or "2022-01-01")
+                props.setdefault("date_clamp_reason",
+                                 "GEE 导出窗上界不是成像日期，按 export_tag 截止日回写并保留原值")
                 fixed_count += 1
         land_out = tmp / "candidates_land.geojson"
         land_out.write_text(json.dumps(land, ensure_ascii=False), encoding="utf-8")

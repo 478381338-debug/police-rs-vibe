@@ -117,9 +117,13 @@ class RiverModelTests(unittest.TestCase):
         self.assertGreater(balance.stats["valid_ratio"], 0.8)
         self.assertGreater(balance.stats["isolated_pit_water_ha"], 0.0)
         subtypes = {f["properties"]["subtype"] for f in result["candidates"]}
+        co_detected = {sub for f in result["candidates"]
+                       for sub in (f["properties"].get("co_detected_subtypes") or [])}
         for expected in ("A1_beach_sand", "A2_dredging", "B_hardened",
-                         "C1_algae", "C2_turbidity", "C4_oil_film"):
+                         "C1_algae", "C4_oil_film"):
             self.assertIn(expected, subtypes)
+        # C2 与 A2 同斑块时合并进 A2 的 co_detected_subtypes，不重复计数。
+        self.assertIn("C2_turbidity", subtypes | co_detected)
         for feature in result["candidates"]:
             props = feature["properties"]
             self.assertGreater(props["area_m2_utm32651"], 0)
@@ -130,6 +134,33 @@ class RiverModelTests(unittest.TestCase):
             self.assertIn("observation", props)
             self.assertIn("natural_disturbance", props)
         self.assertFalse(result["authorized"])
+
+    def test_a2_c2_dedup_and_rank_score_spread(self):
+        result = river_models.analyze_river_models(_inputs())
+        a2 = [f for f in result["candidates"]
+              if f["properties"]["subtype"] == "A2_dredging"]
+        self.assertTrue(a2)
+        merged = [f for f in a2
+                  if "C2_turbidity" in (f["properties"].get("co_detected_subtypes") or [])]
+        self.assertTrue(merged, "A2/C2 同斑块应合并为一条并记录 co_detected_subtypes")
+
+        scores = []
+        comp = {"mask": np.ones((5, 5), bool), "area_px": 25, "geometry": None,
+                "compactness": 0.5, "elongation": 1.0}
+        for delta in (0.07, 0.09, 0.12, 0.18, 0.30):
+            feature = river_models._candidate(
+                target="water_anomaly", subtype="C2_turbidity", comp=comp,
+                transform=TRANSFORM, crs=CRS, observed_at="2026-10-01",
+                metrics={"delta_ndti": delta, "z_ndti": 2.0},
+                evidence={"opt": 0.8, "sar": None, "persist": 0.0, "hr": None,
+                          "persistence_scenes": 1},
+                gating={}, quality={"valid_ratio": 0.9}, compliance={},
+                caveat="", cfg=river_models.RiverModelConfig(),
+            )
+            scores.append(feature["properties"]["rank_score"])
+        self.assertEqual(scores, sorted(scores))
+        self.assertGreater(len(set(scores)), 1)
+        self.assertNotEqual(scores[0], 63.64)
 
     def test_whitelist_marks_authorized_not_alert(self):
         pre, vv_pre, vv_post, jrc, _ = _base_scene()
@@ -285,7 +316,8 @@ class RiverPipelineTests(unittest.TestCase):
             self.assertEqual(manifest["status"], "accepted")
             self.assertEqual(manifest["counts"]["sand"], 2)
             self.assertEqual(manifest["counts"]["encroach"], 1)
-            self.assertEqual(manifest["counts"]["water_anomaly"], 3)
+            # C2_turbidity 与 A2_dredging 同斑块时合并进 co_detected_subtypes。
+            self.assertEqual(manifest["counts"]["water_anomaly"], 2)
             self.assertTrue(manifest["gscloud_queue"]["ok"])
             for name in ("A_N.tif", "A_R.tif", "unknown.tif"):
                 self.assertTrue((out / "segments" / "test" / name).is_file())
@@ -301,7 +333,8 @@ class RiverPipelineTests(unittest.TestCase):
             self.assertEqual(observed["status"], "ok")
             self.assertEqual(
                 observed["segments"][0]["observations"][0]["status"], "valid")
-            self.assertEqual(listed["count"], 6)
+            # A2/C2 合并后由 6 条变为 5 条，不能再用重复计数。
+            self.assertEqual(listed["count"], 5)
             self.assertEqual(detail["status"], "ok")
             self.assertEqual(detail["item"]["properties"]["target"] in
                              ("sand", "encroach", "water_anomaly"), True)

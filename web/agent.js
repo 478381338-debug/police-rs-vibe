@@ -97,8 +97,17 @@
         maybeAutorun();
         return;
       }
+      // 内部部署：服务端开启 POLICE_AGENT_NO_PASSWORD=1 时免密进入。
+      const auto = await api("/api/auth/agent-auto-login", { method: "POST", body: "{}" }, true);
+      if (auto && auto.user) {
+        state.user = auto.user;
+        showApp();
+        await loadAgentMe();
+        maybeAutorun();
+        return;
+      }
     } catch (err) {
-      if (err.status !== 401) console.warn(err);
+      if (err.status !== 401 && err.status !== 403 && err.status !== 404) console.warn(err);
     }
     showLogin();
   }
@@ -171,6 +180,11 @@
       const name = user.display_name || user.username || "已登录";
       $("agent-user").textContent = name === role ? name : `${name} · ${role}`;
       $("agent-mode").textContent = data && data.llm_enabled ? "工作流 + 模型改写（可选）" : "工作流模式（不需要 token）";
+      if (data && data.execution_env) {
+        const env = envMeta(data.execution_env);
+        $("agent-mode").textContent += ` · ${env.label}`;
+        $("agent-mode").title = `runtime_mode=${data.runtime_mode || ""} · policy=${data.runtime_policy || ""} · timeout=${data.runtime_timeout_s || ""}s`;
+      }
       setStatus(data && data.llm_enabled ? "就绪 · 可选模型" : "就绪 · 工作流");
       renderSuggestions();
       loadLearningMetrics();
@@ -525,15 +539,94 @@
     });
   }
 
+  const ENV_META = {
+    agentarts_runtime: { label: "云端 Runtime", cls: "agent-env-runtime" },
+    agentarts_studio_preview: { label: "Studio 预览", cls: "agent-env-studio" },
+    local_multi: { label: "本地多智能体", cls: "agent-env-local" },
+    stopped_fail_safe: { label: "已停止（安全停机）", cls: "agent-env-stopped" },
+  };
+
+  function envMeta(env, legacyRuntime) {
+    if (ENV_META[env]) return ENV_META[env];
+    if (legacyRuntime === "agentarts_remote") return ENV_META.agentarts_runtime;
+    if (legacyRuntime === "local_fallback") return ENV_META.local_multi;
+    return ENV_META.local_multi;
+  }
+
+  function renderEnvBanner(article, data) {
+    const env = data.execution_env;
+    let cls = "";
+    let text = "";
+    if (env === "stopped_fail_safe") {
+      cls = "agent-banner agent-banner-stop";
+      text = `已停止（stopped_fail_safe）：云端 Runtime 不可用 [${data.blocked_reason_code || "unknown"}]。严格模式不允许本地回退，本次没有生成研判结论。`;
+    } else if (data.degraded) {
+      cls = "agent-banner agent-banner-warn";
+      text = `已触发本地回退（local_multi）：云端 Runtime 不可用 [${data.degraded_reason_code || "unknown"}]。本次结论来自本地多智能体，不代表云端 Runtime 表现。`;
+    }
+    if (cls) {
+      const box = document.createElement("div");
+      box.className = cls;
+      box.textContent = text;
+      article.appendChild(box);
+    }
+    if (data.counterfactual && data.counterfactual.active) {
+      const cf = data.counterfactual;
+      const cfBox = document.createElement("div");
+      cfBox.className = "agent-banner agent-banner-warn";
+      cfBox.textContent = `反事实推演（只读不改库）：${(cf.notes || []).join("；")}；门控由 ${cf.baseline_gate} 收紧为 ${cf.after_gate}。`;
+      article.appendChild(cfBox);
+    }
+  }
+
+  function renderProvenance(article, data) {
+    const p = data.provenance;
+    if (!p) return;
+    const box = document.createElement("div");
+    box.className = "agent-provenance";
+    const envLabel = envMeta(p.execution_env, data.runtime).label;
+    box.append(`溯源 · 执行环境 `);
+    const env = document.createElement("b");
+    env.textContent = envLabel;
+    box.appendChild(env);
+    box.append(` · run_id `);
+    const run = document.createElement("code");
+    run.textContent = p.run_id || "-";
+    box.appendChild(run);
+    box.append(` · 数据版本 `);
+    const ver = document.createElement("code");
+    ver.textContent = p.source_version || "unknown";
+    box.appendChild(ver);
+    const window = p.window || {};
+    const windowText = window.label
+      || [window.baseline_at ? `基线 ${window.baseline_at}` : "", window.observed_at ? `观测 ${window.observed_at}` : ""].filter(Boolean).join(" / ");
+    if (windowText) box.append(` · 时间窗 ${windowText}`);
+    const calls = Array.isArray(p.tool_call_ids) ? p.tool_call_ids : [];
+    if (calls.length) box.append(` · 工具调用 ${calls.length} 次`);
+    const missing = Array.isArray(p.missingness) ? p.missingness : [];
+    if (missing.length) {
+      box.append(` · 缺失项 ${missing.length} 项：`);
+      box.append(missing.slice(0, 4).map((item) => item.field).join("、"));
+    }
+    if (p.degraded) box.append(` · 降级 [${p.degraded_reason_code || "unknown"}]`);
+    article.appendChild(box);
+  }
+
   function renderResponse(data, elapsed) {
     const article = document.createElement("article");
     article.className = "agent-msg agent-bot";
     const head = document.createElement("div");
     head.className = "agent-msg-head";
     const mode = data.mode === "workflow+llm" ? "工作流 + 模型改写" : "工作流";
-    const rt = data.runtime === "local_fallback" ? " · 已降级本地" : (data.runtime === "agentarts_remote" ? " · 云端" : "");
-    head.textContent = `智能体 · ${intentName(data.intent)} · ${mode}${rt} · ${elapsed.toFixed(1)}s`;
+    head.append(`智能体 · ${intentName(data.intent)} · ${mode}`);
+    const env = envMeta(data.execution_env, data.runtime);
+    const pill = document.createElement("span");
+    pill.className = `agent-env ${env.cls}`;
+    pill.textContent = env.label;
+    head.appendChild(pill);
+    head.append(` · ${elapsed.toFixed(1)}s`);
     article.appendChild(head);
+    renderEnvBanner(article, data);
     const body = document.createElement("div");
     body.className = "agent-answer";
     body.textContent = data.answer || "（没有回答）";
@@ -541,6 +634,7 @@
     renderHandoffs(article, data.agent_handoffs, data.reflection);
     renderBlackboard(article, data.blackboard);
     renderTrace(article, data.tool_trace);
+    renderProvenance(article, data);
     renderCitations(article, data.citations);
     renderEventCase(article, data);
     renderWarnings(article, data.uncertainty);
@@ -582,15 +676,21 @@
       const timer = window.setTimeout(() => controller.abort(), 50000);
       let data;
       try {
+        const cfDrop = Boolean($("agent-cf-drop") && $("agent-cf-drop").checked);
+        const cfConflict = Boolean($("agent-cf-conflict") && $("agent-cf-conflict").checked);
+        const payload = {
+          message: text,
+          session_id: state.sessionId,
+          case_id: ($("agent-case-id").value || "").trim() || null,
+          event_id: ($("agent-event-id").value || "").trim() || null,
+        };
+        if (cfDrop || cfConflict) {
+          payload.counterfactual = { drop_evidence: cfDrop, window_conflict: cfConflict };
+        }
         data = await api("/api/agent/chat", {
           method: "POST",
           signal: controller.signal,
-          body: JSON.stringify({
-            message: text,
-            session_id: state.sessionId,
-            case_id: ($("agent-case-id").value || "").trim() || null,
-            event_id: ($("agent-event-id").value || "").trim() || null,
-          }),
+          body: JSON.stringify(payload),
         });
       } finally {
         window.clearTimeout(timer);

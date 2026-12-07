@@ -1,0 +1,593 @@
+{
+  "run": "yt-nrt-20261207-003835-layers-clean",
+  "as_of": "2026-12-03",
+  "event_count": 127,
+  "change_states": {
+    "新近扰动": 32,
+    "归属未知": 95
+  },
+  "land": {
+    "dates": {
+      "2026-12-03": 32
+    },
+    "missing_valid_count": 32,
+    "max_patch": [
+      "GEE-L-longkou-ae1ba32e",
+      37.16
+    ],
+    "manifest_thresholds": {
+      "csCdf": 0.6,
+      "landScl": [
+        4,
+        5,
+        7
+      ],
+      "riverScl": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "deltaBsiResidual": 0.12,
+      "deltaNdvi": -0.1,
+      "bsiAbs": 0.25,
+      "zBsi": 3,
+      "minAreaM2": 2000,
+      "persistenceScenes": 2,
+      "persistenceSpanDays": 15,
+      "dwCropsP50": 0.45,
+      "dwCropsMax": 0.7,
+      "viirsCfCvg": 3
+    },
+    "columns": [
+      "pixels_before_MMU",
+      "components_ge_12",
+      "pixels_after_MMU"
+    ],
+    "per_aoi": {
+      "laizhou": {
+        "persistence_water": [
+          53050,
+          831,
+          33259
+        ],
+        "all": [
+          447,
+          8,
+          167
+        ],
+        "omit_rBSI": [
+          484,
+          9,
+          184
+        ],
+        "omit_dNDVI": [
+          972,
+          12,
+          518
+        ],
+        "omit_BSI": [
+          2752,
+          51,
+          1234
+        ]
+      },
+      "longkou": {
+        "persistence_water": [
+          31994,
+          432,
+          21174
+        ],
+        "all": [
+          2661,
+          19,
+          2268
+        ],
+        "omit_rBSI": [
+          2742,
+          20,
+          2335
+        ],
+        "omit_dNDVI": [
+          3852,
+          25,
+          3168
+        ],
+        "omit_BSI": [
+          3876,
+          41,
+          3126
+        ]
+      },
+      "p07_pilot": {
+        "persistence_water": [
+          4185,
+          68,
+          2658
+        ],
+        "all": [
+          2,
+          0,
+          0
+        ],
+        "omit_rBSI": [
+          2,
+          0,
+          0
+        ],
+        "omit_dNDVI": [
+          6,
+          0,
+          0
+        ],
+        "omit_BSI": [
+          20,
+          0,
+          0
+        ]
+      },
+      "penglai": {
+        "persistence_water": [
+          27793,
+          375,
+          17330
+        ],
+        "all": [
+          153,
+          3,
+          71
+        ],
+        "omit_rBSI": [
+          158,
+          3,
+          71
+        ],
+        "omit_dNDVI": [
+          228,
+          4,
+          99
+        ],
+        "omit_BSI": [
+          611,
+          9,
+          280
+        ]
+      },
+      "qixia": {
+        "persistence_water": [
+          64619,
+          979,
+          38136
+        ],
+        "all": [
+          17,
+          0,
+          0
+        ],
+        "omit_rBSI": [
+          56,
+          1,
+          18
+        ],
+        "omit_dNDVI": [
+          23,
+          0,
+          0
+        ],
+        "omit_BSI": [
+          459,
+          5,
+          117
+        ]
+      },
+      "zhaoyuan": {
+        "persistence_water": [
+          57513,
+          942,
+          37723
+        ],
+        "all": [
+          232,
+          2,
+          66
+        ],
+        "omit_rBSI": [
+          244,
+          2,
+          66
+        ],
+        "omit_dNDVI": [
+          497,
+          4,
+          162
+        ],
+        "omit_BSI": [
+          1964,
+          43,
+          972
+        ]
+      }
+    },
+    "sum_over_aois": {
+      "persistence_water": [
+        239154,
+        3627,
+        150280
+      ],
+      "all": [
+        3512,
+        32,
+        2572
+      ],
+      "omit_rBSI": [
+        3686,
+        35,
+        2674
+      ],
+      "omit_dNDVI": [
+        5578,
+        45,
+        3947
+      ],
+      "omit_BSI": [
+        9682,
+        149,
+        5729
+      ]
+    },
+    "labeled_id_shift_m": {
+      "GEE-L-laizhou-fe5e91ad": 10.6,
+      "GEE-L-laizhou-c2bd9eba": 45.7,
+      "GEE-L-laizhou-f262253d": 19.2,
+      "GEE-L-laizhou-ff43df1c": 25.7,
+      "GEE-L-penglai-753d192c": 37.6,
+      "GEE-L-penglai-40532944": 12.5,
+      "GEE-L-zhaoyuan-6deaf5fb": 0.0,
+      "GEE-L-zhaoyuan-5b6ef22e": 4.7
+    },
+    "shifted_with_insar": []
+  },
+  "river": {
+    "subtypes": {
+      "A1_beach_sand": 16,
+      "A2_dredging": 23,
+      "B_hardened": 15,
+      "B_reenclosure": 16,
+      "B_suspected": 2,
+      "B_channel_narrowing": 4,
+      "C1_algae": 12,
+      "C3_black_odorous": 7
+    },
+    "aoi": {
+      "wulonghe": 2,
+      "dagujiahe": 93
+    },
+    "obs": [
+      [
+        "jiehe",
+        "gap",
+        0.0,
+        [
+          "20251121",
+          "20251126"
+        ]
+      ],
+      [
+        "wulonghe",
+        "degraded",
+        0.409,
+        [
+          "20251128",
+          "20251218"
+        ]
+      ],
+      [
+        "dagujiahe",
+        "valid",
+        0.9992,
+        [
+          "20251128",
+          "20251218"
+        ]
+      ]
+    ],
+    "exact_A2_C2_pairs": [],
+    "max_score_tie": [
+      [
+        65.19,
+        9
+      ]
+    ],
+    "single_date": 95,
+    "no_sar_hr_rain": 95,
+    "priority": {
+      "P3": 2,
+      "P2": 62,
+      "Q": 31
+    },
+    "evidence_zero": 31,
+    "baselines": {
+      "2025-12-18~2024-12-31": 95
+    }
+  },
+  "stage2": {
+    "dev": [
+      [
+        "2025-05-20",
+        0.7262,
+        0.7002,
+        0
+      ],
+      [
+        "2025-06-11",
+        0.149,
+        0.2536,
+        0
+      ],
+      [
+        "2025-10-27",
+        0.5115,
+        0.9351,
+        0
+      ]
+    ],
+    "business_only_net_b_h_reduction": {
+      "2025-05-20": [
+        477.56,
+        128.44,
+        0.7310495016333026
+      ],
+      "2025-06-11": [
+        152.28,
+        131.24,
+        0.13816653532965584
+      ],
+      "2025-10-27": [
+        257.92,
+        127.68,
+        0.5049627791563276
+      ]
+    },
+    "business_net_tracks": {
+      "2025-05-20": {
+        "nrt_new": {
+          "count": 120,
+          "area_ha": 125.24
+        },
+        "remining_s7": {
+          "count": 3,
+          "area_ha": 3.2
+        }
+      },
+      "2025-06-11": {
+        "nrt_new": {
+          "count": 129,
+          "area_ha": 129.68
+        },
+        "remining_s7": {
+          "count": 1,
+          "area_ha": 1.56
+        }
+      },
+      "2025-10-27": {
+        "nrt_new": {
+          "count": 128,
+          "area_ha": 103.88
+        },
+        "remining_s7": {
+          "count": 30,
+          "area_ha": 23.8
+        }
+      }
+    },
+    "holdout_baseline_harmonic_count": {
+      "2025-04-25": [
+        215,
+        185
+      ],
+      "2025-09-07": [
+        127,
+        128
+      ]
+    },
+    "holdout_diag": {
+      "2025-04-25": [
+        [
+          "zhaoyuan",
+          2,
+          null
+        ],
+        [
+          "laizhou",
+          2,
+          null
+        ],
+        [
+          "longkou",
+          2,
+          null
+        ],
+        [
+          "penglai",
+          2,
+          null
+        ],
+        [
+          "qixia",
+          2,
+          null
+        ],
+        [
+          "A_control",
+          2,
+          null
+        ],
+        [
+          "mining_belt",
+          2,
+          null
+        ],
+        [
+          "penglai_core",
+          2,
+          null
+        ]
+      ],
+      "2025-09-07": [
+        [
+          "zhaoyuan",
+          2,
+          null
+        ],
+        [
+          "laizhou",
+          2,
+          null
+        ],
+        [
+          "longkou",
+          2,
+          null
+        ],
+        [
+          "penglai",
+          2,
+          null
+        ],
+        [
+          "qixia",
+          2,
+          null
+        ],
+        [
+          "A_control",
+          2,
+          null
+        ],
+        [
+          "mining_belt",
+          2,
+          null
+        ],
+        [
+          "penglai_core",
+          2,
+          null
+        ]
+      ]
+    }
+  },
+  "samples": {
+    "positive_years": {
+      "2023": 13,
+      "2025": 1
+    },
+    "sources": {
+      "highres_visual_wayback": 37
+    },
+    "total": 37,
+    "m1_cv4": {
+      "centroid": {
+        "all_samples_retrospective_ap": 0.8534448268940751,
+        "out_of_known_sites_ap": null,
+        "known_site_indicator_ap": 0.9333333333333333,
+        "p_at_20": 0.6,
+        "r_at_20": 0.8571428571428571
+      },
+      "logistic": {
+        "all_samples_retrospective_ap": 0.7941838860223376,
+        "out_of_known_sites_ap": null,
+        "known_site_indicator_ap": 0.9333333333333333,
+        "p_at_20": 0.6,
+        "r_at_20": 0.8571428571428571
+      }
+    }
+  },
+  "synthetic_only": {
+    "cusum_day_value_streak_span_confirm": [
+      [
+        "01-01",
+        7.0,
+        1,
+        0.0,
+        false
+      ],
+      [
+        "01-05",
+        -9.0,
+        0,
+        0.0,
+        false
+      ],
+      [
+        "02-01",
+        7.0,
+        1,
+        0.0,
+        false
+      ],
+      [
+        "02-02",
+        2.0,
+        2,
+        1.0,
+        false
+      ]
+    ],
+    "labels": 60,
+    "scores": 2,
+    "passed": false,
+    "reported_r20": 1.0,
+    "conditions": {
+      "labeling_complete": true,
+      "all_labeled_scored": false,
+      "enough_positives": true,
+      "metrics_available": true,
+      "no_protocol_leak": true,
+      "r20_within_5pp": true,
+      "review_time_baseline_provided": true,
+      "review_time_reduction_ge_20pct": true,
+      "spatial_holdout_reported": true,
+      "temporal_holdout_reported": true
+    }
+  },
+  "sha256": {
+    "data/yantai_releases/yt-nrt-20261207-003835-layers-clean/events_snapshot.json": "20d4401e0715f5c1019c112b262570514532e91d1a3e1f41398afe32056f3f73",
+    "data/yantai_releases/yt-nrt-20261207-003835-layers-clean/candidates.geojson": "cc3ad94af2b2a8a42eb0690fc89a782890ab6bec6fae71894c9d4f40b0b79f48",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_laizhou.tif": "7b901d7aa024f84ac893498b3814daebae7adea9bb2d6e0d796d740ae657fe1d",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_longkou.tif": "c03f99dd7701542c3a06c5495fbc8d46b2f0800f0d73ba634032136d9cc712e8",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_p07_pilot.tif": "fbcdf9b291a1b0fc56dc208a1eee634fcbcf9705231a15e3394fe730b4a3b3a2",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_penglai.tif": "8fced67042c87e2c9d67f00b5b6c22c42bad24b3f661b02f041d0b7cc706b7a9",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_qixia.tif": "3e1589615316f77c4c4f500b18a495a5d8dc4a2bc0c32525bb74182377f07aca",
+    "data/yantai_gee/inbox/20261203/20261203_land_raster_zhaoyuan.tif": "4961c9bafe76e93ca01c8fc428c799875d358ce0127e6a64d401557cb4851ce7",
+    "data/yantai_gee/inbox/20261203/20261203_manifest_gee.geojson": "18c9be33e9e006aa1554b5e6cf32bec2a01d4f1b5b1cc28c300cd8476bce9a1d",
+    "data/yantai_samples/verified_labels.csv": "9f2ebb5a10b566cc0f644b35c9ac64ae051373dbb6ac4427a92206a7ecda9f17",
+    "data/yantai_samples/labeling_queue_60.csv": "e438f976323272cd8bbfcbe7e7fb17b5af3c5335e2454aef055e4a3da2f26d11",
+    "data/yantai_samples/features_m1.csv": "4a262d5aa20fd2ce1d4a44bfde7ace89024aeb44cc58b8da655ca9ba244ccf77",
+    "data/yantai_stage2/dev_nogate_aggregate/aggregate.json": "2d8b55de2ac9aa734ffdcb687c3436889ea9828cf3d7902247def2a070676fa7",
+    "data/yantai_stage2/_nogate_0520/2025-05-20/report/report.json": "46164f1006be7aca988f56ab7cde2c790b74559cb3bb0df3c50973d0cd43d01d",
+    "data/yantai_stage2/dev_v2_20250520/2025-05-20/same-date/candidates.geojson": "fd91a06c0683b75d718b3b88fa15b79edbef90958d95cedb29e26313ddee00a7",
+    "data/yantai_stage2/_nogate_0520/2025-05-20/harmonic/candidates.geojson": "7d9da567773473018d8f3564289c71c7797e1b9ddb99d35a8963122789c75e2f",
+    "data/yantai_stage2/_nogate_0611/2025-06-11/report/report.json": "6c8d2f222bc86bb888469e8493251ba0d58ae5b5d93d6a4b08d2109610b1882b",
+    "data/yantai_stage2/dev_v2_20250611/2025-06-11/same-date/candidates.geojson": "eaf592af75a30d655538aa671f798e39deb365462e9fa187251dcbed600c731b",
+    "data/yantai_stage2/_nogate_0611/2025-06-11/harmonic/candidates.geojson": "d2ef21bb0456edb2b0f61b7dda4377710e8826e3a36769eb0947fa3c9ff55eac",
+    "data/yantai_stage2/_nogate_1027/2025-10-27/report/report.json": "2a665002b16802f4bfca3bdaa6a708645a547c3510e7ecb3e9cdbf0448302cfe",
+    "data/yantai_stage2/dev_v2_20251027/2025-10-27/same-date/candidates.geojson": "cb3b7efe48246b362cb08c5169658c53b35d3737a8c036a9faedb9d7d0489227",
+    "data/yantai_stage2/_nogate_1027/2025-10-27/harmonic/candidates.geojson": "d1e8b5f3915c27769ca06bd70327029685fdbe05548a089bec20fb0c0a34104a",
+    "data/yantai_stage2/holdout_fixed_20250425/2025-04-25/report/report.json": "f0bd261f6417db373382d8da3b1f7e87ce82bec35af8a4578a67a73e36346414",
+    "data/yantai_stage2/holdout_fixed_20250425/2025-04-25/same-date/diag.json": "ae06ce0156c2de5f6392e6cb67a1a8e72aa10044dfe3f93e6ec389008a70f6bc",
+    "data/yantai_stage2/holdout_fixed_20250907/2025-09-07/report/report.json": "517d053dba9ea5021fbc0160bae92424813e9d1a7815152ead6a4fbc89261b3a",
+    "data/yantai_stage2/holdout_fixed_20250907/2025-09-07/same-date/diag.json": "9bce8dacbfceaf808531524f5843481139a49b704b3587588ba23b8aeac505dc",
+    "data/yantai_river/rerun_20261203_clean/manifest.json": "318559f0535898ed22024a6c351968a9dfab5b32d6f91925b3a44ab493540dd2",
+    "config_land_thresholds.json": "ac63ff6b06cfcc08d0bc6bf1a94e683a5c77a6cbaa91ac9b90001b6d58789099",
+    "scripts/gee/code_editor_yantai_bundle.js": "67509b48ee9829002ced0c891b0b60d4e17f94953eb867f383d984eb48c07dda",
+    "scripts/gee_land_raster_to_candidates.py": "e5dede45c5aba9d843cb3e3d4901ac072943372f1de1613c9c3f830dae776fe1",
+    "mining_watch/river_models.py": "d936df642c54f9e304f2b8f40abfe57f2031e1116dda891b7b94551d14cc22d7",
+    "mining_watch/model_stage.py": "76544f7c7d64a23e12a252b4f3923db7729f863b787533816a529bb0181de3d0",
+    "mining_watch/blind_eval.py": "9e5ac350b293f9796f93b4b506000052e6f6430d102f81bb82a4a06146cabe0e",
+    "scripts/yantai_merge_multisource.py": "ca6636ce6ce774df8a340527821857a8c0a6b64892e5928e14c56a3ec37665ed",
+    "app/yantai_nrt.py": "4c948d6ac5acdcf18ccf5a5d7aea83a2a4eb6422935e51cfa3e7394ba70392ff",
+    "scripts/yantai_stage2_eval.py": "78335f614f300c7bbe0c6ec09af3b86739e5044b91caeb2a89eaeafeaf8d6881",
+    "mining_watch/harmonic_baseline.py": "a5d3056719a7d8b38d217c52e7e75a2dacde4440b6a3833da8420b79fea117bf"
+  }
+}

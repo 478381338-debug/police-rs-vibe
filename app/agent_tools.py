@@ -803,6 +803,45 @@ def list_yantai_events(
 _EVENT_INDEX_CACHE: tuple[float, dict[str, dict]] = (0.0, {})
 
 
+_INSAR_CONTEXT_CACHE: tuple[float, dict] = (0.0, {})
+
+
+def _insar_context() -> dict:
+    """读取 InSAR 源运行 manifest 的基线/单位/轨道，避免把 LOS 年化速率当垂直沉降。"""
+    global _INSAR_CONTEXT_CACHE
+
+    from pathlib import Path
+
+    now = time.monotonic()
+    expires, cached = _INSAR_CONTEXT_CACHE
+    if cached and now < expires:
+        return cached
+    base = Path(config.DATA) / "yantai_cdse"
+    context: dict = {}
+    if base.is_dir():
+        for path in sorted(base.glob("*/manifest.json"), reverse=True):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            insar = data.get("insar") or {}
+            if not (insar.get("baseline_days") or insar.get("unit")):
+                continue
+            context = {
+                "run_id": data.get("run_id"),
+                "unit": insar.get("unit"),
+                "baseline_days": insar.get("baseline_days"),
+                "orbit_direction": insar.get("orbit_direction"),
+                "relative_orbit": insar.get("relative_orbit"),
+                "reference_date": insar.get("reference_date"),
+                "caveat": insar.get("caveat") or (
+                    "单轨 LOS 位移，不是垂直沉降；不能单独证明地下开采，需结合许可、历史与现场。"),
+            }
+            break
+    _INSAR_CONTEXT_CACHE = (now + 300.0, context)
+    return context
+
+
 def get_yantai_event(event_id: str) -> dict:
     global _EVENT_INDEX_CACHE
     event_id = (event_id or "").strip().upper()
@@ -827,6 +866,8 @@ def get_yantai_event(event_id: str) -> dict:
         event = by_id.get(event_id)
     if event is not None:
         summary = _event_summary(event, include_geometry=True)
+        if summary.get("insar"):
+            summary["insar_context"] = _insar_context()
         cache.set_json(f"agent:{cache_key}", summary, 30)
         return summary
     raise ToolError("not_found", f"事件不存在：{event_id}")
@@ -921,6 +962,7 @@ def search_legal(query: str = "", hazard: str | None = None, limit: int = 5) -> 
         "suggestions": raw.get("suggestions"),
         "count": len(items),
         "total": raw.get("total"),
+        "corpus_total": len(legal.entries()),
         "items": items,
         "review_status": raw.get("review_status"),
         "disclaimer": raw.get("disclaimer"),
@@ -1272,6 +1314,8 @@ def get_active_release_diff(run_id: str | None = None, prev_run_id: str | None =
 
 def list_river_candidates(target: str | None = None, limit: int = 20) -> dict:
     """读取河道三目标候选摘要、CFAR/HAND 约束与白名单状态；不返回几何。"""
+    from collections import Counter
+
     from app import river_api
     from fastapi import HTTPException
 
@@ -1283,9 +1327,67 @@ def list_river_candidates(target: str | None = None, limit: int = 20) -> dict:
         raise ToolError("bad_request", str(exc.detail)) from exc
     status = river_api.status()
     whitelist = river_api.whitelist()
+    raw_items = payload.get("items") or []
+    id_counts = Counter(str((feature.get("properties") or {}).get("id") or "")
+                        for feature in raw_items)
+    duplicate_ids = sorted(key for key, value in id_counts.items() if key and value > 1)
+    corridor_sources: Counter = Counter()
+    spectral_out: list[dict] = []
+    zero_valid: list[dict] = []
+    for feature in raw_items:
+        props = feature.get("properties") or {}
+        observation = props.get("observation") or {}
+        source = props.get("corridor_source") or observation.get("corridor_source") or "unrecorded"
+        corridor_sources[str(source)] += 1
+        metrics = props.get("metrics") or {}
+        for key, physical_limit in (("delta_ndvi", 2.0), ("delta_bsi", 2.0), ("delta_ndbi", 2.0)):
+            value = metrics.get(key)
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if abs(number) > physical_limit:
+                spectral_out.append({"id": props.get("id"), "field": key,
+                                     "value": number, "limit": physical_limit})
+        valid_ratio = observation.get("valid_ratio")
+        area_ha = props.get("area_ha")
+        try:
+            valid_number = float(valid_ratio)
+            area_number = float(area_ha)
+        except (TypeError, ValueError):
+            continue
+        if valid_number <= 0 and area_number > 0:
+            zero_valid.append({"id": props.get("id"), "valid_ratio": valid_number,
+                               "area_ha": area_number})
+    corridor = {
+        "sources": dict(corridor_sources),
+        "degraded": corridor_sources.get("aoi_bbox", 0) > 0,
+        "unverified": corridor_sources.get("unrecorded", 0) > 0,
+    }
+    warnings: list[str] = []
+    if duplicate_ids:
+        warnings.append(
+            f"候选存在 {len(duplicate_ids)} 个重复 ID（如 {duplicate_ids[0]}），"
+            "已按唯一 ID 去重展示；统计口径需按唯一 ID 复核")
+    if corridor["degraded"]:
+        warnings.append(
+            f"河道走廊退化为 AOI 矩形框（aoi_bbox {corridor_sources['aoi_bbox']} 条），"
+            "边界不是河道走廊，需复核后再用于面积与优先级判断")
+    elif corridor["unverified"]:
+        warnings.append("候选未记录 corridor_source，无法确认走廊是否为退化矩形框")
+    if spectral_out:
+        first = spectral_out[0]
+        warnings.append(
+            f"{len(spectral_out)} 条候选光谱指标越界（{first['id']} {first['field']}={first['value']}，"
+            f"物理上限 ±{first['limit']}），禁止参与排序与处置分级")
+    if zero_valid:
+        first = zero_valid[0]
+        warnings.append(
+            f"{first['id']} 有效像元比例 {first['valid_ratio']} 但面积 {first['area_ha']} ha，"
+            "属无效观测与面积矛盾，禁止给出处置等级")
     items = []
     seen_ids = set()
-    for feature in payload.get("items") or []:
+    for feature in raw_items:
         props = feature.get("properties") or {}
         candidate_id = props.get("id")
         if candidate_id in seen_ids:
@@ -1311,8 +1413,14 @@ def list_river_candidates(target: str | None = None, limit: int = 20) -> dict:
         "run_id": payload.get("run_id") or status.get("run_id"),
         "as_of": payload.get("as_of") or status.get("as_of"),
         "count": payload.get("count"),
+        "raw_count": len(raw_items),
+        "unique_count": len(seen_ids),
+        "duplicate_ids": duplicate_ids[:20],
+        "duplicate_pairs": sum(value - 1 for value in id_counts.values() if value > 1),
         "counts": payload.get("counts") or status.get("counts"),
         "items": items,
+        "corridor": corridor,
+        "warnings": warnings,
         "constraints": {
             "cfar_pfa": 1e-4,
             "hand_max_m": 5.0,
@@ -1329,38 +1437,114 @@ def list_river_candidates(target: str | None = None, limit: int = 20) -> dict:
 
 
 def _harmonic_gate_status() -> dict:
+    """Stage 2 谐波验收：递归发现报告 + 披露 dev 聚合降幅与 holdout 基线。
+
+    原来的实现只看 `yantai_stage2/<dir>/report/report.json`，而实际报告在
+    `<dir>/<date>/report/report.json`，于是磁盘有 39 份报告时仍返回 not_run，
+    与 `MS04` 的审计要求直接矛盾（方案 2 第 3 步）。
+    """
     from pathlib import Path
 
     base = Path(config.DATA) / "yantai_stage2"
-    reports = []
+    reports: list[dict] = []
     if base.is_dir():
-        for directory in sorted(p for p in base.iterdir() if p.is_dir()):
-            path = directory / "report" / "report.json"
-            if not path.is_file():
-                continue
+        for path in sorted(base.rglob("report/report.json")):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
+            relative = path.relative_to(base)
+            parts = relative.parts
+            # 两种目录布局：<date>/report/report.json 与
+            # <run>/<date>/report/report.json；不能把 "report" 当日期。
+            if len(parts) >= 4:
+                run_dir, date = parts[0], parts[1]
+            else:
+                run_dir, date = parts[0], parts[0]
             checks = data.get("checks") or {}
             failed = [key for key, value in checks.items()
                       if isinstance(value, dict) and value.get("pass") is False]
             reports.append({
-                "date": directory.name,
+                "dir": run_dir,
+                "date": date,
                 "generated_at": data.get("generated_at"),
                 "passed": not failed,
                 "failed_checks": failed,
+                "baseline_total": (data.get("baseline") or {}).get("total_count"),
             })
+
+    aggregate: dict | None = None
+    aggregate_path = base / "dev_nogate_aggregate" / "aggregate.json"
+    if aggregate_path.is_file():
+        try:
+            raw = json.loads(aggregate_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = {}
+        metrics = ((raw.get("metrics") or {}).get("net_area") or {})
+        mean_drop = metrics.get("mean")
+        target = 0.60
+        aggregate = {
+            "source": "dev_nogate_aggregate/aggregate.json",
+            "dates": raw.get("dates") or [],
+            "mean_net_area_drop": mean_drop,
+            "min_net_area_drop": metrics.get("min"),
+            "max_net_area_drop": metrics.get("max"),
+            "target": target,
+            "target_met": (mean_drop is not None and float(mean_drop) >= target),
+            "worst": raw.get("worst") or {},
+        }
+
+    holdout_reports = [item for item in reports if "holdout" in item["dir"]]
+    holdout_dirs = sorted({item["dir"] for item in holdout_reports})
+    gate_holdouts = [item for item in holdout_reports if "nogate" in item["dir"]]
+    holdout_baseline_zero = bool(gate_holdouts) and all(
+        int(item.get("baseline_total") or 0) == 0 for item in gate_holdouts)
+    holdout = {
+        "dirs": holdout_dirs,
+        "gate_dirs": sorted({item["dir"] for item in gate_holdouts}),
+        "reports": len(holdout_reports),
+        "baseline_zero": holdout_baseline_zero,
+        "note": ("holdout_nogate 基线候选为 0，无法计算下降比例，不得当成已验证"
+                 if holdout_baseline_zero else "holdout 基线可用"),
+    }
+
     if not reports:
         return {"status": "not_run", "dates": [], "failing_checks": {},
+                "reports": 0, "aggregate": aggregate, "holdout": holdout,
                 "note": "尚无 Stage 2 验收报告；生产 NRT 默认回退 same_date_baseline。"}
-    failing = {item["date"]: item["failed_checks"] for item in reports if not item["passed"]}
+
+    relevant = [item for item in reports
+                if item["dir"].startswith(("dev_", "_dev_", "_nogate_", "holdout"))]
+    failing = {
+        f"{item['dir']}/{item['date']}": item["failed_checks"]
+        for item in relevant if not item["passed"]
+    }
+    if aggregate is not None and not aggregate["target_met"]:
+        status = "dev_only_below_target"
+        note = (
+            f"Stage 2 仅完成 dev 对照：dev_nogate_aggregate 平均净面积降幅 "
+            f"{float(aggregate['mean_net_area_drop']):.2%}，未达到 "
+            f"{aggregate['target']:.0%} 压降目标；holdout 基线为 0，无法计算下降比例。"
+            "不得表述为已验证通过；生产 NRT 保持回退 same_date_baseline。")
+    elif holdout_baseline_zero:
+        status = "dev_only_below_target"
+        note = ("Stage 2 仅有 dev 结果，holdout 基线为 0，无法计算下降比例；"
+                "不得表述为已验证通过。")
+    elif failing:
+        status = "pending_tuning"
+        note = ("谐波基线尚未通过 A/B 验收，生产 NRT 应保持 "
+                "POLICE_YANTAI_DISABLE_HARMONIC=1 并回退 same_date_baseline。")
+    else:
+        status = "passed"
+        note = "谐波基线已通过现有验收项。"
     return {
-        "status": "pending_tuning" if failing else "passed",
-        "dates": [item["date"] for item in reports],
+        "status": status,
+        "dates": sorted({item["date"] for item in reports if item["date"]}),
+        "reports": len(reports),
         "failing_checks": failing,
-        "note": ("谐波基线尚未通过 A/B 验收，生产 NRT 应保持 POLICE_YANTAI_DISABLE_HARMONIC=1 "
-                 "并回退 same_date_baseline。" if failing else "谐波基线已通过现有验收项。"),
+        "aggregate": aggregate,
+        "holdout": holdout,
+        "note": note,
     }
 
 
@@ -1374,7 +1558,9 @@ def get_model_gate_status() -> dict:
     stage = report.get("stage")
     boundary_by_stage = {
         model_stage.M0: "M0 只允许物理机理与规则排序，严禁训练监督模型、严禁宣称准确率/F1；任何阶段都不输出违法概率。",
-        model_stage.M1: "M1 仅允许收缩原型与强 L2 正则逻辑回归及 Spatial Block CV（未校准排序分，仅用于排序与难负样本压制）；严禁黑盒分类、严禁宣称全市准确率/F1 或违法概率。",
+        model_stage.M1: ("M1 仅允许收缩原型与强 L2 正则逻辑回归及分层 Spatial Block CV（整 AOI 留出、每折正负兼备；未校准排序分，仅用于排序与难负样本压制）；"
+                         "严禁黑盒分类、严禁宣称全市准确率/F1 或违法概率；已知点回顾性 AP 不得当作泛化能力，"
+                         "out_of_known_sites AP 与 60 点位盲测是晋级前的必报项。"),
         model_stage.M2: "M2 与七族物理规则双轨并跑；严禁输出违法概率或替代人工现场复核。",
     }
     return {
@@ -1382,6 +1568,9 @@ def get_model_gate_status() -> dict:
         "stage": stage,
         "label": report.get("label"),
         "counts": report.get("counts"),
+        "m2_gate": report.get("m2_gate"),
+        "label_schema": report.get("label_schema"),
+        "warnings": report.get("warnings"),
         "allowed_models": report.get("allowed_models"),
         "supervised_training_allowed": stage != model_stage.M0,
         "red_line": report.get("red_line"),
@@ -1692,7 +1881,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": list_river_candidates,
     },
     "get_model_gate_status": {
-        "description": "读取样本阶段 M0/M1/M2、允许动作、监督训练门禁与 Stage 2 谐波验收状态。",
+        "description": "读取样本阶段 M0/M1/M2、三层标签 schema、允许动作、M2 硬门禁逐条条件（总数/现地/独立片区正样本/盲测/时空留出）与 Stage 2 谐波验收状态。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "fn": get_model_gate_status,
     },

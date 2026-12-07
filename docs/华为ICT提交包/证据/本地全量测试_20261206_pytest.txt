@@ -1,0 +1,59 @@
+........................................................................ [ 21%]
+........................................................................ [ 43%]
+........................................................................ [ 65%]
+.............................................sss........................ [ 87%]
+...........................................                              [100%]
+============================== warnings summary ===============================
+app\main.py:1790
+  F:\警务遥感\app\main.py:1790: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+.venv\Lib\site-packages\fastapi\applications.py:4723
+  F:\警务遥感\.venv\Lib\site-packages\fastapi\applications.py:4723: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)  # ty: ignore[deprecated]
+
+tests/test_nrt_closure.py: 5 warnings
+tests/test_yantai_multisource.py: 4 warnings
+tests/test_yantai_nrt_release.py: 5 warnings
+  F:\警务遥感\mining_watch\multisource.py:201: DeprecationWarning: The 'shapely.ops.transform()' function is deprecated. Use 'shapely.transform()' or 'shapely.transform_coordseq()' instead. See https://shapely.readthedocs.io/en/latest/manual.html#shapely.ops.transform for more details.
+    return mapping(shp_transform(transformer.transform, shape(geometry)))
+
+tests/test_plan1_river_quality.py::CorridorTests::test_missing_line_returns_explicit_gap_not_bbox
+tests/test_plan1_river_quality.py::CorridorTests::test_static_wulonghe_line_generates_corridor
+tests/test_river_models.py::RiverPipelineTests::test_pipeline_and_api_end_to_end
+  F:\警务遥感\scripts\run_river_pipeline.py:89: DeprecationWarning: The 'shapely.ops.transform()' function is deprecated. Use 'shapely.transform()' or 'shapely.transform_coordseq()' instead. See https://shapely.readthedocs.io/en/latest/manual.html#shapely.ops.transform for more details.
+    line = shp_transform(to_utm.transform, LineString(line_lonlat))
+
+tests/test_plan1_river_quality.py: 12 warnings
+tests/test_river_merge_labels.py: 30 warnings
+tests/test_river_models.py: 39 warnings
+  F:\警务遥感\mining_watch\river_models.py:216: DeprecationWarning: The 'shapely.ops.transform()' function is deprecated. Use 'shapely.transform()' or 'shapely.transform_coordseq()' instead. See https://shapely.readthedocs.io/en/latest/manual.html#shapely.ops.transform for more details.
+    return float(shp_transform(transformer.transform, geom).area)
+
+tests/test_river_acquisition.py::GeeRiverPlanTests::test_same_season_baseline_and_tiles
+tests/test_river_acquisition.py::GeeRiverPlanTests::test_same_season_baseline_and_tiles
+  F:\警务遥感\scripts\gee\export_river_stack.py:69: DeprecationWarning: The 'shapely.ops.transform()' function is deprecated. Use 'shapely.transform()' or 'shapely.transform_coordseq()' instead. See https://shapely.readthedocs.io/en/latest/manual.html#shapely.ops.transform for more details.
+    corridor = shp_transform(to_utm.transform, line).buffer(buffer_m, cap_style=2)
+
+tests/test_river_acquisition.py::GeeRiverPlanTests::test_same_season_baseline_and_tiles
+tests/test_river_acquisition.py::GeeRiverPlanTests::test_same_season_baseline_and_tiles
+  F:\警务遥感\scripts\gee\export_river_stack.py:70: DeprecationWarning: The 'shapely.ops.transform()' function is deprecated. Use 'shapely.transform()' or 'shapely.transform_coordseq()' instead. See https://shapely.readthedocs.io/en/latest/manual.html#shapely.ops.transform for more details.
+    wgs = shp_transform(to_wgs.transform, corridor)
+
+tests/test_yantai_stage2_eval.py::Stage2EvalTest::test_boundary_distance_uses_polygon_edge
+tests/test_yantai_stage2_eval.py::Stage2EvalTest::test_boundary_distance_uses_polygon_edge
+  F:\警务遥感\scripts\yantai_stage2_eval.py:247: DeprecationWarning: The 'shapely.ops.transform()' function is deprecated. Use 'shapely.transform()' or 'shapely.transform_coordseq()' instead. See https://shapely.readthedocs.io/en/latest/manual.html#shapely.ops.transform for more details.
+    geom_utm = geom if already_utm else shp_transform(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+328 passed, 3 skipped, 106 warnings in 41.87s

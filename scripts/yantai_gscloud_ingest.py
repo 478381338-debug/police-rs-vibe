@@ -445,14 +445,20 @@ def _write_review_template(path: Path, items: list[dict]) -> None:
             })
 
 
+LABEL_FIELDS = [
+    "event_id", "sensor", "sensor_gsd_m", "capture_date", "label", "stratum",
+    "reason_code", "reviewer", "note", "truth_source",
+    "geomorph_history", "window_change", "compliance_status",
+]
+
+
 def _write_label_header(path: Path) -> None:
     if path.exists():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8-sig", newline="") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["event_id", "sensor", "sensor_gsd_m", "capture_date", "label",
-                         "reason_code", "reviewer", "note", "truth_source"])
+        writer.writerow(LABEL_FIELDS)
 
 
 def _parse_strength(value: Any) -> float | None:
@@ -521,10 +527,14 @@ def apply_review(csv_path: Path, out_dir: Path) -> dict:
                     "sensor_gsd_m": gsd,
                     "capture_date": capture,
                     "label": label,
+                    "stratum": (row.get("stratum") or "highres_review").strip(),
                     "reason_code": (row.get("reason_code") or "").strip(),
                     "reviewer": reviewer,
                     "note": (row.get("note") or "").strip(),
                     "truth_source": "高分目视复核（非现场核查）",
+                    "geomorph_history": "present" if label == "positive" else "absent",
+                    "window_change": "change" if label == "positive" else "no_change",
+                    "compliance_status": (row.get("compliance_status") or "unknown").strip(),
                 })
             elif label:
                 warnings.append(f"{event_id}: 样本缺 reviewer/capture_date，未写入 verified_labels")
@@ -539,10 +549,7 @@ def apply_review(csv_path: Path, out_dir: Path) -> dict:
     _write_label_header(labels_path)
     if labels:
         with labels_path.open("a", encoding="utf-8-sig", newline="") as fh:
-            writer = csv.DictWriter(fh, fieldnames=[
-                "event_id", "sensor", "sensor_gsd_m", "capture_date", "label",
-                "reason_code", "reviewer", "note", "truth_source",
-            ])
+            writer = csv.DictWriter(fh, fieldnames=LABEL_FIELDS, extrasaction="ignore")
             for row in labels:
                 writer.writerow(row)
     return {"items": len(items), "labels": len(labels), "warnings": warnings}

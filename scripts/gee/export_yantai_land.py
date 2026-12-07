@@ -143,8 +143,10 @@ def _scan(ee, aoi, start, end, baseline_start, baseline_end):
         ndvi_drop = img.select("NDVI").subtract(base_ndvi).rename("d_ndvi")
         ok = (r.gt(gee_common.THRESHOLDS["delta_bsi_residual"])
               .And(ndvi_drop.lt(gee_common.THRESHOLDS["delta_ndvi"]))
-              .And(img.select("BSI").gt(gee_common.THRESHOLDS["bsi_abs"]))
-              .And(z.gt(gee_common.THRESHOLDS["z_bsi"])))
+              .And(img.select("BSI").gt(gee_common.THRESHOLDS["bsi_abs"])))
+        z_min = gee_common.THRESHOLDS["z_bsi"]
+        if z_min is not None:
+            ok = ok.And(z.gt(z_min))
         return img.addBands([r, z, ndvi_drop]).addBands(ok.rename("cond").toInt())
 
     target_cond = target.map(condition)
@@ -229,7 +231,8 @@ def build_land_collection(ee, plan, start, end):
                 "platform": "gee",
             })
 
-        candidates = candidates.map(enrich).filter(ee.Filter.gte("area_m2_utm32651", 2000))
+        candidates = candidates.map(enrich).filter(ee.Filter.gte(
+            "area_m2_utm32651", gee_common.THRESHOLDS["min_area_m2"]))
         candidates = candidates.map(lambda f: f.set(
             stats.reduceRegion(ee.Reducer.first(), f.geometry(), 20, "EPSG:32651", None, False)
         ))

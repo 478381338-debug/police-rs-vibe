@@ -24,6 +24,29 @@ def _safe_ratio(num: np.ndarray, den: np.ndarray) -> np.ndarray:
     return out
 
 
+def sanitize_reflectance(bands: dict[str, np.ndarray],
+                         valid: np.ndarray | None = None,
+                         lower: float = 0.0, upper: float = 1.5) -> dict[str, np.ndarray]:
+    """把地表反射率约束到物理区间；SCL 原样保留。
+
+    L2A PB>=04.00 已含 BOA_ADD_OFFSET，重复扣偏置会产生负反射率。
+    这里统一 ``max(lower, refl)`` 并只保留合法 SCL 像元，避免负值分母
+    放大成越界指数。
+    """
+    out: dict[str, np.ndarray] = {}
+    for key, value in bands.items():
+        if key == "scl":
+            out[key] = value
+            continue
+        arr = np.asarray(value, dtype="float32")
+        arr = np.where(np.isfinite(arr), arr, np.nan)
+        arr = np.clip(arr, float(lower), float(upper))
+        if valid is not None:
+            arr = np.where(np.asarray(valid, dtype=bool), arr, np.nan)
+        out[key] = arr.astype("float32")
+    return out
+
+
 def _safe_nd_ratio(num: np.ndarray, den: np.ndarray,
                    floor: float = 1e-3) -> np.ndarray:
     """归一化差值指数：非负反射率下要求 den > floor，并截断到 [-1, 1]。

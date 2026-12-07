@@ -3,7 +3,7 @@
 // 适用：https://code.earthengine.google.com/  （浏览器已登录即可，无需本地凭据）
 //
 // 使用方法：
-//   1) 只改下面 3 个参数：TARGET_START / TARGET_END / EXPORT_TAG；
+//   1) 只改下面 2 个参数：WINDOW_DAYS（60 或 90）/ TARGET_END；EXPORT_TAG 自动生成；
 //   2) 点击 Run；
 //   3) 在右侧 Tasks 面板逐个点击 Run，全部导出到 Google Drive 的 EXPORT_TAG 文件夹；
 //   4) 下载整个文件夹并压缩，在 /yantai「数据更新与图层管理」上传；
@@ -25,25 +25,43 @@
 //   - 缺失写 null，不补 0；输出是变化线索，不是违法概率。
 // ============================================================================
 
-var TARGET_START = '2025-01-01';
+// 滚动短窗（《方案二》D1.1）：目标期不再是写死的 2025-01-01~2026-12-31，
+// 而是 TARGET_END 往前 WINDOW_DAYS 天。60 天窗口抓单次扰动，90 天窗口
+// 容纳至少 2~3 次 Sentinel-2 过境，保证 persistence 判定有足够景数。
+// 该值必须与 config_land_thresholds.json 的 window_days 一致。
+var WINDOW_DAYS = 90;
 var TARGET_END   = new Date().toISOString().slice(0, 10); // 纯客户端当日日期，避免未来日期污染且无 getInfo() 开销
+
+function shiftDate(iso, days) {
+  var d = new Date(iso + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+var TARGET_START = shiftDate(TARGET_END, -WINDOW_DAYS);
 var EXPORT_TAG   = TARGET_END.replace(/-/g, '');
 
 // ------------------------------------------------------------------ 常量
 var SCALE = 0.0001;
+// TH 中的陆地阈值必须与仓库根目录 config_land_thresholds.json 逐项一致；
+// tests/test_land_threshold_consistency.py 会解析本段并强制比对。
+// 面积门限由 minPixels * 20 m * 20 m 推出（12 * 400 = 4800 m²），不得另填。
 var TH = {
   csCdf: 0.60,
   landScl: [4, 5, 7],
   riverScl: [4, 5, 6, 7],
-  deltaBsiResidual: 0.12,
+  deltaBsiResidual: 0.15,
   deltaNdvi: -0.10,
-  bsiAbs: 0.25,
-  zBsi: 3.0,
-  minAreaM2: 2000,
-  persistenceScenes: 2,
+  bsiAbs: 0.30,
+  landMndwiMax: 0.0,
+  zBsi: null,
+  minPixels: 12,
+  minAreaM2: 4800,
+  persistenceScenes: 3,
   persistenceSpanDays: 15,
   dwCropsP50: 0.45,
   dwCropsMax: 0.70,
+  histBsiMin: 0.25,
   viirsCfCvg: 3
 };
 var TWO_PI = 2.0 * Math.PI;
@@ -168,7 +186,7 @@ function s2Collection(aoi, start, end) {
 // ------------------------------------------------------------- 变化候选
 function scan(aoi, start, end, isRiver) {
   var sclList = isRiver ? TH.riverScl : TH.landScl;
-  var mndwiMax = isRiver ? null : 0.0;
+  var mndwiMax = isRiver ? null : TH.landMndwiMax;
   var indexed = s2Collection(aoi, BASELINE_START, end).map(function (img) {
     return addIndices(maskByCloudAndScl(img, sclList, mndwiMax));
   });
@@ -189,9 +207,9 @@ function scan(aoi, start, end, isRiver) {
   function condition(img) {
     var r = img.select('BSI').subtract(baseBsi).toFloat().rename('r_bsi');
     var dNdvi = img.select('NDVI').subtract(baseNdvi).toFloat().rename('d_ndvi');
-    var ok = r.gt(0.15)
+    var ok = r.gt(TH.deltaBsiResidual)
       .and(dNdvi.lt(TH.deltaNdvi))
-      .and(img.select('BSI').gt(0.30));
+      .and(img.select('BSI').gt(TH.bsiAbs));
     return img.addBands([r, dNdvi]).addBands(ok.rename('cond').toInt());
   }
   var targetCond = target.map(condition);
@@ -221,7 +239,7 @@ function scan(aoi, start, end, isRiver) {
     validCount,
     span
   ]);
-  var persistence = condCount.gte(3)
+  var persistence = condCount.gte(TH.persistenceScenes)
     .and(span.gte(TH.persistenceSpanDays));
   // 5×5 开运算剔除碎斑，降低 reduceToVectors 多边形数量。
   var closed = persistence.selfMask().focal_min(2).focal_max(2)
@@ -294,7 +312,7 @@ function candidatesFor(aoiSpec, isRiver) {
       layer: isRiver ? 'river_candidate' : 'mine_candidate',
       area_m2_utm32651: area,
       area_ha: ee.Number(area).divide(10000),
-      observed_at: ee.Date(TARGET_END).format('YYYY-MM-DD'),
+      observed_at: ee.Date(TARGET_END).format('YYYY-MM-dd'),
       platform: 'gee',
       source: 'GEE S2_SR_HARMONIZED + Cloud Score+',
       crs_display: 'EPSG:4326',
@@ -484,49 +502,22 @@ function summerBsi(aoi, year) {
 }
 
 function historyBare(aoi) {
-  var YEARS = [];
-  var YEAR_NAMES = [];
-  // GEE batch 内存约束：2000–2024 每 3 年 1 期（9 期），保留历史裸化/复采语义。
-  for (var y = 2000; y <= 2024; y += 3) {
-    YEARS.push(y);
-    YEAR_NAMES.push('y' + y);
-  }
-  var yearImages = YEARS.map(function (year) {
+  // 《方案二》D1.1 口径：hist_bare_years = 2022–2024 年逐年夏季合成 BSI ≥
+  // histBsiMin 的年数；first_bare_year = 该三年窗口内首次裸地年份。
+  // 不再用 2000–2024 每 3 年 1 期外推，避免把“年份数”乘 3 造成口径漂移。
+  var HIST_YEARS = [2022, 2023, 2024];
+  var yearImages = HIST_YEARS.map(function (year) {
     return summerBsi(aoi, year).rename('y' + year);
   });
   var stack = ee.Image.cat(yearImages);
-  var yearConst = ee.Image.constant(YEARS).rename(YEAR_NAMES);
+  var yearConst = ee.Image.constant(HIST_YEARS)
+    .rename(HIST_YEARS.map(function (year) { return 'y' + year; }));
 
-  var bareFlags = stack.gt(0.30);
-  // 每 3 年 1 期，裸化期数 ×3 近似历史裸地年数。
-  var bareCount = bareFlags.reduce(ee.Reducer.sum())
-    .multiply(3).rename('hist_bare_years');
+  var bareFlags = stack.gte(TH.histBsiMin);
+  var bareCount = bareFlags.reduce(ee.Reducer.sum()).rename('hist_bare_years');
   var firstBare = yearConst.updateMask(bareFlags)
     .reduce(ee.Reducer.min()).rename('first_bare_year');
-
-  // 复采：早期曾裸化 → 至少 2 期恢复（≈6 年）→ 2024 再次裸化。
-  var earlyBare = firstBare.lte(2018);
-  var recoveryFlags = YEARS.map(function (year) {
-    var band = 'y' + year;
-    return stack.select(band).lt(0.25)
-      .and(yearConst.select(band).gte(firstBare.add(1)))
-      .and(yearConst.select(band).lte(2021))
-      .rename('rec_' + year);
-  });
-  var recovered = ee.Image.cat(recoveryFlags)
-    .reduce(ee.Reducer.sum()).rename('recovered_years');
-  var recentBare = stack.select('y2024').gt(0.30);
-  var reexploitation = earlyBare.and(recovered.gte(2)).and(recentBare)
-    .rename('reexploitation').toFloat();
-
-  // 全新开挖：2000–2021 各期 BSI 均 ≤0.20，2024 首次 >0.30。
-  var preMax = stack.select(YEAR_NAMES.slice(0, -1))
-    .reduce(ee.Reducer.max());
-  var newExcavation = preMax.lte(0.20).and(recentBare)
-    .rename('is_brand_new_excavation').toFloat();
-
-  return ee.Image.cat([bareCount, firstBare, recovered,
-                       reexploitation, newExcavation]);
+  return ee.Image.cat([bareCount, firstBare]);
 }
 
 function viirsImage(aoi) {
@@ -597,7 +588,7 @@ function riverObservations(spec) {
     return ee.Feature(null, {
       segment_id: spec.id,
       segment_name: spec.name,
-      date: image.date().format('YYYY-MM-DD'),
+      date: image.date().format('YYYY-MM-dd'),
       scene_id: image.get('system:index'),
       valid_ratio: ratio,
       status: status,
@@ -629,9 +620,12 @@ function exportCollection(collection, name) {
 
 // 陆地候选改为导出“统计栅格”，绕开 reduceToVectors 的海量多边形内存限制；
 // 本地 scripts/gee_land_raster_to_candidates.py 负责阈值、去碎斑、矢量化与面积过滤。
+// 波段顺序固定：前 9 个波段兼容旧版脚本，valid_dates_count / baseline_ndvi /
+// hist_bare_years / first_bare_year 追加在末尾，由本地按波段描述名解析。
 function exportLandRaster(spec) {
   var aoi = rect(spec);
   var res = scan(aoi, TARGET_START, TARGET_END, false);
+  var hist = historyBare(aoi);
   var image = ee.Image.cat([
     res.stats.select('alarm_scenes'),
     res.stats.select('span_days'),
@@ -641,7 +635,11 @@ function exportLandRaster(spec) {
     res.stats.select('NDVI'),
     res.stats.select('MNDWI'),
     res.stats.select('NDTI'),
-    res.stats.select('IRON')
+    res.stats.select('IRON'),
+    res.stats.select('valid_dates_count'),
+    res.stats.select('baseline_ndvi'),
+    hist.select('hist_bare_years'),
+    hist.select('first_bare_year')
   ]).toFloat();
   Export.image.toDrive({
     image: image,
@@ -749,17 +747,38 @@ RIVER_AOIS.forEach(function (spec) {
   riverRows = riverRows.merge(riverObservations(spec));
 });
 
-// manifest：一行属性，供本地导入记录日期与口径
+// manifest：一行属性，供本地导入记录日期与口径。
+// data_date 写“目标窗口内各陆地 AOI 实际最后一景 S2 的成像日期”，
+// 不再直接用客户端当天日期，避免把无影像的空档当成有效观测日。
+var targetScenes = ee.ImageCollection([]);
+LAND_AOIS.forEach(function (spec) {
+  targetScenes = targetScenes.merge(
+    ee.ImageCollection(DATASETS.s2)
+      .filterBounds(rect(spec)).filterDate(TARGET_START, TARGET_END));
+});
+var lastTargetDate = ee.Algorithms.If(
+  targetScenes.size().gt(0),
+  ee.Date(targetScenes.aggregate_max('system:time_start')).format('YYYY-MM-dd'),
+  TARGET_END
+);
 var manifest = ee.Feature(null, {
   export_tag: EXPORT_TAG,
-  data_date: TARGET_END,
+  data_date: lastTargetDate,
   target_start: TARGET_START,
   target_end: TARGET_END,
+  window_days: WINDOW_DAYS,
+  window_mode: 'rolling',
   baseline_start: BASELINE_START,
   baseline_end: BASELINE_END,
+  bands: JSON.stringify([
+    'alarm_scenes', 'span_days', 'r_bsi', 'd_ndvi', 'BSI', 'NDVI',
+    'MNDWI', 'NDTI', 'IRON', 'valid_dates_count', 'baseline_ndvi',
+    'hist_bare_years', 'first_bare_year'
+  ]),
   datasets: JSON.stringify(DATASETS),
   scale_offset: 'S2_SR_HARMONIZED: DN * 0.0001（不得再减 0.1）',
   thresholds: JSON.stringify(TH),
+  reexploitation_rule: 'reexploitation = hist_bare_years>=3 或 first_bare_year<TARGET_START 年份',
   crs_display: 'EPSG:4326',
   crs_analysis: 'EPSG:32651',
   limitations: JSON.stringify([

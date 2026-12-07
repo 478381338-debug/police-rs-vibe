@@ -46,6 +46,7 @@ THRESHOLDS = {
     "bsi_abs": 0.25,
     "z_bsi": 3.0,
     "min_area_m2": 2000,
+    "min_pixels": None,
     "persistence_scenes": 2,
     "persistence_min_span_days": 15,
     "river_valid_ratio": {"valid": 0.80, "degraded": 0.30},
@@ -56,6 +57,42 @@ THRESHOLDS = {
     "viirs_cf_cvg_min": 3,
     "viirs_reliability": 0.35,
 }
+
+# 陆地口径唯一权威表：config_land_thresholds.json。这里只做键映射，
+# 不在代码里保留第二份默认值；文件缺失或字段不全时直接失败。
+LAND_THRESHOLDS_PATH = ROOT / "config_land_thresholds.json"
+
+
+def _apply_land_thresholds() -> dict:
+    if not LAND_THRESHOLDS_PATH.is_file():
+        raise FileNotFoundError(
+            f"缺少陆地阈值权威表：{LAND_THRESHOLDS_PATH}；不得回退到代码内置旧阈值")
+    data = json.loads(LAND_THRESHOLDS_PATH.read_text(encoding="utf-8"))
+    expected_area = float(data["min_pixels"]) * float(data["pixel_size_m"]) ** 2
+    if abs(float(data["min_area_m2"]) - expected_area) > 1e-6:
+        raise ValueError(
+            f"min_area_m2={data['min_area_m2']} 与 "
+            f"min_pixels*pixel_size_m^2={expected_area} 不一致")
+    THRESHOLDS.update({
+        "cloud_score_cdf": data["cs_cdf_min"],
+        "land_scl": list(data["land_scl"]),
+        "river_scl": list(data["river_scl"]),
+        "land_mndwi_max": data["land_mndwi_max"],
+        "delta_bsi_residual": data["r_bsi_min"],
+        "delta_ndvi": data["d_ndvi_max"],
+        "bsi_abs": data["bsi_min"],
+        "z_bsi": data["z_bsi_min"],
+        "min_pixels": data["min_pixels"],
+        "min_area_m2": data["min_area_m2"],
+        "persistence_scenes": data["alarm_min"],
+        "persistence_min_span_days": data["span_min_days"],
+        "history_bsi_min": data["history_bsi_min"],
+        "window_days": data["window_days"],
+    })
+    return data
+
+
+LAND_THRESHOLDS = _apply_land_thresholds()
 
 DATE_WINDOWS = {
     "baseline": "2022-01-01/2024-12-31",

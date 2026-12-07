@@ -9,188 +9,32 @@
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import os
 import re
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
-from typing import Any
-
-from app import agent_skills, agent_tools
-
-
-def _sha256_hex(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _hmac_sha256_hex(key: str, text: str) -> str:
-    return hmac.new(key.encode("utf-8"), text.encode("utf-8"), hashlib.sha256).hexdigest()
-
-
-def _sign_hwc_sdk_hmac_sha256(method: str, url: str, headers: dict[str, str],
-                              body: bytes, ak: str, sk: str) -> dict[str, str]:
-    """华为云 APIG/Runtime 的 SDK-HMAC-SHA256 签名（纯标准库）。"""
-    parts = urllib.parse.urlsplit(url)
-    headers = dict(headers)
-    headers.setdefault("Host", parts.netloc)
-    headers.setdefault("X-Sdk-Date", datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
-    signed_names = sorted({key.lower() for key in headers})
-    lowered = {key.lower(): str(value).strip() for key, value in headers.items()}
-    canonical_headers = "".join(f"{name}:{lowered[name]}\n" for name in signed_names)
-    signed_headers = ";".join(signed_names)
-    query_pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    query_pairs.sort()
-    canonical_query = "&".join(
-        f"{urllib.parse.quote(key, safe='~')}={urllib.parse.quote(value, safe='~')}"
-        for key, value in query_pairs
-    )
-    canonical_uri = urllib.parse.quote(parts.path or "/", safe="/~")
-    canonical_request = "\n".join([
-        method.upper(),
-        canonical_uri,
-        canonical_query,
-        canonical_headers,
-        signed_headers,
-        _sha256_hex(body),
-    ])
-    string_to_sign = "\n".join([
-        "SDK-HMAC-SHA256",
-        lowered["x-sdk-date"],
-        _sha256_hex(canonical_request.encode("utf-8")),
-    ])
-    signature = _hmac_sha256_hex(sk, string_to_sign)
-    headers["Authorization"] = (
-        f"SDK-HMAC-SHA256 Access={ak}, SignedHeaders={signed_headers}, "
-        f"Signature={signature}"
-    )
-    return headers
-
-
-def _iter_sse_payloads(text: str) -> list[Any]:
-    payloads = []
-    for raw_line in (text or "").splitlines():
-        line = raw_line.strip()
-        if not line.startswith("data:"):
-            continue
-        chunk = line[len("data:"):].strip()
-        if not chunk or chunk == "[DONE]":
-            continue
-        try:
-            payloads.append(json.loads(chunk))
-        except ValueError:
-            continue
-    return payloads
-
-
-def _parse_sse_response(text: str) -> dict:
-    """聚合 SSE 的 data 行：优先最终 answer/output，缺失时拼接 delta.content。"""
-    answer_parts: list[str] = []
-    tool_trace: list[dict] = []
-    session_id = None
-    for payload in _iter_sse_payloads(text):
-        if not isinstance(payload, dict):
-            continue
-        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-        session_id = data.get("session_id") or session_id
-        answer = data.get("answer") or data.get("output") or data.get("result")
-        if isinstance(answer, str) and answer.strip():
-            answer_parts.append(answer.strip())
-        else:
-            choices = data.get("choices") or []
-            if choices:
-                delta = (choices[0].get("delta") or {}).get("content")
-                message = (choices[0].get("message") or {}).get("content")
-                if isinstance(delta, str):
-                    answer_parts.append(delta)
-                elif isinstance(message, str) and message.strip():
-                    answer_parts.append(message.strip())
-        calls = data.get("tool_trace") or data.get("tools")
-        if isinstance(calls, list):
-            tool_trace.extend(item for item in calls if isinstance(item, dict))
-    if not answer_parts:
-        raise RuntimeError("SSE 响应缺少 answer 内容")
-    return {
-        "answer": "".join(answer_parts).strip(),
-        "tool_trace": tool_trace,
-        "session_id": session_id,
-    }
+from app import agent_runtime, agent_skills, agent_tools
+from app.agent_runtime import parse_sse_response as _parse_sse_response
+from app.agent_runtime import sign_hwc_sdk_hmac_sha256 as _sign_hwc_sdk_hmac_sha256
 
 
 def _runtime_mode() -> str:
-    return (os.getenv("POLICE_AGENT_RUNTIME_MODE") or "local_multi").strip().lower()
+    return agent_runtime.runtime_mode()
 
 
 def _remote_chat(message: str, user: dict, case_id: str | None, event_id: str | None,
                  session_id: str | None) -> dict:
-    """调用云端 AgentArts 应用或 Runtime；失败由调用方降级到本地多 Agent。
+    """兼容入口：实际协议适配在 app/agent_runtime.py。
 
-    鉴权支持 bearer（默认）、iam（静态 X-Auth-Token）与 aksk（SDK-HMAC-SHA256）。
-    Runtime 返回 SSE 时聚合 data 行，避免把流式响应误判为 JSON 解析失败。
+    失败抛出 RuntimeCallError 子类，由 run() 按策略显式回退或停机。
     """
-    base = (os.getenv("POLICE_AGENT_RUNTIME_URL") or "").strip()
-    if not base:
-        raise RuntimeError("未配置 POLICE_AGENT_RUNTIME_URL")
-    auth_type = (os.getenv("POLICE_AGENT_RUNTIME_AUTH") or "bearer").strip().lower()
-    if auth_type not in ("bearer", "iam", "aksk"):
-        raise RuntimeError(f"不支持的 POLICE_AGENT_RUNTIME_AUTH：{auth_type}")
-    path = (os.getenv("POLICE_AGENT_RUNTIME_PATH") or "").strip()
-    if auth_type == "iam":
-        payload: dict[str, Any] = {"messages": [{"role": "user", "content": message}], "stream": False}
-        url = base if not path else (base.rstrip("/") + (path if path.startswith("/") else "/" + path))
-    else:
-        path = path or "/chat"
-        payload = {
-            "message": message,
-            "session_id": session_id,
-            "case_id": case_id,
-            "event_id": event_id,
-            "user": {"username": user.get("username"), "role": user.get("role")},
-        }
-        url = base.rstrip("/") + (path if path.startswith("/") else "/" + path)
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if auth_type == "aksk":
-        ak = (os.getenv("POLICE_AGENT_RUNTIME_AK") or "").strip()
-        sk = (os.getenv("POLICE_AGENT_RUNTIME_SK") or "").strip()
-        if not ak or not sk:
-            raise RuntimeError("aksk 模式缺少 POLICE_AGENT_RUNTIME_AK/SK")
-        project_id = (os.getenv("POLICE_AGENT_RUNTIME_PROJECT_ID") or "").strip()
-        if project_id:
-            headers["X-Project-Id"] = project_id
-        parts = urllib.parse.urlsplit(url)
-        headers["Host"] = parts.netloc
-        headers["X-Sdk-Date"] = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        headers = _sign_hwc_sdk_hmac_sha256("POST", url, headers, body, ak, sk)
-    else:
-        token = (os.getenv("POLICE_AGENT_RUNTIME_TOKEN") or os.getenv("POLICE_AGENT_TOKEN") or "").strip()
-        if token:
-            headers["X-Auth-Token" if auth_type == "iam" else "Authorization"] = (
-                token if auth_type == "iam" else f"Bearer {token}"
-            )
-    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    timeout = float(os.getenv("POLICE_AGENT_RUNTIME_TIMEOUT", "20"))
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        content_type = str(response.headers.get("Content-Type") or "").lower()
-        raw = response.read()
-    text = raw.decode("utf-8", errors="replace")
-    if "text/event-stream" in content_type or text.lstrip().startswith("data:"):
-        data = _parse_sse_response(text)
-    else:
-        data = json.loads(text)
-        if isinstance(data, dict) and isinstance(data.get("data"), dict):
-            data = data["data"]
-        if isinstance(data, dict) and not data.get("answer"):
-            data["answer"] = data.get("output") or data.get("result") or ""
-    if not isinstance(data, dict) or not data.get("answer"):
-        raise RuntimeError("云端响应缺少 answer 字段")
-    return data
+    return agent_runtime.call_runtime(
+        message, user, case_id=case_id, event_id=event_id, session_id=session_id
+    ).to_dict()
 
 ROLE_TOOLS: dict[str, tuple[str, ...]] = {
     "orchestrator": ("get_platform_health", "get_agent_run_trace", "get_learning_metrics"),
@@ -280,6 +124,9 @@ class BlackboardState:
     handoffs: list[HandoffPacket] = field(default_factory=list)
     reflection: dict = field(default_factory=dict)
     tool_calls: list[dict] = field(default_factory=list)
+    execution_env: str = agent_runtime.EXEC_LOCAL
+    source_meta: dict = field(default_factory=dict)
+    counterfactual: dict | None = None
 
     def to_dict(self) -> dict:
         data = asdict(self)
@@ -379,6 +226,7 @@ class _Runner:
             raise RuntimeError(f"{role} 无权调用 {name}")
         result = agent_tools.call_tool(name, args, self.user)
         self.trace.append({
+            "call_id": f"call-{len(self.trace) + 1}",
             "tool": name,
             "role": role,
             "ok": bool(result.get("ok")),
@@ -392,9 +240,57 @@ class _Runner:
         return result
 
 
+def _apply_counterfactual(state: BlackboardState, counterfactual: dict | None) -> dict | None:
+    """只读反事实推演：在内存中屏蔽关键证据或注入时间窗冲突，触发门控收紧，不写库。"""
+    if not isinstance(counterfactual, dict):
+        return None
+    drop = counterfactual.get("drop_evidence")
+    conflict = bool(counterfactual.get("window_conflict"))
+    if not drop and not conflict:
+        return None
+    baseline_gate = state.decision_gate
+    baseline_suff = state.evidence_sufficiency
+    notes: list[str] = []
+    if drop:
+        dropped_list = [str(x) for x in drop] if isinstance(drop, list) else ["高分/多源关键证据"]
+        state.counter_evidence = []
+        state.evidence_sufficiency = min(max(0, state.evidence_sufficiency - 40), 40)
+        state.missing_materials = list(dict.fromkeys(
+            [f"反事实屏蔽：{item}" for item in dropped_list] + state.missing_materials
+        ))
+        notes.append("屏蔽关键证据：" + "、".join(dropped_list))
+    if conflict:
+        if state.observation_status != "gap":
+            state.observation_status = "conflict"
+        state.source_meta["window"] = "反事实冲突：基线期与目标期跨度不匹配"
+        state.missing_materials = list(dict.fromkeys(
+            ["反事实注入：基线期与目标期时间窗冲突"] + state.missing_materials
+        ))
+        notes.append("注入时间窗冲突")
+    if state.decision_gate != "gap_stop":
+        state.decision_gate = "need_more"
+    cf_payload = {
+        "active": True,
+        "baseline_gate": baseline_gate,
+        "after_gate": state.decision_gate,
+        "drop_evidence": bool(drop),
+        "window_conflict": conflict,
+        "baseline_sufficiency": baseline_suff,
+        "after_sufficiency": state.evidence_sufficiency,
+        "notes": notes,
+    }
+    state.counterfactual = cf_payload
+    return cf_payload
+
+
 def consult(message: str, user: dict, case_id: str | None, event_id: str | None,
-            intent: str) -> tuple[BlackboardState, list[HandoffPacket], list[dict]]:
-    """按意图执行多角色协同；返回黑板、交接单和可落库的工具轨迹。"""
+            intent: str, variant: str = "full",
+            counterfactual: dict | None = None) -> tuple[BlackboardState, list[HandoffPacket], list[dict]]:
+    """按意图执行多角色协同；返回黑板、交接单和可落库的工具轨迹。
+
+    `variant="no_skeptic"` 供 4 臂消融的 Arm C 使用：保留工具选择与法条/证据链，
+    但移除反证检查、证据完整度门控与 gap_stop/need_more 分支。
+    """
     state = BlackboardState(
         run_id=uuid.uuid4().hex[:12],
         region=_region_of(event_id),
@@ -431,6 +327,14 @@ def consult(message: str, user: dict, case_id: str | None, event_id: str | None,
                 "disposition_status": event.get("disposition_status"),
             }
             state.observation_quality = dict(event.get("quality") or {})
+            state.source_meta = {
+                "run_id": event.get("run_id"),
+                "window": event.get("window"),
+                "baseline_at": event.get("baseline_at"),
+                "observed_at": event.get("observed_at"),
+                "source": event.get("source"),
+                "source_type": event.get("source_type"),
+            }
             findings.append(f"事件 {event_id}：{event.get('title')}；观测状态 {state.observation_status}")
         else:
             state.observation_status = "unknown"
@@ -457,7 +361,21 @@ def consult(message: str, user: dict, case_id: str | None, event_id: str | None,
     findings = []
     classification: dict | None = None
     center = None
-    if event:
+    if event and variant == "no_skeptic":
+        # Arm C：不跑反证、不评分、不触发 gap_stop/need_more，直接保留候选继续后续阶段。
+        state.decision_gate = "retain"
+        center = event.get("center_lonlat") or event.get("center")
+        if center and len(center) == 2:
+            middle = (float(center[0]), float(center[1]))
+        findings.append("Arm C 变体：已移除 Skeptic 反证检查与 gap_stop/need_more 分支")
+        handoffs.append(HandoffPacket(
+            step_no=2, from_agent="scout", to_agent="skeptic",
+            purpose="消融变体：跳过反证与门控",
+            tools_called=[], key_findings=findings,
+            decision_gate=state.decision_gate,
+            elapsed_ms=int((time.monotonic() - step_started) * 1000),
+        ))
+    elif event:
         classification = runner.call("skeptic", "classify_disturbance", {"event_id": event_id})
         if classification.get("ok"):
             data = classification.get("data") or {}
@@ -489,7 +407,13 @@ def consult(message: str, user: dict, case_id: str | None, event_id: str | None,
                 findings.append(f"检索到 {len(items)} 条相似记忆/反证案例")
         center = event.get("center_lonlat") or event.get("center")
         state.decision_gate = _decide_gate(event, classification, state)
-        findings.append(f"门控：{state.decision_gate}")
+        cf = _apply_counterfactual(state, counterfactual)
+        if cf:
+            findings.append(
+                f"反事实扰动：{'；'.join(cf['notes'])}；门控由 {cf['baseline_gate']} 收紧为 {cf['after_gate']}"
+            )
+        else:
+            findings.append(f"门控：{state.decision_gate}")
         if center and len(center) == 2:
             middle = (float(center[0]), float(center[1]))
         handoffs.append(HandoffPacket(
@@ -718,33 +642,280 @@ def _structured_report(state: BlackboardState, response: dict) -> dict:
     }
 
 
-def run(message: str, user: dict, case_id: str | None = None, event_id: str | None = None,
-        session_id: str | None = None) -> dict:
-    """多 Agent 入口：复用 agent_api 的意图识别/安全拒绝/报告生成。
 
-    延迟导入 agent_api，避免模块级循环依赖。
+_FIELD_PATH_BY_TOOL = {
+    "get_platform_health": "/api/health",
+    "get_agent_run_trace": "/agent/runs/{run_id}",
+    "get_learning_metrics": "/learning/metrics",
+    "get_yantai_overview": "/yantai/overview",
+    "list_yantai_events": "/yantai/events",
+    "get_yantai_event": "/yantai/events/{event_id}",
+    "get_p07_assessment": "/yantai/p07/assessment",
+    "get_warning_event_timeline": "/yantai/events/{event_id}/timeline",
+    "search_negative_cases": "/knowledge/negative-cases",
+    "classify_disturbance": "/yantai/events/{event_id}/disturbance",
+    "get_weather_window": "/context/weather",
+    "get_terrain_context": "/context/terrain",
+    "score_evidence_sufficiency": "/yantai/events/{event_id}/evidence-sufficiency",
+    "retrieve_similar_feedback_cases": "/learning/episodic-memories",
+    "search_legal": "/legal/articles",
+    "get_legal_checklist": "/legal/checklist",
+    "match_management_zones": "/layers/management-zones",
+    "plan_arrival_circle": "/dispatch/arrival-circle",
+    "list_cases": "/cases",
+    "get_case": "/cases/{case_id}",
+    "get_evidence_chain": "/cases/{case_id}/evidence-chain",
+    "get_warning_event_case_status": "/yantai/events/{event_id}/case",
+    "get_review_feedback": "/learning/review-feedback",
+    "get_layer_slot_status": "/layers/slots",
+    "get_active_release_diff": "/layers/releases/diff",
+    "list_river_candidates": "/river/candidates",
+    "get_model_gate_status": "/model/gate",
+}
+
+
+def _field_path(tool: str, args: dict | None) -> str:
+    template = _FIELD_PATH_BY_TOOL.get(tool or "")
+    if not template:
+        return f"/api/agent/tools/{tool or 'unknown'}"
+    path = template
+    for key, value in (args or {}).items():
+        path = path.replace("{" + str(key) + "}", str(value))
+    return re.sub(r"\{[^}]+\}", "*", path)
+
+
+def _source_version(state: BlackboardState) -> str:
+    version = str((state.source_meta or {}).get("run_id") or "").strip()
+    if version:
+        return version
+    try:
+        from app import yantai_release
+        latest = yantai_release.latest() or {}
+        version = str(latest.get("active_run_id") or latest.get("run_id") or "").strip()
+    except Exception:  # noqa: BLE001 - 版本信息只用于溯源，失败不阻断回答
+        version = ""
+    return version or os.getenv("POLICE_APP_VERSION", "unknown")
+
+
+def _window_of(state: BlackboardState) -> dict:
+    meta = state.source_meta or {}
+    window = meta.get("window")
+    if isinstance(window, dict):
+        return dict(window)
+    if isinstance(window, str) and window.strip():
+        return {"label": window.strip()}
+    return {
+        "baseline_at": meta.get("baseline_at"),
+        "observed_at": meta.get("observed_at"),
+    }
+
+
+def _missingness(state: BlackboardState, response: dict) -> list[dict]:
+    """缺失项清单：资料缺口与结构化报告空字段统一收口。"""
+    items: list[dict] = []
+    seen: set[str] = set()
+
+    def add(field: str, reason: str) -> None:
+        if field in seen:
+            return
+        seen.add(field)
+        items.append({"field": field, "reason": reason})
+
+    for material in state.missing_materials:
+        add(str(material), "not_available")
+    report = response.get("structured_report") or {}
+    for path in ("four_states", "observation_quality", "counter_evidence",
+                 "legal_drafts", "dispatch_or_case"):
+        if not report.get(path):
+            add(f"/structured_report/{path}", "empty")
+    if state.event_id and state.observation_status in ("", "unknown"):
+        add("/yantai/events/{event_id}/observation_status", "not_read")
+    return items
+
+
+def _disposition_label(state: BlackboardState) -> str:
+    status = str((state.four_states or {}).get("disposition_status") or "")
+    if state.decision_gate == "exclude":
+        return "排除误报"
+    if "立案" in status:
+        return "转立案线索"
+    if state.decision_gate in ("need_more", "gap_stop"):
+        return "退回补证"
+    return "待核验"
+
+
+def _five_stage_audit(state: BlackboardState, response: dict, trace: list[dict],
+                      execution_env: str, remote_meta: dict | None,
+                      degraded_reason_code: str | None) -> dict:
+    """五阶段决策审计：锁定对象→质量检查→反证复核→补证→人工处置四态。"""
+    gate = state.decision_gate
+    remote_used = execution_env in (agent_runtime.EXEC_RUNTIME, agent_runtime.EXEC_STUDIO)
+    stages = [
+        {
+            "stage": 1,
+            "name": "锁定对象",
+            "status": "ok" if (state.event_id or state.case_id) else "missing_object",
+            "reason": ("已识别事件/案件标识，可进入事实读取" if (state.event_id or state.case_id)
+                       else "缺少事件/案件标识，不臆造检索步骤"),
+            "basis": [value for value in (state.event_id, state.case_id) if value],
+        },
+        {
+            "stage": 2,
+            "name": "质量检查",
+            "status": (
+                "blocked" if execution_env == agent_runtime.EXEC_STOPPED
+                else "gap_stop" if gate == "gap_stop"
+                else "remote_delegated" if remote_used and not state.observation_quality
+                else "checked" if state.observation_status not in ("", "unknown")
+                else "unknown"
+            ),
+            "reason": (
+                "云端不可用且严格模式，停止输出" if execution_env == agent_runtime.EXEC_STOPPED
+                else "无有效几何或观测缺口，命中 gap_stop，停止定性" if gate == "gap_stop"
+                else "云端已代做质量检查，本地未复算" if remote_used and not state.observation_quality
+                else "观测状态与质量字段已读取" if state.observation_status not in ("", "unknown")
+                else "未取得观测质量字段，不能继续定性"
+            ),
+            "basis": [state.observation_status, state.observation_quality],
+        },
+        {
+            "stage": 3,
+            "name": "反证复核",
+            "status": (
+                "skipped" if gate in ("gap_stop", "exclude")
+                else "checked" if (state.counter_evidence or state.hypotheses)
+                else "insufficient" if gate == "need_more"
+                else "not_available"
+            ),
+            "reason": (
+                "门控已排除或观测缺口，无需反证" if gate in ("gap_stop", "exclude")
+                else "已取得反证候选或差异诊断" if (state.counter_evidence or state.hypotheses)
+                else "证据不足，转补证" if gate == "need_more"
+                else "未取得反证字段"
+            ),
+            "basis": list(state.counter_evidence[:5])
+            + [item.get("title") for item in state.hypotheses[:3]],
+        },
+        {
+            "stage": 4,
+            "name": "选择补证",
+            "status": (
+                "supplement_required" if state.missing_materials
+                else "tools_called" if trace
+                else "no_tools"
+            ),
+            "reason": (
+                "存在缺失资料，优先补证" if state.missing_materials
+                else "已按需调用 MCP 只读工具" if trace
+                else "本次没有补证工具调用"
+            ),
+            "basis": [item.get("tool") for item in trace][:10],
+        },
+        {
+            "stage": 5,
+            "name": "人工处置四态",
+            "status": _disposition_label(state),
+            "reason": "处置结论只作建议，必须由承办民警人工确认",
+            "basis": [str((state.four_states or {}).get("disposition_status") or "")],
+        },
+    ]
+    source_version = _source_version(state)
+    window = _window_of(state)
+    audit_run_id = (remote_meta or {}).get("run_id") or state.run_id
+    tool_calls = []
+    for index, item in enumerate(trace, start=1):
+        tool_calls.append({
+            "tool_call_id": f"tc-{audit_run_id}-{index:02d}",
+            "tool": item.get("tool"),
+            "role": item.get("role"),
+            "ok": item.get("ok"),
+            "field_path": _field_path(item.get("tool"), item.get("args")),
+            "source_version": source_version,
+            "window": window,
+            "elapsed_ms": item.get("elapsed_ms"),
+        })
+    explanation = {
+        "gap_stop": "观测缺口或无有效几何，停止定性与派单",
+        "exclude": "强反证成立，建议核实资料后排除",
+        "need_more": "证据不足，先补资料再研判",
+        "retain": "保留候选，转现场核查",
+    }.get(gate, "需要人工研判")
+    if execution_env == agent_runtime.EXEC_STOPPED:
+        explanation = "云端不可用且严格模式，停止输出，不混入本地结果"
+    return {
+        "run_id": audit_run_id,
+        "event_key": state.event_id or state.case_id or f"region:{state.region}",
+        "decision": {"gate": gate, "explanation": explanation},
+        "execution_env": execution_env,
+        "source_version": source_version,
+        "window": window,
+        "stages": stages,
+        "tool_calls": tool_calls,
+        "missingness": _missingness(state, response),
+        "degraded_reason_code": degraded_reason_code,
+    }
+
+
+def run(message: str, user: dict, case_id: str | None = None, event_id: str | None = None,
+        session_id: str | None = None, variant: str = "full",
+        counterfactual: dict | None = None) -> dict:
+    """多 Agent 入口：前置安全门禁 → 云端/本地执行 → 后置出口过滤 → 审计落库。
+
+    计时边界从函数最入口开始，远端网络与平台推理耗时不再丢失。
     """
     from app import agent_api as api
     from app import agent_llm
 
+    started = time.monotonic()
     message = (message or "").strip()
     if not message:
         raise ValueError("消息不能为空")
-    remote_error = ""
+
+    mode = agent_runtime.runtime_mode()
+    policy = agent_runtime.runtime_policy()
+    execution_env = agent_runtime.execution_env_for_mode(mode)
     remote_resp: dict | None = None
-    refusal: dict | None = None
-    if _runtime_mode() == "agentarts_primary":
+    remote_meta: dict | None = None
+    remote_error: dict | None = None
+    remote_latency_ms = 0
+    blocked = False
+    remote_attempted = False
+
+    # 前置安全双保险：任何远端调用之前执行；命中即原地硬拒答，不透传越权意图。
+    refusal = api._preflight_refusal(message, user)
+
+    if refusal is None and mode in (agent_runtime.MODE_RUNTIME, agent_runtime.MODE_STUDIO):
+        remote_attempted = True
+        remote_started = time.monotonic()
         try:
-            remote_resp = _remote_chat(message, user, case_id, event_id, session_id)
-        except Exception as exc:  # noqa: BLE001 - 云端不可用时降级本地多 Agent
-            remote_error = f"云端 AgentArts 不可用，已降级本地多 Agent：{exc}"
-    started = time.monotonic()
+            result = agent_runtime.call_runtime(
+                message, user, case_id=case_id, event_id=event_id, session_id=session_id)
+            remote_resp = result.to_dict()
+            remote_meta = {
+                "contract": result.contract,
+                "status_code": result.status_code,
+                "run_id": result.run_id,
+                "platform_latency_s": result.platform_latency_s,
+            }
+        except agent_runtime.RuntimeCallError as exc:
+            remote_error = exc.to_dict()
+        finally:
+            remote_latency_ms = int((time.monotonic() - remote_started) * 1000)
+        if remote_resp is not None:
+            execution_env = agent_runtime.execution_env_for_mode(mode)
+        elif policy == agent_runtime.POLICY_STRICT:
+            blocked = True
+            execution_env = agent_runtime.EXEC_STOPPED
+        else:
+            execution_env = agent_runtime.EXEC_LOCAL
+
     case_id, event_id = api._extract_ids(message, case_id, event_id)
     intent = api._classify(message, case_id, event_id)
     trace: list[dict] = []
     state = BlackboardState(run_id=uuid.uuid4().hex[:12], event_id=event_id,
                             case_id=case_id, user_goal=message[:500],
-                            region=_region_of(event_id))
+                            region=_region_of(event_id),
+                            execution_env=execution_env)
     handlers = {
         "discovery": api._discovery,
         "compliance": api._compliance,
@@ -755,13 +926,65 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
     }
     direct = api._direct_tool_name(message)
     kb_only = bool(re.search(r"只引用知识库|不要用事件工具|知识库.{0,8}报告", message)) and not event_id
-    if remote_resp is not None:
+
+    if refusal is not None:
+        intent = "safety"
+        execution_env = agent_runtime.EXEC_LOCAL
+        # 本地只读事实补强拒答文本；不触碰云端，也不调用任何写工具。
+        enriched = api._safety_refusal(message, trace, user)
+        out = enriched or refusal
+        response = {
+            "session_id": session_id or uuid.uuid4().hex[:12],
+            "intent": intent,
+            "mode": "workflow",
+            "answer": out["answer"],
+            "citations": out.get("citations") or [],
+            "uncertainty": out.get("uncertainty") or [],
+            "suggested_actions": out.get("suggested_actions") or [],
+            "panel": out.get("panel") or {},
+            "tool_trace": trace,
+            "context": {"case_id": case_id, "event_id": event_id},
+            "as_of": api._now(),
+            "disclaimer": api.DISCLAIMER,
+            "refusal": (refusal or {}).get("refusal") or {},
+        }
+    elif blocked:
+        intent = "cloud_blocked"
+        reason_code = (remote_error or {}).get("reason_code") or "unknown"
+        detail = (remote_error or {}).get("message") or ""
+        response = {
+            "session_id": session_id or uuid.uuid4().hex[:12],
+            "intent": intent,
+            "mode": "runtime",
+            "answer": (
+                f"已停止（stopped_fail_safe）：云端 Runtime 不可用 [{reason_code}]。"
+                + (f"原因：{detail}。" if detail else "")
+                + "严格模式不允许本地回退，本次没有生成研判结论；请修复云端链路后重试。"
+            ),
+            "citations": [],
+            "uncertainty": ["严格云端模式下远端失败，已按 stopped_fail_safe 停机，没有混入本地结果。"],
+            "suggested_actions": [],
+            "panel": {},
+            "tool_trace": [],
+            "context": {"case_id": case_id, "event_id": event_id},
+            "as_of": api._now(),
+            "disclaimer": api.DISCLAIMER,
+            "blocked": True,
+            "blocked_reason_code": reason_code,
+        }
+    elif remote_resp is not None:
+        answer, findings, post_blocked = api._post_remote_filter(
+            remote_resp.get("answer") or "", message, user)
         trace = list(remote_resp.get("tool_trace") or [])
+        state.decision_gate = str(remote_resp.get("decision_gate")
+                                  or remote_resp.get("gate") or "need_more")
+        if state.decision_gate not in GATES:
+            state.decision_gate = "need_more"
         response = {
             "session_id": remote_resp.get("session_id") or session_id or uuid.uuid4().hex[:12],
             "intent": remote_resp.get("intent") or intent,
             "mode": remote_resp.get("mode") or "workflow",
-            "answer": remote_resp["answer"],
+            "answer": answer,
             "citations": remote_resp.get("citations") or [],
             "uncertainty": list(remote_resp.get("uncertainty") or []),
             "suggested_actions": remote_resp.get("suggested_actions") or [],
@@ -770,26 +993,45 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
             "context": {"case_id": case_id, "event_id": event_id},
             "as_of": api._now(),
             "disclaimer": api.DISCLAIMER,
+            "post_filter": findings,
+            "remote": remote_meta,
         }
+        if post_blocked:
+            response["uncertainty"].append("云端回答包含越权写操作声明，已被后置出口过滤器撤回。")
     else:
         try:
-            refusal = api._safety_refusal(message, trace, user)
-            if refusal:
-                intent = "safety"
-                out = refusal
-            elif kb_only:
+            if kb_only:
                 intent = "knowledge"
                 out = api._knowledge_report(trace, user)
             elif direct:
                 intent = "tool"
                 out = api._direct_tool(direct, message, case_id, event_id, trace, user)
             else:
-                state, handoffs, role_trace = consult(message, user, case_id, event_id, intent)
+                state, handoffs, role_trace = consult(
+                    message, user, case_id, event_id, intent, variant=variant,
+                    counterfactual=counterfactual)
                 trace.extend(role_trace)
-                if state.decision_gate == "gap_stop" and intent in ("compliance", "dispatch"):
+                if state.counterfactual and state.decision_gate == "need_more":
+                    cf = state.counterfactual
+                    target = event_id or case_id or "当前对象"
+                    missing_text = "、".join(state.missing_materials[:6]) or "关键多时相影像与核验资料"
+                    out = api._result(
+                        f"【反事实推演（只读不改库）】针对 {target}，因"
+                        f"{'、'.join(cf['notes'])}，Skeptic 门控由 `{cf['baseline_gate']}` 实时收紧为 "
+                        f"`need_more`（退回补证）。证据不足时不得得出排除或转立案结论，"
+                        f"需先补充：{missing_text}。",
+                        citations=[{"type": "event", "id": event_id, "label": event_id, "path": "/yantai"}] if event_id else [],
+                        uncertainty=[
+                            "本次为内存反事实推演（未修改数据库与案件证据链）。",
+                            "缺少关键影像或时间窗冲突时，禁止下定性或派单结论。",
+                        ],
+                        actions=[api._action("建议补高分影像与基础资料", "supplement", event_id=event_id)],
+                    )
+                elif variant != "no_skeptic" and state.decision_gate == "gap_stop" and intent in ("compliance", "dispatch"):
                     out = api._result(
                         f"事件 {event_id} 存在观测缺口或无有效几何，已触发 gap_stop 门控："
-                        "跳过法条套用与到达圈计算，请先补充有效时相影像和现场/许可资料。"
+                        "跳过法条套用与到达圈计算，当前无法给出法条适用或派单结论，"
+                        "请先补充有效时相影像和现场/许可资料。"
                         + ("待补资料：" + "、".join(state.missing_materials[:6]) if state.missing_materials else ""),
                         citations=[{"type": "event", "id": event_id, "label": event_id, "path": "/yantai"}] if event_id else [],
                         uncertainty=["观测缺口：缺几何或有效观测不足，不做违法定性与派单估算。"],
@@ -822,6 +1064,17 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
             "as_of": api._now(),
             "disclaimer": api.DISCLAIMER,
         }
+        if remote_error:
+            reason_code = remote_error.get("reason_code") or "unknown"
+            response["answer"] = (
+                f"【已触发本地回退（local_multi）：云端 Runtime 不可用 [{reason_code}]】\n\n"
+                + response["answer"]
+            )
+            response["uncertainty"].insert(
+                0,
+                f"云端 Runtime 不可用（{reason_code}）：{remote_error.get('message')}；"
+                "已降级并回退本地多智能体（local_multi），本次结论不代表云端 Runtime 表现。",
+            )
         if agent_llm.enabled():
             skill_gate = None if intent == "multisource" else state.decision_gate
             skills_now = agent_skills.consult(intent, skill_gate, message)
@@ -834,9 +1087,15 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
                 response["mode"] = "workflow+llm"
             else:
                 response["uncertainty"].append("模型改写未启用或失败，已使用工作流回答。")
+
+    # 统一后置出口：三种执行态都必须过 reflect，不允许远端成功响应提前绕过。
     answer, reflection = reflect(response["answer"], state)
-    if refusal:
+    if refusal is not None:
         reflection["refused_by"] = "safety_guard"
+    if response.get("blocked"):
+        reflection["blocked_by"] = "stopped_fail_safe"
+    if response.get("post_filter"):
+        reflection["post_filter"] = [item.get("kind") for item in response["post_filter"]]
     for item in trace:
         if not item.get("role"):
             item["role"] = _role_for_tool(item.get("tool") or "")
@@ -845,20 +1104,53 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
         response["uncertainty"].append("自检：" + "；".join(reflection["issues"]))
     state.reflection = reflection
     state.handoffs = state.handoffs or []
+    state.execution_env = execution_env
     skills = agent_skills.consult(
         intent, None if intent == "multisource" else state.decision_gate, message)
     response["skills_applied"] = agent_skills.applied(skills)
     response["blackboard"] = state.to_dict()
     response["agent_handoffs"] = [packet.to_dict() for packet in state.handoffs]
     response["reflection"] = reflection
+    if state.counterfactual:
+        response["counterfactual"] = state.counterfactual
     response["structured_report"] = _structured_report(state, response)
-    response["runtime"] = (
-        "agentarts_remote"
-        if remote_resp is not None
-        else ("local_fallback" if remote_error else "local_multi")
-    )
-    if remote_error:
-        response["uncertainty"].append(remote_error)
+
+    degraded = bool(remote_error and execution_env == agent_runtime.EXEC_LOCAL)
+    response["execution_env"] = execution_env
+    response["runtime"] = {
+        agent_runtime.EXEC_RUNTIME: "agentarts_remote",
+        agent_runtime.EXEC_STUDIO: "agentarts_remote",
+        agent_runtime.EXEC_LOCAL: "local_fallback" if degraded else "local_multi",
+        agent_runtime.EXEC_STOPPED: "stopped_fail_safe",
+    }[execution_env]
+    response["runtime_mode"] = mode
+    response["runtime_policy"] = policy
+    response["degraded"] = degraded
+    if degraded:
+        response["degraded_reason_code"] = remote_error.get("reason_code")
+        response["degraded_reason"] = remote_error.get("message")
+    total_latency_ms = int((time.monotonic() - started) * 1000)
+    response["timings"] = {
+        "remote_latency_ms": remote_latency_ms,
+        "total_latency_ms": total_latency_ms,
+        "remote_attempted": remote_attempted,
+    }
+
+    audit = _five_stage_audit(state, response, trace, execution_env, remote_meta,
+                              response.get("degraded_reason_code"))
+    response["audit"] = audit
+    response["provenance"] = {
+        "run_id": audit["run_id"],
+        "execution_env": execution_env,
+        "source_version": audit["source_version"],
+        "window": audit["window"],
+        "tool_call_ids": [item["tool_call_id"] for item in audit["tool_calls"]],
+        "missingness": audit["missingness"],
+        "degraded": degraded,
+        "degraded_reason_code": response.get("degraded_reason_code"),
+        "generated_at": response["as_of"],
+    }
+
     try:
         run_id = api._record_run(
             message=message,
@@ -867,7 +1159,7 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
             event_id=event_id,
             response=response,
             trace=trace,
-            elapsed_ms=int((time.monotonic() - started) * 1000),
+            elapsed_ms=total_latency_ms,
         )
         if run_id:
             response["agent_run_id"] = run_id
@@ -881,10 +1173,24 @@ def run(message: str, user: dict, case_id: str | None = None, event_id: str | No
         "message": message[:500],
         "intent": intent,
         "mode": response["mode"],
+        "execution_env": execution_env,
+        "runtime_mode": mode,
+        "runtime_policy": policy,
+        "run_id": audit["run_id"],
+        "event_key": audit["event_key"],
+        "refusal_kind": ((refusal or {}).get("refusal") or {}).get("kind")
+        if isinstance(refusal, dict) else None,
+        "post_filter": response.get("post_filter") or [],
+        "blocked": bool(response.get("blocked")),
+        "degraded_reason_code": response.get("degraded_reason_code"),
+        "remote_latency_ms": remote_latency_ms,
+        "total_latency_ms": total_latency_ms,
         "tools": [
             {"tool": item.get("tool"), "role": item.get("role"),
-             "ok": item.get("ok"), "elapsed_ms": item.get("elapsed_ms")}
-            for item in trace
+             "ok": item.get("ok"), "elapsed_ms": item.get("elapsed_ms"),
+             "tool_call_id": (audit["tool_calls"][index].get("tool_call_id")
+                              if index < len(audit["tool_calls"]) else None)}
+            for index, item in enumerate(trace)
         ],
         "gate": state.decision_gate,
         "answer_chars": len(response["answer"]),

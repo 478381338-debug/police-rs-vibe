@@ -247,6 +247,7 @@ def _composite_bands(stack: dict, channel: str = "land") -> tuple[dict, dict]:
     """返回 (多波段中值合成, 指数) —— 河道模型需要原始波段与指数两套。"""
     bands = stack["bands"]
     valid = indices.valid_mask(bands["scl"], channel=channel)
+    bands = indices.sanitize_reflectance(bands, valid)
     merged = {key: anomalies.nanmedian(value, valid)
               for key, value in bands.items() if key != "scl"}
     merged["scl"] = _composite_scl(bands["scl"], valid)
@@ -256,37 +257,54 @@ def _composite_bands(stack: dict, channel: str = "land") -> tuple[dict, dict]:
     return merged, idx
 
 
+def _river_line_items() -> list[dict]:
+    """加载静态河段中心线；rivers_static.json 优先于历史 rivers.json。"""
+    items: list[dict] = []
+    for path, origin in ((config.DATA / "yantai_rs" / "rivers_static.json", "static"),
+                         (config.DATA / "yantai_rs" / "rivers.json", "legacy")):
+        data = multisource.read_json(path, {})
+        for item in data.get("items") or []:
+            coords = item.get("coords") or []
+            lonlat = [[float(c[1]), float(c[0])] for c in coords if len(c) >= 2]
+            if len(lonlat) < 2:
+                continue
+            name = str(item.get("name") or item.get("id") or "")
+            items.append({"id": str(item.get("id") or name), "name": name,
+                          "line_lonlat": lonlat,
+                          "aois": [str(x) for x in (item.get("aois") or [])],
+                          "source": str(item.get("source") or origin)})
+    return items
+
+
 def _river_line_for_aoi(aoi) -> dict | None:
-    """从 data/yantai_rs/rivers.json 找与 AOI 对应的河段中心线。"""
-    path = config.DATA / "yantai_rs" / "rivers.json"
-    data = multisource.read_json(path, {})
+    """按 AOI 短码/河名/外包框重叠选择静态河段中心线。"""
     bbox = list(aoi.bbox)
     best: tuple[float, dict] | None = None
-    for item in data.get("items") or []:
-        coords = item.get("coords") or []
-        lonlat = [[float(c[1]), float(c[0])] for c in coords if len(c) >= 2]
-        if len(lonlat) < 2:
-            continue
-        name = str(item.get("name") or item.get("id") or "")
+    for item in _river_line_items():
+        if aoi.key in item["aois"]:
+            return item
+        name = item["name"]
         if name and (name in aoi.name or name in aoi.key):
-            return {"id": str(item.get("id") or name), "name": name,
-                    "line_lonlat": lonlat}
-        xs = [point[0] for point in lonlat]
-        ys = [point[1] for point in lonlat]
+            return item
+        xs = [point[0] for point in item["line_lonlat"]]
+        ys = [point[1] for point in item["line_lonlat"]]
         if max(xs) < bbox[0] or min(xs) > bbox[2]:
             continue
         if max(ys) < bbox[1] or min(ys) > bbox[3]:
             continue
         overlap = (min(max(xs), bbox[2]) - max(min(xs), bbox[0])) * \
                   (min(max(ys), bbox[3]) - max(min(ys), bbox[1]))
-        if best is None or overlap > best[0]:
-            best = (overlap, {"id": str(item.get("id") or name), "name": name,
-                              "line_lonlat": lonlat})
+        if overlap > 0 and (best is None or overlap > best[0]):
+            best = (overlap, item)
     return best[1] if best else None
 
 
 def _corridor_for_aoi(aoi, shape: tuple[int, int], transform, crs) -> tuple:
-    """优先按河段中心线 300 m 缓冲生成河道走廊；无中心线时退回 AOI 全域。"""
+    """按静态河段中心线 300 m 缓冲生成走廊。
+
+    走廊缺失/有效像元不足时返回全 False 掩膜并显式标记
+    ``gap_no_corridor``；禁止回退到 AOI 外接矩形（``aoi_bbox``）。
+    """
     line = _river_line_for_aoi(aoi)
     if line:
         try:
@@ -296,9 +314,20 @@ def _corridor_for_aoi(aoi, shape: tuple[int, int], transform, crs) -> tuple:
             mask = _corridor_mask(shape, transform, corridor)
             if int(mask.sum()) >= 100:
                 return mask, "river_line", line
-        except Exception:  # noqa: BLE001 - 几何失败时退回 AOI 全域
-            pass
-    return np.ones(shape, dtype=bool), "aoi_bbox", line
+        except Exception as exc:  # noqa: BLE001 - 几何失败按观测缺口处理
+            line = {**line, "error": str(exc)}
+    return np.zeros(shape, dtype=bool), "gap_no_corridor", line
+
+
+def harmonic_gate_status() -> dict:
+    """Stage 2 门禁状态：与 `get_model_gate_status` 共用同一扫描口径。
+
+    NRT 侧不再单独猜目录；直接复用 agent_tools 的递归发现逻辑，避免
+    “工具说 not_run、磁盘有实验目录”的两套结论（方案2 第 3 步）。
+    """
+    from app import agent_tools
+
+    return agent_tools._harmonic_gate_status()
 
 
 def _harmonic_packs(aoi_key: str) -> dict:
@@ -308,8 +337,9 @@ def _harmonic_packs(aoi_key: str) -> dict:
     from mining_watch import harmonic_baseline
 
     packs = {}
+    harmonic_dir = config.DATA / "yantai_harmonic"
     for index in ("bsi", "ndvi"):
-        path = HARMONIC_DIR / f"harmonic_baseline_{aoi_key}_{index}.tif"
+        path = harmonic_dir / f"harmonic_baseline_{aoi_key}_{index}.tif"
         if not path.is_file():
             return {}
         try:
@@ -334,6 +364,23 @@ def _full_river_run_covers(day: str) -> str | None:
             if mode == "dual_s1_s2":
                 return str(record.get("run_id"))
     return None
+
+
+def _river_gap_summary(aoi, obs: dict, line: dict | None = None,
+                       corridor_source: str = "gap") -> dict:
+    """河道缺口也写摘要，供 /api/river/* 与测试读取，不再静默不落盘。"""
+    return {
+        "segment_id": aoi.key,
+        "segment_name": aoi.name,
+        "river_id": (line or {}).get("id"),
+        "features": [],
+        "observation": obs,
+        "water_balance": {},
+        "gating": {},
+        "summary": {"sand": 0, "encroach": 0, "water_anomaly": 0},
+        "quality": {},
+        "corridor_source": corridor_source,
+    }
 
 
 def _analyze_river_aoi(aoi, day, baseline_day, target_stack, target_pick, source,
@@ -377,7 +424,7 @@ def _analyze_river_aoi(aoi, day, baseline_day, target_stack, target_pick, source
         obs["delegated"] = "river_pipeline_full"
         diag.update({"status": "delegated_full", "full_run_id": full_run,
                      "note": "已有双源完整河道运行，NRT 不重复出候选"})
-        return [], [obs], [], diag, {}
+        return [], [obs], [], diag, _river_gap_summary(aoi, obs, corridor_source="delegated_full")
 
     try:
         baseline_items, _, _ = _search_items(bbox=list(aoi.bbox),
@@ -395,7 +442,8 @@ def _analyze_river_aoi(aoi, day, baseline_day, target_stack, target_pick, source
     if not baseline_pick:
         obs["baseline_insufficient"] = True
         diag.update({"status": "degraded", "error": "河道上年同季基线缺失"})
-        return [], [obs], [], diag, {}
+        return [], [obs], [], diag, _river_gap_summary(
+            aoi, obs, corridor_source="baseline_missing")
 
     try:
         grid = (target_stack["crs"], target_stack["transform"],
@@ -405,7 +453,8 @@ def _analyze_river_aoi(aoi, day, baseline_day, target_stack, target_pick, source
     except Exception as exc:  # noqa: BLE001
         obs["baseline_insufficient"] = True
         diag.update({"status": "degraded", "error": f"河道基线读取失败：{exc}"})
-        return [], [obs], [], diag, {}
+        return [], [obs], [], diag, _river_gap_summary(
+            aoi, obs, corridor_source="baseline_read_failed")
 
     try:
         bands_post, idx_post = _composite_bands(target_stack, channel="river")
@@ -413,18 +462,52 @@ def _analyze_river_aoi(aoi, day, baseline_day, target_stack, target_pick, source
         corridor, corridor_source, line = _corridor_for_aoi(
             aoi, idx_post["valid"].shape, target_stack["transform"],
             target_stack["crs"])
+        if corridor_source != "river_line":
+            obs.update({
+                "status": "gap_no_corridor",
+                "corridor_source": corridor_source,
+                "segment_id": (line or {}).get("id") or aoi.key,
+            })
+            diag.update({
+                "status": "gap_no_corridor",
+                "channel": "river",
+                "corridor_source": corridor_source,
+                "candidates": 0,
+                "note": "无有效静态河段走廊或走廊像元不足，显式缺口，不回退 AOI 矩形框",
+            })
+            summary = {
+                "segment_id": aoi.key,
+                "segment_name": aoi.name,
+                "river_id": (line or {}).get("id"),
+                "features": [],
+                "observation": obs,
+                "water_balance": {},
+                "gating": {},
+                "summary": {"sand": 0, "encroach": 0, "water_anomaly": 0},
+                "quality": {},
+                "corridor_source": corridor_source,
+            }
+            return [], [obs], [], diag, summary
         from mining_watch import river_models
 
         weather = env.get("river") if isinstance(env, dict) and env.get("available") else {}
         rain = (weather or {}).get("rain_7d_mm")
         wind = (weather or {}).get("wind_ms")
+        baseline_dates = sorted(
+            str((it.get("properties") or {}).get("datetime") or "")[:10]
+            for it in baseline_pick)
+        baseline_dates = [d for d in baseline_dates if len(d) == 10]
+        baseline_actual = baseline_dates[-1] if baseline_dates else baseline_day.isoformat()
+        obs["baseline_at"] = baseline_actual
         inputs = river_models.RiverModelInputs(
             corridor_mask=corridor,
             transform=target_stack["transform"],
             crs=str(target_stack["crs"]),
             pixel_size_m=float(abs(target_stack["transform"].a)),
             observed_at=target_date,
-            baseline_at=baseline_day.isoformat(),
+            baseline_at=baseline_actual,
+            segment_id=str((line or {}).get("id") or aoi.key),
+            scene_ids=[it.get("id") for it in target_pick],
             bands_pre={key: value for key, value in bands_pre.items() if key != "scl"},
             bands_post={key: value for key, value in bands_post.items() if key != "scl"},
             scl_pre=bands_pre.get("scl"), scl_post=bands_post.get("scl"),
@@ -436,7 +519,8 @@ def _analyze_river_aoi(aoi, day, baseline_day, target_stack, target_pick, source
         result = river_models.analyze_river_models(inputs, whitelist=whitelist)
     except Exception as exc:  # noqa: BLE001
         diag.update({"status": "degraded", "error": f"河道模型失败：{exc}"})
-        return [], [obs], [], diag, {}
+        return [], [obs], [], diag, _river_gap_summary(
+            aoi, obs, corridor_source="model_failed")
 
     quality = dict(result.get("quality") or {})
     if inputs.vv_post is None:
@@ -455,12 +539,19 @@ def _analyze_river_aoi(aoi, day, baseline_day, target_stack, target_pick, source
 
     features = [feature for feature in result.get("candidates") or []
                 if feature.get("geometry")]
+    from mining_watch import quality_gates
+
+    features, health_report = quality_gates.filter_features(
+        features, corridor_source=corridor_source)
+    if health_report.get("rejected_count"):
+        diag["health_gate"] = health_report
     events = []
     for feature in features:
         props = feature.setdefault("properties", {})
-        props.setdefault("aoi", aoi.key)
+        props["aoi"] = aoi.key
         props.setdefault("aoi_name", aoi.name)
         props["channel"] = "river"
+        props["corridor_source"] = corridor_source
         props.setdefault("observed_at", target_date)
         props.setdefault("valid_frac", obs["valid_ratio"])
         props.setdefault("area_m2_utm32651", round(
@@ -739,6 +830,9 @@ def _analyze_aoi(aoi, target_date: str,
     confirm_mask = None
     bias: Any = 0.0
     bias_ndvi: Any = 0.0
+    # 门控去偏默认关闭；无谐波包时也必须已定义，否则陆地检测整体 UnboundLocal。
+    gate_bias: Any = 0.0
+    gate_bias_ndvi: Any = 0.0
     idx_base: dict[str, Any] | None = None
     if harmonic_used:
         try:
@@ -1527,9 +1621,41 @@ def run_cdse(days: int | None = None) -> dict:
         return sorted(pairs, key=lambda pair: float(
             pair[0]["properties"].get("area_m2_utm32651") or 0), reverse=True)
 
-    # 陆地与河道分域截断，避免大面积的河道斑块把陆地候选挤出发布包。
+    def _gate_pairs(pairs, channel: str):
+        from mining_watch import quality_gates
+
+        kept, rejected = [], []
+        for candidate, event in pairs:
+            props = candidate.get("properties") or {}
+            ok, bad = quality_gates.feature_health(props)
+            if ok:
+                kept.append((candidate, event))
+            else:
+                rejected.append({"id": props.get("id"), "reasons": bad})
+        report = {
+            "channel": channel,
+            "input": len(pairs),
+            "kept": len(kept),
+            "rejected": len(rejected),
+            "sample_rejected": rejected[:20],
+        }
+        return kept, report
+
+    # 先剔除光谱越界/退化走廊，再按面积截断；记录过滤与配额详情。
+    land_pairs, land_gate = _gate_pairs(land_pairs, "land")
+    river_pairs, river_gate = _gate_pairs(river_pairs, "river")
+    land_before, river_before = len(land_pairs), len(river_pairs)
     land_pairs = _by_area(land_pairs)[:300]
     river_pairs = _by_area(river_pairs)[:300]
+    if (land_gate["rejected"] or river_gate["rejected"]
+            or land_before > 300 or river_before > 300):
+        diags.append({
+            "status": "quota_filter",
+            "land": {**land_gate, "after_gate": land_before, "quota_kept": len(land_pairs)},
+            "river": {**river_gate, "after_gate": river_before, "quota_kept": len(river_pairs)},
+            "quota": 300,
+            "note": "截断前先剔除光谱越界与退化走廊；配额仅限制写回条数",
+        })
     pairs = land_pairs + river_pairs
     candidates = [pair[0] for pair in pairs]
     events = [pair[1] for pair in pairs]
@@ -1574,6 +1700,7 @@ def run_cdse(days: int | None = None) -> dict:
     manifest_extra = {
         "analysis": {"aoi_count": len(cfg.aois), "dates": dates,
                      "diagnostics": diags,
+                     "stage2_gate": harmonic_gate_status(),
                      "s2_scene_count": len(s2_triggers),
                      "deduplicated": deduped},
         "watch": {"source": watch_result.get("source"),

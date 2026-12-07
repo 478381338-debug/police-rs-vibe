@@ -25,6 +25,20 @@
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
+## 三套执行环境与显式状态机
+
+| `execution_env` | 触发 | 对外标识 | 允许的表述 |
+|---|---|---|---|
+| `agentarts_runtime` | 已发布 Runtime Endpoint 调用成功 | 绿色徽章 `AgentArts Published Runtime` + `run_id` | 可称“云端 Runtime 实测” |
+| `agentarts_studio_preview` | 控制台预览调试 | 蓝色徽章 `Studio Preview` | 只能称“预览抽样”，不得称全量/Runtime |
+| `local_multi` | 云端不可用且策略允许受控降级 | 黄色横幅 `已触发本地回退（local_multi）：[原因码]` | 必须说明是本地多智能体，不得冒充云端 |
+| `stopped_fail_safe` | 严格模式（评测/比赛实机）下 401/403/超时 | 红色阻断 `已停止（stopped_fail_safe）` | 直接报错停止，不产出“云端成功”结果 |
+
+- 所有接口返回、前端徽章、评测 JSON 强制携带 `execution_env`；`run_id`、`event_key`、`tool_call_id`、`field_path`、`source_version`、`window`、`missingness` 七项审计字段随回答返回。
+- `_remote_chat()` 默认超时 40 s，严格低于外层 `/chat` 的 45 s；入口计时从函数最入口开始，分别记录 `remote_latency_ms` 与 `total_latency_ms`。
+- **安全双保险**：前置在发往云端前执行越权写操作检测、RBAC 与敏感信息拦截；后置即使云端正常返回，也必须过敏感字段脱敏、二次禁区核对、缺失字段校验与溯源卡片。云端成功不再早退绕过安全。
+- 4 臂消融通过 `consult(..., variant="no_skeptic")` 关闭 Skeptic 与 `gap_stop/need_more` 分支，作为 Arm C；Arm D 为完整工作流。
+
 ## 平台侧与本地侧的职责边界
 
 | 能力 | AgentArts | 本地平台 |
@@ -87,7 +101,7 @@
 - **控制台角色工作流（2026-12-06 复测）**：`mining-watch-workflow-roles`（`v-roles-2-gate`，16 节点/15 边，四角色 + 反证门控条件分支）于 `2026-12-06 15:01` 试运行 **33.71 s 成功**。模型无关工具接力 `mining-watch-tool-relay`（`v-relay-2`，5 工具 10.32 s）保留作对照。
 - **Skill = 领域工作法**：`docs/比赛方案/skills/` 下 4 个 SKILL.md（扰动判读、反证排除、法条缺口、现场派单），规定 SOP、输出契约与禁用边界。
 - **多 Agent = 协同组织**：本地 `app/agent_orchestrator.py` 是可复现实现；云端 AgentArts 通过远程 MCP 调用同一套工具，二者结果可在消融评测中对比。
-- **双活**：`POLICE_AGENT_RUNTIME_MODE=agentarts_primary` 且配置 `POLICE_AGENT_RUNTIME_URL` 时优先调云端；失败自动降级本地多 Agent，并在 `uncertainty` 标注，响应 `runtime=local_fallback`。
+- **双活与状态机**：`POLICE_AGENT_RUNTIME_MODE=agentarts_primary` 且配置 `POLICE_AGENT_RUNTIME_URL` 时优先调云端；失败后按 `POLICE_AGENT_RUNTIME_POLICY` 二选一：`demo_with_visible_fallback` 显式回退并在回答顶部与前端黄色横幅标注 `local_multi` + 原因码；`strict_cloud_only` 直接返回红色 `stopped_fail_safe`，不混入本地结果。响应同时携带 `execution_env`、`runtime_mode`、`runtime_policy`、`timings.remote_latency_ms/total_latency_ms`、`audit` 与 `provenance`。
 
 ## 回答契约
 

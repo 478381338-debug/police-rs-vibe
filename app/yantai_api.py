@@ -950,12 +950,15 @@ def _filter_run(events: list[dict], run: str | None) -> list[dict]:
     return [e for e in events if e.get("run_id") == run]
 
 
-def _events(region: str = "yantai", run: str | None = None) -> list[dict]:
+def _events(region: str = "yantai", run: str | None = None, *,
+            include_quarantined: bool = False) -> list[dict]:
     """事件来源：warning_events（快照 + 人工研判），分析常量只用于首次播种。
 
     事件号集合变化时自动同步新事件；已有事件的快照和研判保持冻结，
     避免页面每次刷新覆盖历史结论。region 默认 yantai，保持既有口径。
     run: None/all 返回全部；base 只返回原版事件；其他按 warning_runs.run_id 过滤。
+    批次健康门禁：隔离批次的河道事件默认不返回；显式按 run_id 查询或
+    include_quarantined=True 时放行（仅供审计复现）。
     """
     region = (region or "yantai").strip().lower()
     if region not in (*REGIONS, "all"):
@@ -973,6 +976,14 @@ def _events(region: str = "yantai", run: str | None = None) -> list[dict]:
                 stored = warning_store.list_warning_events()
         scoped = [e for e in stored if region == "all" or _region_of(e.get("id", "")) == region]
         scoped = _filter_run(scoped, run)
+        if not include_quarantined:
+            from mining_watch import quality_gates
+
+            registry = quality_gates.load_quarantine_registry()
+            explicit_audit = bool(run and run in quality_gates.quarantined_run_ids(registry))
+            if not explicit_audit:
+                scoped, _dropped = quality_gates.filter_quarantined_events(
+                    scoped, registry=registry)
         for event in scoped:
             event["case_ref"] = warning_store.get_case_by_warning_event(event["id"])
         return scoped
@@ -1170,6 +1181,22 @@ def _overview(run: str | None = None) -> dict:
         "capability_note": "小范围历史遥感分析 + 有结果的算法原型 + 可记录研判的业务平台；"
                            "尚未达到全市持续运行、精度经独立验证、自动生成并闭环处置新增预警。",
         "disclaimer": "遥感只能发现地表活动迹象，不能独立认定违法；未取得许可与现场材料时一律标“待核/无法判断”。",
+        "capability_boundary": {
+            "sensor_resolution": ("10–20 m 多光谱与当前 InSAR 产品只支持地表扰动线索提示，"
+                                 "不支持单台作业设备（挖掘机/装载机/采砂船）识别；"
+                                 "设备级识别需 0.8 m 级高分影像人工目视或现场核查。"),
+            "hengzhou_role": ("横州仅作为单一跨区验证样例（口径迁移检查），"
+                              "不表述为第二个常态化监测区，也不与烟台候选数相加。"),
+            "change_states": ["新近扰动", "历史持续迹地", "归属未知"],
+            "change_state_note": ("三类变化状态分列；历史持续迹地是既有迹地上下文，"
+                                  "不按新增扰动计；归属未知不推断权属或违法主体。"),
+            "score_separation": ("静态 AHP/灾害先验分与动态变化检测分拆列存放："
+                                 "score_columns.static_prior 未接入时写 null，"
+                                 "score_columns.dynamic_change 为未校准排序分。"),
+            "grid_registration": ("所有可叠加图层统一到 EPSG:32651 / 20 m 分析网格；"
+                                  "10 m 光学、20 m SWIR、30 m DEM 与 InSAR 产品"
+                                  "重采样到同一网格后再参与判定。"),
+        },
         "behavior_classes": _BEHAVIOR_CLASSES,
         "behavior_note": "不同行为类别的观测对象、主指标与最小可识别尺度不同：当前只有 BC1（露天坡面裸化）有可运行方法，其余类别不能直接套用同一套 BSI+CUSUM 阈值。",
         "behavior_coverage": {"total": len(_BEHAVIOR_CLASSES), "runnable": 1},
