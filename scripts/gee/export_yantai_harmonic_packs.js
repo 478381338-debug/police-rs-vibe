@@ -39,7 +39,9 @@ var TERMS   = ['b0', 'b1', 'cos1', 'sin1', 'cos2', 'sin2'];
 // A_control 必须与业务 AOI 同批导出，否则 Stage 2 无法测误报下降。
 var AOIS = [
   {id: 'zhaoyuan',  bbox: [120.30, 37.25, 120.52, 37.45], isRiver: false},
-  {id: 'laizhou',   bbox: [119.85, 37.10, 120.10, 37.30], isRiver: false},
+  {id: 'laizhou',   bbox: [119.85, 37.10, 120.18, 37.30], isRiver: false},
+  {id: 'mining_belt', bbox: [120.15, 37.08, 120.36, 37.21], isRiver: false},
+  {id: 'wulonghe_hills', bbox: [120.58, 36.96, 120.76, 37.08], isRiver: false},
   {id: 'longkou',   bbox: [120.35, 37.55, 120.60, 37.75], isRiver: false},
   {id: 'penglai',   bbox: [120.65, 37.70, 120.90, 37.90], isRiver: false},
   {id: 'qixia',     bbox: [120.70, 37.20, 120.95, 37.40], isRiver: false},

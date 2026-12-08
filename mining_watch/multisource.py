@@ -30,7 +30,7 @@ PLATFORM_LABELS = {
     "gscloud": "地理空间数据云",
 }
 REQUIRED_MANIFEST_KEYS = ("run_id", "as_of", "crs", "scale_offset", "limitations")
-VALID_RUN_STATUS = {"accepted", "planned", "failed"}
+VALID_RUN_STATUS = {"accepted", "planned", "failed", "awaiting_review"}
 ANALYSIS_CRS = "EPSG:32651"
 DISPLAY_CRS = "EPSG:4326"
 

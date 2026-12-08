@@ -166,6 +166,7 @@ AOI_TYPE_HINTS = {
     "A_control": "open_pit",
     "zhaoyuan": "open_pit",
     "laizhou": "open_pit",
+    "wulonghe_hills": "open_pit",
     "penglai": "open_pit",
     "qixia": "open_pit",
     "longkou": "underground",

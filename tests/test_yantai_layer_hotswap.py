@@ -136,7 +136,8 @@ class LayerRegistryTest(unittest.TestCase):
 
         _write(hr, {"status": "reviewed", "items": {"A": {
             "sensor": "GF-2 PMS", "sensor_gsd_m": 0.8, "capture_date": "2026-09-01",
-            "factors": [{"id": "F07", "strength": 0.67}]}}})
+            "reviewer": "reviewer",
+            "factors": [{"id": "F07", "strength": 0.67, "reviewer": "reviewer"}]}}})
         info = yantai_layers.write_version(
             "L7_highres_verify", {"hr_factors.json": hr},
             source="gscloud", data_date="2026-09-01")

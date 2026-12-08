@@ -57,9 +57,15 @@ aois:
   zhaoyuan:               # 招远—莱州金矿带北段
     name: 招远金矿带
     bbox: [120.30, 37.25, 120.52, 37.45]
-  laizhou:                # 莱州金矿带南段 + 近岸
+  laizhou:                # 莱州金矿带南段 + 近岸（东界 120.18 补齐与 mining_belt 接缝）
     name: 莱州金矿带
-    bbox: [119.85, 37.10, 120.10, 37.30]
+    bbox: [119.85, 37.10, 120.18, 37.30]
+  mining_belt:            # 莱州东南—P07 采石群（生产陆地 AOI，13 个已知高活跃采石点）
+    name: 莱州东南—P07 采石群
+    bbox: [120.15, 37.08, 120.36, 37.21]
+  wulonghe_hills:         # 五龙河丘陵采石（陆地矿山通道，区别于河道通道）
+    name: 五龙河丘陵采石区
+    bbox: [120.58, 36.96, 120.76, 37.08]
   longkou:                # 龙口采煤沉陷区 + 海砂
     name: 龙口沉陷区
     bbox: [120.35, 37.55, 120.60, 37.75]
@@ -88,10 +94,6 @@ control_aois:
     name: 招远北部农田负对照（评测）
     bbox: [120.06, 37.40, 120.13, 37.47]
     type: open_pit
-  mining_belt:
-    name: 莱州东南—p07 采石群（评测/召回）
-    bbox: [120.15, 37.08, 120.36, 37.21]
-    type: open_pit
   penglai_core:
     name: 蓬莱内陆采石核心（评测；剔除海域）
     bbox: [120.72, 37.78, 120.80, 37.84]
@@ -112,6 +114,8 @@ climate:
 aoi_types:
   zhaoyuan: open_pit
   laizhou: open_pit
+  mining_belt: open_pit
+  wulonghe_hills: open_pit
   longkou: underground
   penglai: open_pit
   qixia: remining

@@ -403,7 +403,7 @@ install_autostart_public.bat
 ```
 
 会创建 `EcoPoliceWebPublic.lnk`，运行 `start_all.bat`（本地服务 + Cloudflare quick tunnel）。
-注意：这会把网站暴露到公网；主站态势页只读公开，案件工作台虽有登录但演示账号默认开启，请勿放真实敏感数据；公网地址每次重启可能变化，见 `public_url.txt`。
+注意：这会把网站暴露到公网；主站态势页只读公开，案件工作台由入口口令保护，请勿放真实敏感数据；公网地址每次重启可能变化，见 `public_url.txt`。
 取消：删除 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\EcoPoliceWebPublic.lnk`。
 
 ### 4.6 演示站访问口令（可选）
@@ -413,6 +413,7 @@ install_autostart_public.bat
 ```bash
 POLICE_WEB_USER=police
 POLICE_WEB_PASSWORD=请改成强口令
+POLICE_GATE_USER=admin
 POLICE_GATE_HOURS=12
 POLICE_GATE_MAX_FAILS=5
 POLICE_GATE_LOCK_MINUTES=15
@@ -422,7 +423,7 @@ POLICE_GATE_LOCK_MINUTES=15
 
 同一“客户端地址 + 账号”在窗口内连续失败默认 5 次后锁定 15 分钟，期间返回 429 并带 `Retry-After`，正确口令也不放行；成功后计数清零。计数在进程内存中，重启即清空，多 worker 部署需改用 Redis 或网关限流。`GET /__gate/status` 返回口令是否启用，前端据此显示“退出访问”；退出入口在一张图顶栏状态条、工作台和多场景页顶栏，点击后回到口令页。
 
-它不是统一身份认证，只是演示站门槛；HTTP 下口令和 Cookie 未加密，公网必须再套 HTTPS。访问口令通过后，`/workspace` 仍需用案件工作台账号登录。
+它不是统一身份认证，只是演示站门槛；HTTP 下口令和 Cookie 未加密，公网必须再套 HTTPS。访问口令通过后，平台内各页面（案件工作台、智能协办等）不再单独输入账号密码，统一以 `POLICE_GATE_USER`（默认 `admin`）建立会话。
 
 ---
 

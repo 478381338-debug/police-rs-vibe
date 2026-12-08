@@ -216,6 +216,31 @@ class NrtReleaseTest(unittest.TestCase):
             yantai_release.rollback("yt-nrt-20261202-130000-cdse")
 
     # ------------------------------------------------------ 人工结论与重开
+    def test_empty_publish_does_not_override_events(self):
+        first = yantai_release.publish(
+            run_id="yt-nrt-20261202-120000-cdse", trigger="cdse",
+            source_as_of="2026-12-01", scenes=[], observations=[],
+            candidates=[_candidate("NRT-1")], events=[_event("NRT-1")], sync_db=False)
+        self.assertTrue(first["ok"], first)
+        empty = yantai_release.publish(
+            run_id="yt-nrt-20261208-120000-cdse", trigger="cdse",
+            source_as_of="2026-12-08", scenes=[], observations=[], candidates=[],
+            events=[], sync_db=False)
+        self.assertFalse(empty["ok"])
+        self.assertIn("empty_guard", empty["errors"][0])
+        self.assertEqual(yantai_release.latest()["active_run_id"],
+                         "yt-nrt-20261202-120000-cdse")
+        self.assertTrue((yantai_release.RELEASE_BASE
+                         / "yt-nrt-20261208-120000-cdse" / "manifest.json").is_file())
+        override = yantai_release.publish(
+            run_id="yt-nrt-20261208-130000-cdse", trigger="manual",
+            source_as_of="2026-12-08", scenes=[], observations=[], candidates=[],
+            events=[], sync_db=False, allow_empty_override=True,
+            override_reason="经确认全量清零")
+        self.assertTrue(override["ok"], override)
+        self.assertEqual(yantai_release.latest()["active_run_id"],
+                         "yt-nrt-20261208-130000-cdse")
+
     def test_manual_review_preserved_and_reopen_flag(self):
         run = "yt-nrt-20261202-120000-cdse"
         warning_store.sync_events([_event("NRT-MANUAL", area_ha=0.5)], run_id=run,
@@ -381,6 +406,56 @@ class NrtReleaseTest(unittest.TestCase):
             if item.get("domain") == "river":
                 self.assertEqual(item.get("channel"), "river",
                                  "河道事件必须来自 river_models 通道")
+
+    def test_unsynced_release_auto_hydrates_and_skips_empty_active(self):
+        from app import yantai_api
+
+        res = yantai_release.publish(
+            run_id="yt-nrt-20261203-010101-hydrate",
+            trigger="manual",
+            source_as_of="2026-12-03",
+            scenes=[_scene("S2A_HYDRATE", "2026-12-03T02:00:00Z")],
+            observations=[_observation()],
+            candidates=[_candidate("HYD-1", area_m2=20000.0)],
+            events=[_event("HYD-1", area_ha=2.0, priority="P2")],
+            sync_db=False,
+        )
+        self.assertTrue(res["ok"], res)
+        self.assertIsNone(warning_store.get_warning_run("yt-nrt-20261203-010101-hydrate"))
+
+        empty_args = dict(
+            trigger="cdse",
+            source_as_of="2026-12-08T22:00:00",
+            scenes=[_scene("S1C_ONLY", "2026-12-08T22:00:00", cloud=None)],
+            observations=[_observation(status="gap")],
+            candidates=[],
+            events=[],
+            sync_db=True,
+        )
+        blocked = yantai_release.publish(
+            run_id="yt-nrt-20261208-220000-emptys1", **empty_args)
+        self.assertFalse(blocked["ok"], blocked)
+        self.assertIn("empty_guard", blocked["errors"][0])
+        self.assertEqual(yantai_release.status()["active_run_id"],
+                         "yt-nrt-20261203-010101-hydrate")
+
+        empty_res = yantai_release.publish(
+            run_id="yt-nrt-20261208-220000-emptys1b",
+            allow_empty_override=True,
+            override_reason="单测：验证空生效版本的告警回退",
+            **empty_args)
+        self.assertTrue(empty_res["ok"], empty_res)
+
+        rel_status = yantai_release.status()
+        self.assertEqual(rel_status["active_run_id"], "yt-nrt-20261208-220000-emptys1b")
+        self.assertEqual(rel_status["active_warning_run_id"], "yt-nrt-20261203-010101-hydrate")
+
+        ws = yantai_api._workspace("yt-nrt-20261203-010101-hydrate")
+        ids = {ev["id"] for ev in ws["events"]}
+        self.assertIn("HYD-1", ids)
+        run_ids = {r.get("run_id"): r for r in (ws["runs"].get("items") or [])}
+        self.assertIn("yt-nrt-20261203-010101-hydrate", run_ids)
+        self.assertEqual(run_ids["yt-nrt-20261203-010101-hydrate"].get("candidate_count"), 1)
 
 
 if __name__ == "__main__":

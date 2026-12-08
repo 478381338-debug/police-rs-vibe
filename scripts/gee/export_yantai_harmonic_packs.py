@@ -45,11 +45,14 @@ SCALE_M = 20
 CRS = "EPSG:32651"
 TASK_LOG = ROOT / "data" / "yantai_harmonic" / "export_tasks.json"
 
-# 10 个 AOI：5 个陆地矿区 + 3 条河道 + A_control 农田负对照 + mining_belt 召回区。
+# 11 个 AOI：7 个陆地矿区（含 mining_belt / wulonghe_hills）+ 3 条河道
+# + A_control 农田负对照 + penglai_core 内陆采石核心。
 # 与 export_yantai_harmonic_packs.js 保持一致；后两者仅评测使用。
 AOIS = [
     {"id": "zhaoyuan", "bbox": [120.30, 37.25, 120.52, 37.45], "is_river": False},
-    {"id": "laizhou", "bbox": [119.85, 37.10, 120.10, 37.30], "is_river": False},
+    {"id": "laizhou", "bbox": [119.85, 37.10, 120.18, 37.30], "is_river": False},
+    {"id": "mining_belt", "bbox": [120.15, 37.08, 120.36, 37.21], "is_river": False},
+    {"id": "wulonghe_hills", "bbox": [120.58, 36.96, 120.76, 37.08], "is_river": False},
     {"id": "longkou", "bbox": [120.35, 37.55, 120.60, 37.75], "is_river": False},
     {"id": "penglai", "bbox": [120.65, 37.70, 120.90, 37.90], "is_river": False},
     {"id": "qixia", "bbox": [120.70, 37.20, 120.95, 37.40], "is_river": False},
@@ -57,7 +60,6 @@ AOIS = [
     {"id": "wulonghe", "bbox": [120.55, 36.85, 120.85, 37.05], "is_river": True},
     {"id": "dagujiahe", "bbox": [121.10, 37.30, 121.35, 37.55], "is_river": True},
     {"id": "A_control", "bbox": [120.06, 37.40, 120.13, 37.47], "is_river": False},
-    {"id": "mining_belt", "bbox": [120.15, 37.08, 120.36, 37.21], "is_river": False},
     {"id": "penglai_core", "bbox": [120.72, 37.78, 120.80, 37.84], "is_river": False},
 ]
 

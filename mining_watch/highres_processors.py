@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
@@ -176,5 +177,218 @@ def hpf_pansharpen(pan: np.ndarray, ms_upsampled: np.ndarray,
     return np.clip(out, clip[0], clip[1])
 
 
+# ------------------------------------------------------------- 预标注（F02/F06/F07）
+def solar_elevation_deg(lon: float, lat: float,
+                        when: datetime | str | None) -> float | None:
+    """按经纬度与 UTC 成像时间估算太阳高度角（NOAA 简化公式）。
+
+    仅用于阴影垂高量级估计；XML 有实测 `SolarElevation` 时优先用实测值。
+    """
+    if isinstance(when, str):
+        text = when.strip().replace("Z", "+00:00")
+        try:
+            when = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if not isinstance(when, datetime):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    when = when.astimezone(timezone.utc)
+    day = when.timetuple().tm_yday
+    decl = math.radians(-23.44 * math.cos(math.radians(360.0 / 365.0 * (day + 10))))
+    hours = when.hour + when.minute / 60.0 + when.second / 3600.0
+    solar_time = hours + float(lon) / 15.0
+    hour_angle = math.radians(15.0 * (solar_time - 12.0))
+    phi = math.radians(max(-89.0, min(89.0, float(lat))))
+    sin_elev = (math.sin(phi) * math.sin(decl)
+                + math.cos(phi) * math.cos(decl) * math.cos(hour_angle))
+    return round(math.degrees(math.asin(max(-1.0, min(1.0, sin_elev)))), 2)
+
+
+def shadow_mask_from_image(gray: np.ndarray,
+                           rgb: np.ndarray | None = None,
+                           *, percentile: float = 8.0) -> np.ndarray:
+    """低亮度暗区掩膜；有真彩色时排除蓝色占优的水体，减少水面误判阴影。"""
+    img = np.asarray(gray, dtype="float64")
+    finite = img[np.isfinite(img)]
+    if finite.size == 0:
+        return np.zeros(img.shape, dtype=bool)
+    threshold = float(np.percentile(finite, percentile))
+    mask = np.isfinite(img) & (img <= threshold)
+    if rgb is not None:
+        arr = np.asarray(rgb, dtype="float64")
+        if arr.ndim == 3 and arr.shape[2] >= 3:
+            red, green, blue = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+            water = (blue > red * 1.05) & (blue > green * 0.98) & (mask)
+            mask = mask & ~water
+    return mask
+
+
+def _as_gray(image: np.ndarray) -> np.ndarray:
+    arr = np.asarray(image, dtype="float64")
+    if arr.ndim == 3:
+        arr = np.nanmean(arr[:, :, :3], axis=2)
+    return arr
+
+
+def _dilate(mask: np.ndarray, iterations: int = 2) -> np.ndarray:
+    from scipy import ndimage as ndi
+
+    return ndi.binary_dilation(np.asarray(mask, dtype=bool),
+                               iterations=max(1, int(iterations)))
+
+
+def pre_annotate_patch(after_gray: np.ndarray, *, gsd_m: float | None,
+                       domain: str = "mining",
+                       before_gray: np.ndarray | None = None,
+                       after_rgb: np.ndarray | None = None,
+                       shadow_mask: np.ndarray | None = None,
+                       solar_elevation_deg_value: float | None = None,
+                       solar_elevation_source: str | None = None,
+                       registration_error_px: float | None = None,
+                       max_boxes: int = 20) -> tuple[dict[str, Any], dict[str, Any]]:
+    """统一预标注入口：F02 阴影垂高、F06 新增便道、F07 船机预检框。
+
+    返回 `(annotations, overlays)`；`overlays` 只含 numpy 掩膜与框，供渲染
+    叠加图使用。所有输出仅为人工复核辅助，不直接生成证据因子。
+    """
+    gray = _as_gray(after_gray)
+    annotations: dict[str, Any] = {
+        "status": "generated",
+        "note": "机器预标注仅作人工复核辅助，不直接进入证据评分",
+        "domain": domain,
+        "f02_shadow": {"shadow_components": 0, "median_depth_m": None,
+                       "max_depth_m": None},
+        "f06_road": {"new_road_ratio": None, "new_road_length_est_m": None,
+                     "suggested_f06": None},
+        "f07_targets": {"allowed": False, "box_count": 0, "boxes": []},
+    }
+    overlays: dict[str, Any] = {"shadow_mask": None, "road_mask": None,
+                                "boxes": []}
+
+    mask = shadow_mask if shadow_mask is not None else shadow_mask_from_image(
+        gray, after_rgb)
+    overlays["shadow_mask"] = mask
+    if solar_elevation_deg_value is not None and gsd_m:
+        shadow = shadow_depth_from_mask(mask, solar_elevation_deg_value,
+                                        float(gsd_m))
+        shadow["solar_elevation_source"] = solar_elevation_source or "computed"
+        annotations["f02_shadow"] = shadow
+
+    road_after = frangi_road_mask(gray, sigmas=(1.0, 2.0))
+    overlays["road_mask"] = road_after
+    road_new = None
+    if before_gray is not None:
+        before_road = frangi_road_mask(_as_gray(before_gray), sigmas=(1.0, 2.0))
+        road_new = road_after & ~_dilate(before_road, 2)
+        overlays["road_mask"] = road_new
+        total = int(gray.size) or 1
+        ratio = float(np.count_nonzero(road_new)) / total
+        gsd = float(gsd_m) if gsd_m else None
+        annotations["f06_road"] = {
+            "new_road_ratio": round(ratio, 4),
+            "new_road_length_est_m": (round(float(np.count_nonzero(road_new)) * gsd, 1)
+                                      if gsd else None),
+            "suggested_f06": (round(1.0 if ratio >= 0.02 else 0.67 if ratio >= 0.008
+                                    else 0.33 if ratio >= 0.003 else 0.0, 2)),
+            "registration_error_px": registration_error_px,
+        }
+    else:
+        annotations["f06_road"]["note"] = "缺变化前切片，未计算新增便道差值"
+
+    if gsd_m is not None and float(gsd_m) <= 1.0:
+        boxes = preannotate_targets(gray, window=24, stride=12, z_thresh=3.0,
+                                    max_boxes=max(1, int(max_boxes)))
+        annotations["f07_targets"] = {
+            "allowed": True,
+            "box_count": len(boxes),
+            "boxes": boxes,
+            "machine_preannotation_requires_human_review": True,
+            "note": ("GSD<=1.0 m：仅提示船机/机械候选框，"
+                     "必须人工确认后才能填 F07"),
+        }
+        overlays["boxes"] = boxes
+    else:
+        annotations["f07_targets"] = {
+            "allowed": False,
+            "reason": f"sensor_gsd_m={gsd_m} > 1.0 m 或未知，禁止 F07 预检",
+            "boxes": [],
+        }
+    return annotations, overlays
+
+
+def render_preannotation_overlay(base_png: str, dst_png: str,
+                                 overlays: dict[str, Any], *,
+                                 header_lines: list[str] | None = None,
+                                 note: str = "机器预标注·仅作复核参考") -> bool:
+    """在展示切片副本上绘制阴影/便道/预检框；严禁覆盖原始证据图。"""
+    from pathlib import Path
+
+    from PIL import Image, ImageDraw
+
+    src, dst = Path(base_png), Path(dst_png)
+    if src.resolve() == dst.resolve():
+        raise ValueError("预标注图不得覆盖原始切片")
+    base = Image.open(src).convert("RGBA")
+    width, height = base.size
+
+    def _fit(mask: np.ndarray) -> Image.Image:
+        arr = (np.asarray(mask, dtype=bool) * 255).astype("uint8")
+        img = Image.fromarray(arr, mode="L")
+        if img.size != (width, height):
+            img = img.resize((width, height), Image.NEAREST)
+        return img
+
+    layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    shadow = overlays.get("shadow_mask")
+    if shadow is not None and np.asarray(shadow).any():
+        cyan = Image.new("RGBA", (width, height), (0, 255, 255, 0))
+        cyan.putalpha(_fit(shadow).point(lambda v: int(v * 0.28)))
+        layer = Image.alpha_composite(layer, cyan)
+    road = overlays.get("road_mask")
+    if road is not None and np.asarray(road).any():
+        orange = Image.new("RGBA", (width, height), (255, 140, 0, 0))
+        orange.putalpha(_fit(road).point(lambda v: int(v * 0.55)))
+        layer = Image.alpha_composite(layer, orange)
+    canvas = Image.alpha_composite(base, layer)
+    draw = ImageDraw.Draw(canvas)
+    ref_shape = None
+    for key in ("shadow_mask", "road_mask"):
+        value = overlays.get(key)
+        if value is not None:
+            ref_shape = np.asarray(value).shape
+            break
+    ref_h, ref_w = ref_shape if ref_shape else (height, width)
+    scale_x, scale_y = width / max(1, ref_w), height / max(1, ref_h)
+    for box in overlays.get("boxes") or []:
+        bbox = box.get("bbox") or []
+        if len(bbox) != 4:
+            continue
+        x0, y0, x1, y1 = (bbox[0] * scale_x, bbox[1] * scale_y,
+                          bbox[2] * scale_x, bbox[3] * scale_y)
+        # 红色虚线框
+        dash = 6
+        for x in range(int(x0), int(x1), dash * 2):
+            draw.line([(x, y0), (min(x + dash, x1), y0)], fill=(255, 0, 0, 230), width=2)
+            draw.line([(x, y1), (min(x + dash, x1), y1)], fill=(255, 0, 0, 230), width=2)
+        for y in range(int(y0), int(y1), dash * 2):
+            draw.line([(x0, y), (x0, min(y + dash, y1))], fill=(255, 0, 0, 230), width=2)
+            draw.line([(x1, y), (x1, min(y + dash, y1))], fill=(255, 0, 0, 230), width=2)
+    text = " · ".join([part for part in (header_lines or []) if part] + [note])
+    try:
+        bbox = draw.textbbox((0, 0), text)
+        draw.rectangle([0, height - (bbox[3] + 8), bbox[2] + 10, height],
+                       fill=(0, 0, 0, 190))
+        draw.text((5, height - (bbox[3] + 5)), text, fill=(255, 210, 90, 255))
+    except Exception:  # noqa: BLE001 - 字体缺失不影响叠加图
+        pass
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(dst)
+    return True
+
+
 __all__ = ["orb_registration_error", "shadow_depth_from_mask",
-           "frangi_road_mask", "preannotate_targets", "hpf_pansharpen"]
+           "frangi_road_mask", "preannotate_targets", "hpf_pansharpen",
+           "solar_elevation_deg", "shadow_mask_from_image",
+           "pre_annotate_patch", "render_preannotation_overlay"]

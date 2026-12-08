@@ -298,6 +298,9 @@ def main(argv: list[str] | None = None) -> int:
             "candidates_river": len(river),
             "river_segments": len(observations.get("segments") or []),
             "viirs_items": len(viirs.get("items") or []),
+            "aoi_count": len({(f.get("properties") or {}).get("aoi")
+                              for f in land + river
+                              if (f.get("properties") or {}).get("aoi")}),
         },
         "thresholds": {
             "cloud_score_cdf": 0.60,

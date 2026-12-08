@@ -1,0 +1,13 @@
+[Unit]
+Description=Yantai retention cleanup (count + TTL, protect review/L7)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=admin
+Group=admin
+WorkingDirectory=/opt/police
+EnvironmentFile=-/etc/police-web.env
+ExecStart=/opt/police/venv/bin/python scripts/yantai_prune.py --apply
+TimeoutStartSec=1800
+Nice=15

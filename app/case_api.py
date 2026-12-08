@@ -294,6 +294,29 @@ def me(request: Request):
     }
 
 
+@router.post("/auth/gate-login")
+def gate_login(request: Request, response: Response):
+    """入口口令通过后免密建立工作台会话：平台内不再单独输入账号密码。
+
+    请求本身仍受 main.py 的站点访问口令中间件保护；只有未配置入口口令
+    且关闭演示模式时才拒绝，避免生产忘配口令后工作台裸奔。
+    """
+    gate_on = bool(os.getenv("POLICE_WEB_USER", "").strip() and os.getenv("POLICE_WEB_PASSWORD", ""))
+    demo_on = os.getenv("POLICE_DEMO_MODE", "1") != "0"
+    if not gate_on and not demo_on:
+        raise HTTPException(403, "入口口令未配置，禁止免密进入工作台")
+    username = os.getenv("POLICE_GATE_USER", "admin").strip() or "admin"
+    user = store.user_by_username(username)
+    if not user:
+        raise HTTPException(503, f"入口默认账号 {username} 不存在或已停用")
+    token, expires = store.create_session(user["id"], request.headers.get("user-agent"))
+    _set_session_cookie(response, request, token)
+    with store.write_conn() as conn:
+        store.audit(conn, user, "gate_login", "user", str(user["id"]))
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "user": user, "expires_at": expires}
+
+
 @router.post("/auth/demo-login")
 def demo_login(body: DemoLoginIn, request: Request, response: Response):
     if os.getenv("POLICE_DEMO_MODE", "1") == "0":

@@ -37,6 +37,7 @@ class NrtClosureTest(unittest.TestCase):
             "runs": yantai_layers.RUNS_BASE,
             "gee_inbox": yantai_nrt.GEE_INBOX,
             "multi": yantai_nrt.MULTI_BASE,
+            "ledger": yantai_nrt.OBSERVATION_LEDGER,
             "db": db.DB_PATH,
             "instance": case_store.INSTANCE,
             "evidence": case_store.EVIDENCE_DIR,
@@ -53,6 +54,7 @@ class NrtClosureTest(unittest.TestCase):
         yantai_layers.PRUNE_AUDIT_PATH = yantai_layers.LAYER_BASE / "prune_audit.jsonl"
         yantai_layers.RUNS_BASE = yantai_layers.LAYER_BASE / "runs"
         yantai_nrt.MULTI_BASE = self.tmp / "yantai_multisource"
+        yantai_nrt.OBSERVATION_LEDGER = self.tmp / "yantai_nrt" / "observations.jsonl"
 
     def tearDown(self):
         yantai_release.RELEASE_BASE = self._old["rel_base"]
@@ -64,6 +66,7 @@ class NrtClosureTest(unittest.TestCase):
         yantai_layers.RUNS_BASE = self._old["runs"]
         yantai_nrt.GEE_INBOX = self._old["gee_inbox"]
         yantai_nrt.MULTI_BASE = self._old["multi"]
+        yantai_nrt.OBSERVATION_LEDGER = self._old["ledger"]
         db.DB_PATH = self._old["db"]
         case_store.INSTANCE = self._old["instance"]
         case_store.EVIDENCE_DIR = self._old["evidence"]
@@ -125,8 +128,15 @@ class NrtClosureTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["status"], "s1_pending_insar")
         self.assertEqual(result["candidates"], 0)
-        manifest = yantai_release.get_release(result["run_id"])["manifest"]
-        self.assertEqual(manifest["s1_new_scenes"], ["S1C_20261201_SLC"])
+        self.assertIsNone(result["run_id"], "S1-only 不得发布版本")
+        self.assertIsNone(yantai_release.latest().get("active_run_id"),
+                          "LATEST 不得被空发布移动")
+        lines = yantai_nrt.OBSERVATION_LEDGER.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        ledger = json.loads(lines[0])
+        self.assertEqual(ledger["scene_id"], "S1C_20261201_SLC")
+        self.assertTrue(ledger["pending_insar"])
+        self.assertEqual(ledger["meta"]["s1_new_scenes"], ["S1C_20261201_SLC"])
 
     # ------------------------------------------------------ FIX-3
     def test_gee_inbox_incomplete_then_idempotent(self):
