@@ -1,0 +1,198 @@
+/* 智能体思考过程卡片 */
+.agent-thinking {
+  margin: 8px 0 10px;
+  border: 1px solid rgba(32, 107, 196, .2);
+  border-radius: 10px;
+  background: #f8fbff;
+  color: #1d2939;
+  overflow: hidden;
+}
+.agent-thinking .at-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 7px 12px;
+  cursor: pointer;
+  user-select: none;
+  background: linear-gradient(180deg, #f1f7ff, #f8fbff);
+  border-bottom: 1px solid transparent;
+}
+.agent-thinking.is-open .at-head { border-bottom-color: rgba(32, 107, 196, .16); }
+.agent-thinking .at-head:focus-visible { outline: 2px solid rgba(32, 107, 196, .45); outline-offset: -2px; }
+.agent-thinking .at-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #206bc4;
+  box-shadow: 0 0 0 0 rgba(32, 107, 196, .5);
+  animation: at-pulse 1.25s infinite;
+  flex: 0 0 auto;
+}
+.agent-thinking:not(.is-open) .at-pulse { animation: none; background: #12b76a; box-shadow: none; }
+@keyframes at-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(32, 107, 196, .5); }
+  70% { box-shadow: 0 0 0 7px rgba(32, 107, 196, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(32, 107, 196, 0); }
+}
+.agent-thinking .at-title { font-size: 12.5px; color: #175cd3; }
+.agent-thinking .at-meta { font-size: 11.5px; color: #667085; }
+.agent-thinking .at-gate {
+  margin-left: auto;
+  font-size: 11px;
+  color: #93370d;
+  background: #fffaeb;
+  border: 1px solid #fedf89;
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.agent-thinking .at-gate:empty { display: none; }
+.agent-thinking .at-toggle { font-size: 11px; color: #667085; }
+.agent-thinking .at-pipeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 7px 10px 0;
+}
+.agent-thinking .at-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid #e4e7ec;
+  background: #fff;
+  color: #98a2b3;
+  font-size: 10.5px;
+}
+.agent-thinking .at-stage i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #f2f4f7;
+  color: #98a2b3;
+  font-style: normal;
+  font-size: 9px;
+  line-height: 13px;
+  text-align: center;
+}
+.agent-thinking .at-stage.is-running { border-color: #84caff; background: #eff8ff; color: #175cd3; }
+.agent-thinking .at-stage.is-running i { background: #175cd3; color: #fff; }
+.agent-thinking .at-stage.is-done { border-color: #a6f4c5; background: #ecfdf3; color: #054f31; }
+.agent-thinking .at-stage.is-done i { background: #12b76a; color: #fff; }
+.agent-thinking .at-stage.is-skipped { opacity: .7; }
+.agent-thinking .at-stage.is-blocked { border-color: #fda29b; background: #fef3f2; color: #b42318; }
+.agent-thinking .at-stage.is-blocked i { background: #d92d20; color: #fff; }
+.agent-thinking .at-stage.is-fallback { border-color: #fedf89; background: #fffaeb; color: #93370d; }
+
+.agent-thinking .at-body {
+  max-height: 42vh;
+  overflow: auto;
+  padding: 8px 12px 10px;
+}
+.agent-thinking:not(.is-open) .at-body { display: none; }
+.agent-thinking .at-steps { display: grid; gap: 6px; }
+.agent-thinking .at-step {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid #eaecf0;
+  background: #fff;
+}
+.agent-thinking .at-step.is-running { border-color: #b2ddff; }
+.agent-thinking .at-step.is-skipped { opacity: .68; background: #fcfcfd; }
+.agent-thinking .at-step.is-blocked { border-color: #fecdca; background: #fffbfa; }
+.agent-thinking .at-step-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.agent-thinking .at-step-dot {
+  width: 15px;
+  flex: 0 0 15px;
+  text-align: center;
+  font-size: 10px;
+  color: #12b76a;
+}
+.agent-thinking .at-step.is-running .at-step-dot { color: #206bc4; }
+.agent-thinking .at-step.is-skipped .at-step-dot { color: #98a2b3; }
+.agent-thinking .at-step.is-blocked .at-step-dot { color: #d92d20; }
+.agent-thinking .at-step-stage {
+  font-size: 10.5px;
+  color: #667085;
+  background: #f2f4f7;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.agent-thinking .at-step-title {
+  font-size: 12px;
+  color: #101828;
+  font-weight: 600;
+}
+.agent-thinking .at-step-time {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: #98a2b3;
+  white-space: nowrap;
+}
+.agent-thinking .at-step p { margin: 3px 0 0 21px; font-size: 11.5px; line-height: 1.55; }
+.agent-thinking .at-step-thought { color: #667085; }
+.agent-thinking .at-step-finding { color: #1d2939; }
+.agent-thinking .at-step-decision { color: #175cd3; }
+.agent-thinking .at-step-tools { margin: 3px 0 0 21px; font-size: 10.5px; color: #98a2b3; }
+.agent-thinking .at-footer { display: grid; gap: 4px; margin-top: 6px; }
+.agent-thinking .at-note { font-size: 11px; padding: 4px 7px; border-radius: 6px; }
+.agent-thinking .at-note.is-done { color: #054f31; background: #ecfdf3; }
+.agent-thinking .at-note.is-blocked { color: #93370d; background: #fffaeb; }
+.agent-thinking .at-tech {
+  margin-top: 8px;
+  border-top: 1px dashed #d0d5dd;
+  padding-top: 6px;
+}
+.agent-thinking .at-tech summary {
+  cursor: pointer;
+  font-size: 10.5px;
+  color: #98a2b3;
+}
+.agent-thinking .at-tech-body {
+  margin: 6px 0 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #cbd5e1;
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.agent-thinking .agent-tools,
+.agent-thinking .agent-handoffs,
+.agent-thinking .agent-board {
+  margin: 6px 0 0;
+  font-size: 11px;
+}
+
+/* 深色页面兼容 */
+body.yw-dark .agent-thinking,
+body.theme-dark .agent-thinking {
+  background: #101a2b;
+  border-color: rgba(122, 169, 247, .25);
+  color: #d8e2f0;
+}
+body.yw-dark .agent-thinking .at-head,
+body.theme-dark .agent-thinking .at-head {
+  background: linear-gradient(180deg, #13203a, #101a2b);
+}
+body.yw-dark .agent-thinking .at-stage,
+body.yw-dark .agent-thinking .at-step,
+body.theme-dark .agent-thinking .at-stage,
+body.theme-dark .agent-thinking .at-step {
+  background: #16233a;
+  border-color: rgba(148, 163, 184, .25);
+  color: #cbd5e1;
+}
+body.yw-dark .agent-thinking .at-step-title,
+body.theme-dark .agent-thinking .at-step-title { color: #e2e8f0; }
+body.yw-dark .agent-thinking .at-step-finding,
+body.theme-dark .agent-thinking .at-step-finding { color: #cbd5e1; }

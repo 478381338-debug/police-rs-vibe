@@ -288,7 +288,7 @@
     state.selected = res;
     showDetail(`
       <h3>${esc(res.name)}</h3>
-      <p class="yt-detail-sub">${esc(res.type === "quarry_rs" ? "遥感识别点" : "OSM 采石场")} · ${esc(res.id)}</p>
+      <p class="yt-detail-sub">${esc(res.type === "quarry_rs" ? "遥感识别点" : "已知采石点")} · ${esc(res.id)}</p>
       <div class="yt-facts">
         <div class="yt-fact"><span>位置</span><b>${coords([res.lon, res.lat])}</b></div>
         <div class="yt-fact"><span>状态</span><b>${esc(res.status)}</b></div>
@@ -345,7 +345,7 @@
       api("/api/yantai/overview"),
       api("/api/yantai/resources"),
       api("/api/yantai/rivers"),
-      api("/api/yantai/events"),
+      api("/api/yantai/events?include_geometry=1"),
     ]);
     state.data = {
       overview,

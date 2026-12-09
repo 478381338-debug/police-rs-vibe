@@ -21,7 +21,9 @@ _MEM_LOCK = threading.Lock()
 _REDIS = None
 _REDIS_LOCK = threading.Lock()
 _REDIS_FAILED = False
+_REDIS_RETRY_AFTER = 0.0
 _REDIS_ERROR = ""
+_REDIS_RETRY_SECONDS = 30.0
 
 _RELEASE_LUA = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
@@ -62,17 +64,28 @@ def _mem_delete(key: str) -> None:
         _MEM.pop(key, None)
 
 
+def _mark_redis_failure(exc: Exception) -> None:
+    """记录 Redis 故障并进入冷却期；冷却结束后自动重连，避免永久降级。"""
+    global _REDIS, _REDIS_FAILED, _REDIS_RETRY_AFTER, _REDIS_ERROR
+    _REDIS_FAILED = True
+    _REDIS_RETRY_AFTER = time.monotonic() + _REDIS_RETRY_SECONDS
+    _REDIS_ERROR = f"{type(exc).__name__}: {str(exc)[:200]}"
+    _REDIS = None
+
+
 def _client():
     global _REDIS, _REDIS_FAILED, _REDIS_ERROR
     if not REDIS_URL:
         return None
     if _REDIS is not None:
         return _REDIS
-    if _REDIS_FAILED:
+    if _REDIS_FAILED and time.monotonic() < _REDIS_RETRY_AFTER:
         return None
     with _REDIS_LOCK:
         if _REDIS is not None:
             return _REDIS
+        if _REDIS_FAILED and time.monotonic() < _REDIS_RETRY_AFTER:
+            return None
         try:
             import redis
 
@@ -84,10 +97,10 @@ def _client():
             )
             client.ping()
             _REDIS = client
+            _REDIS_FAILED = False
             _REDIS_ERROR = ""
         except Exception as exc:  # noqa: BLE001 - 降级到内存，不让缓存故障影响业务
-            _REDIS_FAILED = True
-            _REDIS_ERROR = f"{type(exc).__name__}: {str(exc)[:200]}"
+            _mark_redis_failure(exc)
             return None
     return _REDIS
 
@@ -119,8 +132,8 @@ def incr(key: str, ttl: int = 60, refresh: bool = False) -> int:
             if refresh or count == 1:
                 client.expire(_key(key), ttl)
             return count
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - 记录后降级内存，冷却期满重连
+            _mark_redis_failure(exc)
     with _MEM_LOCK:
         item = _MEM.get(key)
         now = _now()
@@ -140,8 +153,8 @@ def get_int(key: str, default: int = 0) -> int:
         try:
             value = client.get(_key(key))
             return default if value is None else int(value)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - 记录后降级内存，冷却期满重连
+            _mark_redis_failure(exc)
     value = _mem_get(key)
     return default if value is None else int(value)
 
@@ -152,8 +165,8 @@ def set_int(key: str, value: int, ttl: int = 60) -> None:
         try:
             client.set(_key(key), int(value), ex=max(1, int(ttl)))
             return
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - 记录后降级内存，冷却期满重连
+            _mark_redis_failure(exc)
     _mem_set(key, int(value), ttl)
 
 
@@ -163,8 +176,8 @@ def get_json(key: str, default: Any = None) -> Any:
         try:
             raw = client.get(_key(key))
             return default if raw is None else json.loads(raw)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - 记录后降级内存，冷却期满重连
+            _mark_redis_failure(exc)
     raw = _mem_get(key)
     return default if raw is None else raw
 
@@ -176,8 +189,8 @@ def set_json(key: str, value: Any, ttl: int = 300) -> None:
             raw = json.dumps(value, ensure_ascii=False, default=str)
             client.set(_key(key), raw, ex=max(1, int(ttl)))
             return
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - 记录后降级内存，冷却期满重连
+            _mark_redis_failure(exc)
     _mem_set(key, value, ttl)
 
 
@@ -187,8 +200,8 @@ def delete(key: str) -> None:
         try:
             client.delete(_key(key))
             return
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - 记录后降级内存，冷却期满重连
+            _mark_redis_failure(exc)
     _mem_delete(key)
 
 
@@ -199,8 +212,8 @@ def ttl(key: str) -> int:
         try:
             value = client.ttl(_key(key))
             return max(0, int(value))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - 记录后降级内存，冷却期满重连
+            _mark_redis_failure(exc)
     with _MEM_LOCK:
         item = _MEM.get(key)
         if item is None:
@@ -220,8 +233,8 @@ def acquire_lock(name: str, ttl: int = 60) -> str | None:
         try:
             ok = client.set(_key(key), token, nx=True, ex=max(1, int(ttl)))
             return token if ok else None
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - 记录后降级内存，冷却期满重连
+            _mark_redis_failure(exc)
     with _MEM_LOCK:
         item = _MEM.get(key)
         if item is not None and (item[1] is None or _now() < item[1]):
@@ -237,9 +250,19 @@ def release_lock(name: str, token: str) -> None:
         try:
             client.eval(_RELEASE_LUA, 1, _key(key), token)
             return
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - 记录后降级内存，冷却期满重连
+            _mark_redis_failure(exc)
     with _MEM_LOCK:
         item = _MEM.get(key)
         if item is not None and item[0] == token:
             _MEM.pop(key, None)
+
+
+def get_version(name: str, default: int = 0) -> int:
+    """读取单调递增的数据版本号；键不存在时返回 default。"""
+    return get_int(f"ver:{name}", default)
+
+
+def bump_version(name: str, ttl: int = 86400 * 30) -> int:
+    """数据写入口调用：递增版本号，让所有 worker 的派生缓存立刻失效。"""
+    return incr(f"ver:{name}", ttl, refresh=False)

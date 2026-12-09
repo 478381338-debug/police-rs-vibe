@@ -20,6 +20,7 @@ COLLECTIONS = {
     "dynamic_world": "GOOGLE/DYNAMICWORLD/V1",
     "s1_grd": "COPERNICUS/S1_GRD",
     "viirs_dnb": "NOAA/VIIRS/DNB/MONTHLY_V1/VCMSLCFG",
+    "jrc_water": "JRC/GSW1_4/GlobalSurfaceWater",
 }
 
 BANDS = ("B2", "B3", "B4", "B8", "B11", "B12", "SCL")
@@ -41,6 +42,9 @@ THRESHOLDS = {
     "land_scl": [4, 5, 7],
     "river_scl": [4, 5, 6, 7],
     "land_mndwi_max": 0.0,
+    "water_occurrence_max": 20,
+    "baseline_water_frac_max": 0.30,
+    "min_valid_land_scenes": 3,
     "delta_bsi_residual": 0.12,
     "delta_ndvi": -0.10,
     "bsi_abs": 0.25,
@@ -78,6 +82,9 @@ def _apply_land_thresholds() -> dict:
         "land_scl": list(data["land_scl"]),
         "river_scl": list(data["river_scl"]),
         "land_mndwi_max": data["land_mndwi_max"],
+        "water_occurrence_max": data["water_occurrence_max"],
+        "baseline_water_frac_max": data["baseline_water_frac_max"],
+        "min_valid_land_scenes": data["min_valid_land_scenes"],
         "delta_bsi_residual": data["r_bsi_min"],
         "delta_ndvi": data["d_ndvi_max"],
         "bsi_abs": data["bsi_min"],

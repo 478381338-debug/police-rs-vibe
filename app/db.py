@@ -129,6 +129,10 @@ def connect() -> Connection:
         conn = sqlite3.connect(str(DB_PATH), timeout=15)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
+        # 本地/单机兜底：WAL 降低读写锁冲突，busy_timeout 避免瞬时锁表直接报错。
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=15000")
         return conn
     pool = _pg_pool()
     return _PGConn(pool.getconn(), pool=pool)

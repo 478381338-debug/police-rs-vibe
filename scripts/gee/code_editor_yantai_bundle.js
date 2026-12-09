@@ -19,7 +19,8 @@
 //
 // 口径红线：
 //   - COPERNICUS/S2_SR_HARMONIZED 只乘 0.0001，不得再减 0.1；
-//   - Cloud Score+ cs_cdf >= 0.60；陆地 SCL∈{4,5,7} 且 MNDWI<=0；
+//   - Cloud Score+ cs_cdf >= 0.60；陆地 SCL∈{4,5} 且 MNDWI<=0；
+//     v4 叠加 JRC occurrence>=20 + 2022–2024 基线水体频率>=0.30 掩膜；
 //   - 河道通道保留 SCL=6 水体像元；
 //   - InSAR 不在本脚本生成（需 CDSE SLC 同轨对，见 L4 说明）；
 //   - 缺失写 null，不补 0；输出是变化线索，不是违法概率。
@@ -48,8 +49,11 @@ var SCALE = 0.0001;
 // 面积门限由 minPixels * 20 m * 20 m 推出（12 * 400 = 4800 m²），不得另填。
 var TH = {
   csCdf: 0.60,
-  landScl: [4, 5, 7],
+  landScl: [4, 5],
   riverScl: [4, 5, 6, 7],
+  waterOccurrenceMax: 20,
+  baselineWaterFracMax: 0.30,
+  minValidLandScenes: 3,
   deltaBsiResidual: 0.15,
   deltaNdvi: -0.10,
   bsiAbs: 0.30,
@@ -73,12 +77,15 @@ var DATASETS = {
   s1: 'COPERNICUS/S1_GRD',
   dem: 'COPERNICUS/DEM/GLO30',
   landsat: 'LANDSAT/LT05+LE07+LC08+LC09 C02 L2',
-  viirs: 'NOAA/VIIRS/DNB/MONTHLY_V1/VCMSLCFG'
+  viirs: 'NOAA/VIIRS/DNB/MONTHLY_V1/VCMSLCFG',
+  jrcWater: 'JRC/GSW1_4/GlobalSurfaceWater'
 };
 
 var LAND_AOIS = [
   {id: 'zhaoyuan', name: '招远金矿带', bbox: [120.30, 37.25, 120.52, 37.45]},
-  {id: 'laizhou',  name: '莱州金矿带', bbox: [119.85, 37.10, 120.10, 37.30]},
+  {id: 'laizhou',  name: '莱州金矿带', bbox: [119.85, 37.10, 120.18, 37.30]},
+  {id: 'mining_belt', name: '莱州东南—P07 采石群', bbox: [120.15, 37.08, 120.36, 37.21]},
+  {id: 'wulonghe_hills', name: '五龙河丘陵采石区', bbox: [120.58, 36.96, 120.76, 37.08]},
   {id: 'longkou',  name: '龙口沉陷区', bbox: [120.35, 37.55, 120.60, 37.75]},
   {id: 'penglai',  name: '蓬莱采石区', bbox: [120.65, 37.70, 120.90, 37.90]},
   {id: 'qixia',    name: '栖霞矿区',   bbox: [120.70, 37.20, 120.95, 37.40]},
@@ -183,12 +190,39 @@ function s2Collection(aoi, start, end) {
   return s2.linkCollection(cs, ['cs_cdf']);
 }
 
+// ------------------------------------------------- 陆地水体掩膜（v4）
+// 与 scripts/gee/water_masks.py 同口径：JRC occurrence>=20 外扩 1 px，
+// 加上 2022–2024 无云像元中 SCL=6 或 MNDWI>0 占比>=30%（掩膜水体前计算）。
+function baselineWaterFrac(aoi) {
+  var clearBase = s2Collection(aoi, BASELINE_START, BASELINE_END).map(function (img) {
+    var clear = img.select('cs_cdf').gte(TH.csCdf);
+    var mndwi = img.expression('(B3 - B11) / (B3 + B11)', {
+      B3: img.select('B3').multiply(SCALE), B11: img.select('B11').multiply(SCALE)
+    });
+    var isWater = img.select('SCL').eq(6).or(mndwi.gt(TH.landMndwiMax));
+    return isWater.toFloat().updateMask(clear).rename('is_water');
+  });
+  return clearBase.mean().unmask(0).rename('base_water_frac');
+}
+
+function landWaterMask(aoi) {
+  var jrcOccurrence = ee.Image(DATASETS.jrcWater).select('occurrence').unmask(0);
+  var histWater = jrcOccurrence.gte(TH.waterOccurrenceMax).focal_max(1);
+  var baseWater = baselineWaterFrac(aoi);
+  return {
+    baseWater: baseWater,
+    keep: histWater.not().and(baseWater.lt(TH.baselineWaterFracMax))
+  };
+}
+
 // ------------------------------------------------------------- 变化候选
 function scan(aoi, start, end, isRiver) {
   var sclList = isRiver ? TH.riverScl : TH.landScl;
   var mndwiMax = isRiver ? null : TH.landMndwiMax;
+  var water = isRiver ? null : landWaterMask(aoi);
   var indexed = s2Collection(aoi, BASELINE_START, end).map(function (img) {
-    return addIndices(maskByCloudAndScl(img, sclList, mndwiMax));
+    var masked = addIndices(maskByCloudAndScl(img, sclList, mndwiMax));
+    return water ? masked.updateMask(water.keep) : masked;
   });
   var startMonth = ee.Date(start).get('month').getInfo();
   var endMonth = ee.Date(end).get('month').getInfo();
@@ -230,6 +264,8 @@ function scan(aoi, start, end, isRiver) {
     .rename(['BSI', 'NDVI', 'MNDWI', 'NDTI', 'IRON']);
   var targetResidual = targetCond.select('r_bsi').median().rename('r_bsi');
   var targetDNdvi = targetCond.select('d_ndvi').median().rename('d_ndvi');
+  var baseWaterBand = water ? water.baseWater
+    : ee.Image.constant(0).rename('base_water_frac');
   var stats = ee.Image.cat([
     targetStats,
     targetResidual,
@@ -237,10 +273,12 @@ function scan(aoi, start, end, isRiver) {
     baseNdvi.rename('baseline_ndvi'),
     condCount.rename('alarm_scenes'),
     validCount,
-    span
+    span,
+    baseWaterBand
   ]);
   var persistence = condCount.gte(TH.persistenceScenes)
-    .and(span.gte(TH.persistenceSpanDays));
+    .and(span.gte(TH.persistenceSpanDays))
+    .and(validCount.gte(TH.minValidLandScenes));
   // 5×5 开运算剔除碎斑，降低 reduceToVectors 多边形数量。
   var closed = persistence.selfMask().focal_min(2).focal_max(2)
     .focal_max(2).focal_min(2);
@@ -348,6 +386,13 @@ function dynamicWorld(aoi, end) {
   var builtNow = stat(current, 'built', ee.Reducer.percentile([50])).rename('dw_built_p50');
   var cropsPrev = stat(previous, 'crops', ee.Reducer.percentile([50])).rename('crops_prev');
   var recovery = cropsNow.subtract(cropsPrev).clamp(0, 1).rename('dw_recovery');
+  // 水体/消落带证据（N06）：目标期均值抓主体水面，max 抓季节性退水/消落带，
+  // 基线期 water 均值区分历史水库与 2021 年后新挖坑塘，洪水植被抓库尾湿地。
+  var waterNow = stat(current, 'water', ee.Reducer.percentile([50])).rename('dw_water_p50');
+  var waterMax = stat(current, 'water', ee.Reducer.max()).rename('dw_water_max');
+  var waterPrev = stat(previous, 'water', ee.Reducer.percentile([50])).rename('dw_base_water_p50');
+  var floodedNow = stat(current, 'flooded_vegetation', ee.Reducer.percentile([50]))
+    .rename('dw_flooded_veg_p50');
 
   // 目标期季节耕作震荡度（IQR）与裸地单调转化度（前后 12 个月差值）。
   var cropsP75 = stat(current, 'crops', ee.Reducer.percentile([75]));
@@ -373,7 +418,8 @@ function dynamicWorld(aoi, end) {
 
   return ee.Image.cat([
     cropsNow, cropsMax, bareNow, treesNow, builtNow, recovery,
-    cropsIqr, bareShift, validScenes, summerRecovery
+    cropsIqr, bareShift, validScenes, summerRecovery,
+    waterNow, waterMax, waterPrev, floodedNow
   ]);
 }
 
@@ -621,7 +667,7 @@ function exportCollection(collection, name) {
 // 陆地候选改为导出“统计栅格”，绕开 reduceToVectors 的海量多边形内存限制；
 // 本地 scripts/gee_land_raster_to_candidates.py 负责阈值、去碎斑、矢量化与面积过滤。
 // 波段顺序固定：前 9 个波段兼容旧版脚本，valid_dates_count / baseline_ndvi /
-// hist_bare_years / first_bare_year 追加在末尾，由本地按波段描述名解析。
+// hist_bare_years / first_bare_year / base_water_frac 追加在末尾，由本地按波段描述名解析。
 function exportLandRaster(spec) {
   var aoi = rect(spec);
   var res = scan(aoi, TARGET_START, TARGET_END, false);
@@ -639,7 +685,8 @@ function exportLandRaster(spec) {
     res.stats.select('valid_dates_count'),
     res.stats.select('baseline_ndvi'),
     hist.select('hist_bare_years'),
-    hist.select('first_bare_year')
+    hist.select('first_bare_year'),
+    res.stats.select('base_water_frac')
   ]).toFloat();
   Export.image.toDrive({
     image: image,

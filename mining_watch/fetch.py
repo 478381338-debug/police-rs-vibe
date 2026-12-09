@@ -12,22 +12,71 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any, Iterable
 
-import numpy as np
-import rasterio
-from rasterio.enums import Resampling
-from rasterio.transform import Affine
-from rasterio.warp import transform_bounds
-from rasterio.windows import from_bounds
 
-from . import multisource
+def _ascii_ca_bundle() -> str | None:
+    """返回 ASCII 路径的 CA 包。
+
+    Windows 版 GDAL 用 Schannel，遇到含中文的 CA 路径直接报
+    ``failed to open CA file``；而 rasterio 导入时会把
+    ``GDAL_CURL_CA_BUNDLE`` 默认设为 certifi 路径（本仓库在 F:\\警务遥感，
+    必然非 ASCII）。这里先复制一份到 ASCII 临时目录再交给 GDAL。
+    """
+    try:
+        import certifi
+
+        source = Path(certifi.where())
+    except Exception:
+        return None
+    try:
+        str(source).encode("ascii")
+        return str(source)
+    except UnicodeEncodeError:
+        pass
+    for base in (tempfile.gettempdir(), os.environ.get("TEMP"), r"C:\Windows\Temp"):
+        if not base:
+            continue
+        try:
+            str(base).encode("ascii")
+        except UnicodeEncodeError:
+            continue
+        target = Path(base) / "zcode_certs" / "cacert.pem"
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if (not target.is_file()
+                    or target.stat().st_size != source.stat().st_size):
+                shutil.copyfile(source, target)
+            return str(target)
+        except OSError:
+            continue
+    return None
+
+
+_CA_BUNDLE = _ascii_ca_bundle()
+# 必须在 import rasterio 之前落地：rasterio 只在 setdefault 时写这个变量。
+if _CA_BUNDLE:
+    os.environ["GDAL_CURL_CA_BUNDLE"] = _CA_BUNDLE
+else:  # 无可用 CA 文件时交给 Windows 证书库
+    os.environ["GDAL_CURL_CA_BUNDLE"] = ""
+
+import numpy as np  # noqa: E402
+import rasterio  # noqa: E402
+from rasterio.enums import Resampling  # noqa: E402
+from rasterio.transform import Affine  # noqa: E402
+from rasterio.warp import transform_bounds  # noqa: E402
+from rasterio.windows import from_bounds  # noqa: E402
+
+from . import multisource  # noqa: E402
 
 # 逻辑波段 -> 数据源里可能的 asset key（兼容 Earth Search 与 Planetary Computer）
 BAND_KEYS: dict[str, tuple[str, ...]] = {
@@ -65,33 +114,73 @@ _EXTRA_ENV: dict[str, str] = {}
 _REWRITE = False
 
 
-def configure_transport(verbose: bool = True) -> str:
-    """确认 GDAL 能直连 HTTPS；不行就起本地隧道。
+def _system_proxies() -> list[str]:
+    """按 http(s)_proxy 环境变量、WinINet 注册表顺序取可用代理。
 
-    本机 GDAL 的 curl+Schannel 对任意 https 站点都握手失败，而 Python 的
-    OpenSSL 正常。此时让 GDAL 说 http://、由本进程转发到 https:// 上游，
-    数据链路仍是加密的。
+    注意：`urllib.request.getproxies()` 会把任何以 `_proxy` 结尾的环境变量
+    当成代理（本仓的 `POLICE_TRUST_PROXY=0` 就会伪造出 `police_trust`），
+    一旦命中就再也不读注册表。这里只用显式 http/https 键，并补读注册表。
     """
-    global _TUNNEL, _REWRITE
+    found: list[str] = []
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        value = os.environ.get(key)
+        if value and value not in found:
+            found.append(value)
+    getters = []
+    if hasattr(urllib.request, "getproxies_registry"):
+        getters.append(urllib.request.getproxies_registry)
+    getters.append(urllib.request.getproxies_environment)
+    for getter in getters:
+        try:
+            proxies = getter()
+        except Exception:
+            continue
+        for key in ("https", "http"):
+            value = proxies.get(key)
+            if not value or value == "0":
+                continue
+            value = value if "://" in value else f"http://{value}"
+            if value not in found:
+                found.append(value)
+    return found
 
+
+def _probe(extra: dict[str, str]) -> bool:
     import contextlib
     import io
 
-    ok = False
-    buf = io.StringIO()
-    with contextlib.redirect_stderr(buf):  # 屏蔽 rasterio 解码错误产生的噪音
+    env = dict(GDAL_ENV)
+    env.update(extra)
+    env["GDAL_HTTP_TIMEOUT"] = "20"
+    with contextlib.redirect_stderr(io.StringIO()):  # 屏蔽 GBK 报错的解码噪音
         try:
-            with rasterio.Env(**GDAL_ENV, GDAL_HTTP_TIMEOUT="20"):
+            with rasterio.Env(**env):
                 with rasterio.open(_PROBE_COG):
-                    ok = True
+                    return True
         except Exception:
-            ok = False
+            return False
 
-    if ok:
-        msg = "GDAL 直连 HTTPS 正常"
-    else:
-        import os
 
+def configure_transport(verbose: bool = True) -> str:
+    """确认 GDAL 能读 HTTPS COG；按“代理+CA → 直连+CA → 本地隧道”降级。
+
+    代理只对 GDAL 生效，不影响同进程的 STAC JSON 请求；隧道仅在上游仍为
+    HTTPS 时兜底，数据链路始终加密。
+    """
+    global _TUNNEL, _REWRITE
+
+    msg = ""
+    for proxy in _system_proxies():
+        if _probe({"GDAL_HTTP_PROXY": proxy, "GDAL_HTTP_CONNECTTIMEOUT": "8"}):
+            _EXTRA_ENV["GDAL_HTTP_PROXY"] = proxy
+            msg = f"GDAL 走代理 {proxy} 读取 HTTPS COG 正常"
+            break
+    if not msg:
+        for key in ("GDAL_HTTP_PROXY",):
+            _EXTRA_ENV.pop(key, None)
+        if _probe({}):
+            msg = "GDAL 直连 HTTPS 正常"
+    if not msg:
         from .tunnel import HttpsTunnel
 
         _TUNNEL = HttpsTunnel()
@@ -140,6 +229,21 @@ def rfc3339_range(dt_range: str) -> str:
 
 
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_PROXY_OPENER = None
+
+
+def _proxy_opener():
+    """显式代理 opener；默认 opener 会被 `POLICE_TRUST_PROXY` 之类的变量带偏。"""
+    global _PROXY_OPENER
+    if _PROXY_OPENER is None:
+        proxies = _system_proxies()
+        if proxies:
+            mapping = {"http": proxies[0], "https": proxies[0]}
+            _PROXY_OPENER = urllib.request.build_opener(
+                urllib.request.ProxyHandler(mapping))
+        else:
+            _PROXY_OPENER = _DIRECT_OPENER
+    return _PROXY_OPENER
 
 
 def _open_json(req: urllib.request.Request, rounds: int = 4) -> dict[str, Any]:
@@ -151,7 +255,7 @@ def _open_json(req: urllib.request.Request, rounds: int = 4) -> dict[str, Any]:
     last: Exception | None = None
     for r in range(rounds):
         for opener, label in (
-            (urllib.request.build_opener(), "proxy"),
+            (_proxy_opener(), "proxy"),
             (_DIRECT_OPENER, "direct"),
         ):
             try:
@@ -214,6 +318,8 @@ def attach_scale_metadata(item: dict[str, Any]) -> dict[str, Any]:
 
     - `earthsearch:boa_offset_applied=true`：COG 已扣过 BOA_ADD_OFFSET，
       只能乘 0.0001，绝不能再减 1000；
+    - Earth Search `sentinel-2-l2a` 的 COG 实际恒为已扣 offset（实测新
+      S2C 产品会漏掉该 flag，DN 中位数仍在 4080–5000），按资产域名兜底；
     - PB >= 04.00 且供方未应用 offset：`(DN - 1000) / 10000`；
     - PB < 04.00 或 harmonized：`DN / 10000`；
     - 解析不到 PB 且无显式 offset：保留 unknown，读取端走兼容判断并告警。
@@ -223,8 +329,14 @@ def attach_scale_metadata(item: dict[str, Any]) -> dict[str, Any]:
     pb = (props.get("s2:processing_baseline")
           or props.get("processing:version")
           or props.get("eoproduct:processing_baseline"))
+    hrefs = " ".join(str(a.get("href") or "")
+                     for a in (item.get("assets") or {}).values())
+    sentinel_cogs = "sentinel-cogs" in hrefs or "earthsearch:s3_path" in props
     if applied is True or str(applied).lower() == "true":
         scale = multisource.scale_only_scale("earthsearch_boa_offset_applied")
+    elif sentinel_cogs and str(item.get("collection") or "") in (
+            "", "sentinel-2-l2a"):
+        scale = multisource.scale_only_scale("earthsearch_sentinel_cogs")
     else:
         explicit = props.get("s2:boa_add_offset")
         if explicit is None:
@@ -425,7 +537,27 @@ def _read_band(
                         resampling = Resampling.average
                     else:
                         resampling = Resampling.bilinear
-                    native = src.read(1, window=win).astype("float32")
+                    # 目标网格比原生粗时，直接按 out_shape 抽稀读取：GDAL 会走
+                    # COG 内部 overview，只下采样所需的块（10 m→20 m 省约 3/4 流量）。
+                    try:
+                        src_res = abs(float(src.res[0]))
+                    except Exception:
+                        src_res = 0.0
+                    target_res = abs(float(transform.a)) if transform is not None else 0.0
+                    out_h = out_w = None
+                    if src_res and target_res and target_res > src_res * 1.2:
+                        out_h = max(1, int(round(win.height * src_res / target_res)))
+                        out_w = max(1, int(round(win.width * src_res / target_res)))
+                        src_transform = src.window_transform(win) * Affine.scale(
+                            win.width / out_w, win.height / out_h)
+                    if out_h is not None:
+                        native = src.read(
+                            1, window=win, out_shape=(out_h, out_w),
+                            resampling=(Resampling.nearest if band == "scl"
+                                        else Resampling.average),
+                        ).astype("float32")
+                    else:
+                        native = src.read(1, window=win).astype("float32")
             if band == "scl":
                 valid_code = native != 0
                 if nodata is not None:

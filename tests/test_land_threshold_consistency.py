@@ -26,6 +26,9 @@ JS_TO_CONFIG = {
     "landScl": "land_scl",
     "riverScl": "river_scl",
     "landMndwiMax": "land_mndwi_max",
+    "waterOccurrenceMax": "water_occurrence_max",
+    "baselineWaterFracMax": "baseline_water_frac_max",
+    "minValidLandScenes": "min_valid_land_scenes",
     "deltaBsiResidual": "r_bsi_min",
     "deltaNdvi": "d_ndvi_max",
     "bsiAbs": "bsi_min",
@@ -124,6 +127,10 @@ class LandThresholdConsistencyTest(unittest.TestCase):
         self.assertEqual(vec.ALARM_MIN, self.cfg["alarm_min"])
         self.assertEqual(vec.SPAN_MIN, self.cfg["span_min_days"])
         self.assertEqual(vec.CLOSING_KERNEL, self.cfg["closing_kernel"])
+        self.assertEqual(vec.MIN_VALID_LAND_SCENES,
+                         self.cfg["min_valid_land_scenes"])
+        self.assertEqual(vec.BASE_WATER_FRAC_MAX,
+                         self.cfg["baseline_water_frac_max"])
 
     def test_gee_common_thresholds_match_config(self):
         from scripts.gee import gee_common
@@ -139,6 +146,20 @@ class LandThresholdConsistencyTest(unittest.TestCase):
         self.assertEqual(thresholds["persistence_scenes"], self.cfg["alarm_min"])
         self.assertEqual(thresholds["persistence_min_span_days"],
                          self.cfg["span_min_days"])
+        self.assertEqual(thresholds["water_occurrence_max"],
+                         self.cfg["water_occurrence_max"])
+        self.assertEqual(thresholds["baseline_water_frac_max"],
+                         self.cfg["baseline_water_frac_max"])
+        self.assertEqual(thresholds["min_valid_land_scenes"],
+                         self.cfg["min_valid_land_scenes"])
+
+    def test_js_exports_water_mask_bands(self):
+        text = BUNDLE.read_text(encoding="utf-8")
+        self.assertIn("jrcWater", text)
+        self.assertIn("res.stats.select('base_water_frac')", text,
+                      "陆地栅格导出必须包含 base_water_frac 审计波段")
+        self.assertIn("TH.minValidLandScenes", text)
+        self.assertIn("TH.baselineWaterFracMax", text)
 
 
 if __name__ == "__main__":

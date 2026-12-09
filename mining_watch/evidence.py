@@ -399,10 +399,12 @@ def evaluate(scenario_id: str, factors: list[dict], *,
     quality_gate = quality_entries[0] if quality_entries else None
     compliance_observation = any(n["id"] == "N03" and n["strength"] >= 0.67 for n in negative_entries)
     hard_farmland = any(n["id"] == "N02" and n["strength"] >= 1.0 for n in negative_entries)
+    hard_water = any(n["id"] == "N06" and n["strength"] >= 1.0 for n in negative_entries)
     direct_structure = any(
         f["id"] in STRUCTURE_FACTORS and f["strength"] >= 0.67 for f in factor_entries
     )
     farmland_observation = hard_farmland and not direct_structure
+    water_observation = hard_water and not direct_structure
 
     if quality_gate:
         tier = "C" if any(v >= 0.5 for v in family_scores.values()) else "D"
@@ -412,13 +414,16 @@ def evaluate(scenario_id: str, factors: list[dict], *,
         # 强农田负因子且没有坑口/建筑/道路/机械等直接结构证据：
         # 光谱变化优先解释为农事活动，不用软降级继续保留采矿线索。
         tier = "D"
+    elif water_observation:
+        # 强水体负因子且无直接结构证据：先按水体/消落带观察，不派单。
+        tier = "D"
     else:
-        n_down = max((n["strength"] for n in vetoes if n["id"] in {"N01", "N02"}), default=0.0)
+        n_down = max((n["strength"] for n in vetoes if n["id"] in {"N01", "N02", "N06"}), default=0.0)
         if n_down >= 0.67:
             tier = _downgrade(tier, 2 if n_down >= 1.0 else 1, required_ok)
 
     priority = cfg.get("priority", {}).get("base", {}).get(tier, "Q")
-    if quality_gate or compliance_observation or farmland_observation:
+    if quality_gate or compliance_observation or farmland_observation or water_observation:
         priority = "Q"
 
     present = {f["id"] for f in factor_entries}
@@ -455,6 +460,8 @@ def evaluate(scenario_id: str, factors: list[dict], *,
         note += " N03 合法工程/修复成立，转合规观察，不派单。"
     if farmland_observation:
         note += " N02 强农田负因子成立且无直接结构证据，按农田管理负样本处理，不派单。"
+    if water_observation:
+        note += " N06 强水体负因子成立且无直接结构证据，按水体/消落带观察处理，不派单。"
 
     rank = _continuous_rank(scenario, family_scores, factor_entries,
                             raw_props or {}, cfg)
@@ -480,6 +487,7 @@ def evaluate(scenario_id: str, factors: list[dict], *,
             "quality_gate": quality_gate,
             "compliance_observation": compliance_observation,
             "farmland_observation": farmland_observation,
+            "water_observation": water_observation,
             "missing": missing,
             "missing_notes": missing_notes,
             "top_support": support[:5],

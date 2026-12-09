@@ -109,12 +109,22 @@ def bake(region: dict) -> dict:
                  + dem[iy1, ix] * (1 - dx) * dy + dem[iy1, ix1] * dx * dy)
             grid[i, j] = v
 
-    # 轻度平滑，去掉瓦片缝和孤立噪声；保持真实起伏
+    # 轻度平滑，去掉瓦片缝和孤立噪声；保持真实起伏。
+    # 边界改为 edge 外延后再做 valid 卷积，禁止 mode="same" 补零造成成圈下沉。
     k = np.array([1, 2, 3, 2, 1], dtype=np.float32)
     k /= k.sum()
+    pad = (len(k) - 1) // 2
+
+    def smooth_rows(arr):
+        padded = np.pad(arr, ((0, 0), (pad, pad)), mode="edge")
+        return np.apply_along_axis(lambda r: np.convolve(r, k, mode="valid"), 1, padded)
+
+    def smooth_cols(arr):
+        padded = np.pad(arr, ((pad, pad), (0, 0)), mode="edge")
+        return np.apply_along_axis(lambda c: np.convolve(c, k, mode="valid"), 0, padded)
+
     for _ in range(2):
-        grid = np.apply_along_axis(lambda r: np.convolve(r, k, mode="same"), 1, grid)
-        grid = np.apply_along_axis(lambda c: np.convolve(c, k, mode="same"), 0, grid)
+        grid = smooth_cols(smooth_rows(grid))
 
     return {
         "name": region["name"],

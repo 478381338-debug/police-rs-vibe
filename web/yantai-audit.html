@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>主动查漏 · 遥感预警盲审</title>
+<link rel="icon" type="image/png" href="/assets/police-badge-160.png">
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/yantai-audit.css?v=20261209b">
+</head>
+<body>
+<header class="aa-header">
+  <div class="aa-brand">
+    <img src="/assets/police-badge-learning.png" alt="中国人民警察警徽">
+    <div>
+      <h1>主动查漏</h1>
+      <p>有效未告警范围 · 固定抽样框 · 独立盲审</p>
+    </div>
+  </div>
+  <div class="aa-head-tools">
+    <label class="aa-pick">
+      审计批次
+      <select id="aa-audit-select"><option value="">加载中…</option></select>
+    </label>
+    <button type="button" class="aa-btn primary" id="aa-create-open">新建审计</button>
+    <button type="button" class="aa-btn" id="aa-design-toggle">评估视图</button>
+    <a class="aa-btn ghost" href="/yantai">返回烟台预警</a>
+  </div>
+</header>
+
+<main class="aa-shell">
+  <aside class="aa-side">
+    <section class="aa-card" id="aa-meta">
+      <p class="aa-empty">选择或新建一个审计批次。</p>
+    </section>
+    <section class="aa-card">
+      <h2>进度</h2>
+      <div id="aa-progress" class="aa-kv"><p class="aa-empty">—</p></div>
+    </section>
+    <section class="aa-card" id="aa-metrics-card" hidden>
+      <h2>分组指标</h2>
+      <div id="aa-metrics"></div>
+      <p class="aa-note">每百人时按已回收工时计；重叠单元在各组扣相同工时；数据缺口不计算法漏检。</p>
+    </section>
+    <section class="aa-card">
+      <h2>盲审规则</h2>
+      <ul class="aa-rules">
+        <li>只判读两期影像，不显示分组、分数与模型理由。</li>
+        <li>确认线索必须填写 <code>occurrence_id</code> 与原因码。</li>
+        <li>同一扰动跨单元按 occurrence_id 去重，分子只记一次。</li>
+        <li>两名复核员结论不一致时进入第三人裁决。</li>
+      </ul>
+    </section>
+  </aside>
+
+  <section class="aa-main">
+    <div id="aa-map" class="aa-map" aria-label="审计单元分布"></div>
+    <div class="aa-list-head">
+      <h2 id="aa-list-title">复核队列</h2>
+      <span id="aa-list-count" class="aa-chip">0 单元</span>
+    </div>
+    <div id="aa-units" class="aa-units">
+      <p class="aa-empty">暂无单元。</p>
+    </div>
+  </section>
+</main>
+
+<div class="aa-modal" id="aa-review-modal" hidden>
+  <div class="aa-modal-box" role="dialog" aria-modal="true" aria-labelledby="aa-review-title">
+    <header>
+      <h2 id="aa-review-title">单元复核</h2>
+      <button type="button" class="aa-close" data-close="aa-review-modal">×</button>
+    </header>
+    <div id="aa-review-body"></div>
+  </div>
+</div>
+
+<div class="aa-modal" id="aa-create-modal" hidden>
+  <div class="aa-modal-box" role="dialog" aria-modal="true" aria-labelledby="aa-create-title">
+    <header>
+      <h2 id="aa-create-title">新建查漏审计</h2>
+      <button type="button" class="aa-close" data-close="aa-create-modal">×</button>
+    </header>
+    <form id="aa-create-form" class="aa-form">
+      <label>发布批次 <input name="release_id" placeholder="留空取当前生效批次"></label>
+      <label>范围
+        <select name="aoi">
+          <option value="all">矿带 verified + P07 双期</option>
+          <option value="mining_belt">仅矿带 verified</option>
+          <option value="p07">仅 P07 双期</option>
+        </select>
+      </label>
+      <div class="aa-form-row">
+        <label>每组单元 <input name="units_per_group" type="number" min="1" max="50" value="10"></label>
+        <label>工时预算（分钟） <input name="budget_minutes" type="number" min="10" max="1440" value="120"></label>
+      </div>
+      <label>随机种子 <input name="seed" type="number" min="0" value="20261209"></label>
+      <label class="aa-check"><input name="use_agentarts" type="checkbox"> 请求 AgentArts；失败自动回退本地规则</label>
+      <p class="aa-note">创建后抽样框、掩膜摘要、规则版本和网格版本固定；同配置重复提交返回同一批次。</p>
+      <div class="aa-form-actions">
+        <button type="submit" class="aa-btn primary">冻结并抽样</button>
+        <button type="button" class="aa-btn" data-close="aa-create-modal">取消</button>
+      </div>
+      <p id="aa-create-error" class="aa-error" hidden></p>
+    </form>
+  </div>
+</div>
+
+<script src="/vendor/leaflet/leaflet.js"></script>
+<script src="/static/yantai-audit.js?v=20261209d"></script>
+</body>
+</html>

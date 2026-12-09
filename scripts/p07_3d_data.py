@@ -117,19 +117,23 @@ def clip_dem(src_path: Path) -> Path:
         dst_nodata=np.nan,
         resampling=Resampling.bilinear,
     )
-    dem = np.where(np.isfinite(dem), dem, np.nanmin(dem))
+    # 保留 NoData=-9999，不再用全区最低值填洞（会把边缘无观测伪装成洼地）
+    dem = np.where(np.isfinite(dem), dem, -9999.0)
+    valid = dem != -9999.0
     with rasterio.open(
         out_tif, "w", driver="GTiff", height=height, width=width, count=1,
         dtype="float32", crs=dst_crs, transform=transform, nodata=-9999,
         compress="deflate",
     ) as dst:
         dst.write(dem.astype(np.float32), 1)
-    log(f"DEM 裁剪: {width}x{height} @30m  UTM51N  高程 {dem.min():.1f}~{dem.max():.1f} m")
+    log(f"DEM 裁剪: {width}x{height} @30m  UTM51N  高程 "
+        f"{dem[valid].min():.1f}~{dem[valid].max():.1f} m  有效 {int(valid.sum())}")
 
     # 供 Blender 读取的降采样网格（保持 30 m 全分辨率，512 上限以防过大）
     step = max(1, int(math.ceil(max(width, height) / 1024)))
     grid = dem[::step, ::step]
     gh, gw = grid.shape
+    grid_valid = grid != -9999.0
     meta = {
         "aoi_wgs84": [WEST, SOUTH, EAST, NORTH],
         "crs": "EPSG:32651",
@@ -137,8 +141,9 @@ def clip_dem(src_path: Path) -> Path:
         "width": gw,
         "height": gh,
         "step_m": 30.0 * step,
-        "elev_min": float(np.nanmin(grid)),
-        "elev_max": float(np.nanmax(grid)),
+        "nodata": -9999.0,
+        "elev_min": float(grid[grid_valid].min()) if grid_valid.any() else None,
+        "elev_max": float(grid[grid_valid].max()) if grid_valid.any() else None,
         "grid": np.round(grid, 1).tolist(),
     }
     # array_bounds 返回 (west, south, east, north)

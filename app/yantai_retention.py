@@ -341,6 +341,48 @@ def _deregister_runs(base: Path, removed: set[str]) -> None:
         pass
 
 
+def _gscloud_has_pending(directory: Path) -> bool:
+    """待判读/草稿/已复核未提交的批次不能删，否则人工复核链路断链。"""
+    try:
+        from mining_watch import highres_state
+
+        state = highres_state.read(directory)
+    except Exception:  # noqa: BLE001
+        return False
+    items = state.get("items") or {}
+    if not items:
+        return False
+    return any(str(item.get("status")) not in ("committed_l7", "fused_published")
+               for item in items.values())
+
+
+def _prune_gscloud_heavy(section: dict, now: datetime, dry_run: bool) -> dict:
+    """批次已提交且超过 14 天：只删 ortho/fused 大文件，保留 patches/manifest/因子。"""
+    ttl = _env_int("YANTAI_GSCLOUD_HEAVY_TTL_DAYS", 14, 1, 3650)
+    base = Path(PLATFORM_BASES.get("gscloud") or config.DATA / "yantai_gscloud")
+    out: dict[str, Any] = {"ttl_days": ttl, "deleted": [], "kept": []}
+    if not base.is_dir():
+        return out
+    for directory in sorted(base.iterdir()):
+        if not directory.is_dir() or not (directory / "manifest.json").is_file():
+            continue
+        if _gscloud_has_pending(directory):
+            section["skipped"].append(f"保护待复核批次：{directory}")
+            out["kept"].append(directory.name)
+            continue
+        if _age_days(directory, now) <= ttl:
+            continue
+        for name in ("ortho", "fused"):
+            target = directory / name
+            if not target.is_dir():
+                continue
+            size = _tree_size(target)
+            _delete(target, dry_run=dry_run, section=section)
+            out["deleted"].append({"run_id": directory.name, "path": name,
+                                   "bytes": size})
+    return out
+
+
 def _prune_platform_runs(section: dict, now: datetime, dry_run: bool) -> dict:
     keep = _env_int("YANTAI_KEEP_PLATFORM_RUNS", 5, 1, 100)
     ttl = _env_int("YANTAI_PLATFORM_TTL_DAYS", 30, 1, 3650)
@@ -362,6 +404,9 @@ def _prune_platform_runs(section: dict, now: datetime, dry_run: bool) -> dict:
             name = directory.name
             if "plan" in name or "queue" in name:
                 section["skipped"].append(f"保护计划目录：{directory}")
+                continue
+            if platform == "gscloud" and _gscloud_has_pending(directory):
+                section["skipped"].append(f"保护待复核高分批次：{directory}")
                 continue
             status = _platform_status(directory)
             if status == "failed":
@@ -629,9 +674,33 @@ def _prune_warning_db(section: dict, now: datetime, dry_run: bool) -> dict:
 
 
 # ------------------------------------------------------------------- 总入口
+def _prune_sync_spool(section: dict, now: datetime, dry_run: bool) -> dict:
+    """交付暂存按 ACK 与引用回收；预览模式只列候选。"""
+    try:
+        from app import yantai_sync
+    except Exception as exc:  # noqa: BLE001
+        section["errors"].append(f"同步账本不可用：{exc}")
+        return {}
+    report = yantai_sync.prune_spool(dry_run=True, now=now)
+    changed = False
+    if not dry_run:
+        executed = yantai_sync.prune_spool(dry_run=False, now=now)
+        changed = bool(executed.get("deleted"))
+        report = executed
+    for path in report.get("deleted") or []:
+        if changed:
+            section["deleted"].append(path)
+    return report
+
+
 def run_all(*, dry_run: bool = True, include_db: bool = True,
             now: datetime | None = None) -> dict:
     moment = now or _now()
+    mode = os.environ.get("YANTAI_RETENTION_MODE", "execute") \
+        .strip().lower()
+    preview = mode == "preview"
+    if preview and not dry_run:
+        dry_run = True
     sections: dict[str, dict] = {}
 
     def _run(name: str, func: Callable[[dict], dict]) -> None:
@@ -646,11 +715,14 @@ def run_all(*, dry_run: bool = True, include_db: bool = True,
     _run("layers", lambda s: _prune_layers(s, moment, dry_run))
     _run("layer_runs", lambda s: _prune_layer_runs(s, moment, dry_run))
     _run("platform_runs", lambda s: _prune_platform_runs(s, moment, dry_run))
+    _run("gscloud_heavy", lambda s: _prune_gscloud_heavy(s, moment, dry_run))
     _run("inbox_batches", lambda s: _prune_inbox_batches(s, moment, dry_run))
     _run("river_runs", lambda s: _prune_river_runs(s, moment, dry_run))
     _run("caches", lambda s: _prune_caches(s, moment, dry_run))
     _run("logs", lambda s: _prune_logs(s, moment, dry_run))
-    if include_db:
+    _run("sync_spool", lambda s: _prune_sync_spool(s, moment, dry_run))
+    if include_db and os.environ.get(
+            "YANTAI_RETENTION_DISABLE_WARNING_DB", "0") not in {"1", "true"}:
         _run("warning_db", lambda s: _prune_warning_db(s, moment, dry_run))
 
     deleted = sum(len(section.get("deleted") or []) for section in sections.values())
@@ -661,6 +733,7 @@ def run_all(*, dry_run: bool = True, include_db: bool = True,
         "status": "ok",
         "at": moment.isoformat(timespec="seconds"),
         "dry_run": bool(dry_run),
+        "preview_mode": preview,
         "deleted_count": deleted,
         "freed_bytes": freed,
         "errors": errors,

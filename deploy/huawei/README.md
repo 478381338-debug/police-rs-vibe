@@ -123,3 +123,65 @@ systemctl list-timers 'yantai-nrt-*'
 
 产物：`data/yantai_releases/<run_id>/` 与 `data/yantai_releases/LATEST.json`；
 状态：`GET /api/yantai/releases`、`GET /api/data-status` 的 `yantai_nrt` 块。
+
+## 10. LTS 结构化日志与凭据轮换
+
+应用在 `app/agent_orchestrator.py` 与 `app/yantai_api.py` 输出单行 JSON 到 stdout，
+字段仅含 `agent_run_id`、`event_id`、`source_run_id`、`execution_env`、`gate`、
+`latency_ms`、`blocked_reason` 等白名单项，不写聊天正文、凭据或个人信息。
+示例：
+
+```json
+{"event":"event_assist","ts":"2026-12-07T08:00:00+00:00","agent_run_id":"...","event_id":"YT-E-2026-001","source_run_id":"yt-nrt-20261207-125935-layers-7642","execution_env":"agentarts_runtime","gate":"exclude","latency_ms":12345,"role":"reviewer","tool_count":5}
+```
+
+- ECS 上的 ICAgent 采集 systemd 标准输出到 LTS，按 `agent_run_id` 或 `event_id` 检索整条链路。
+- 配置 4 类告警：鉴权/欠费异常、`unverified` 来源不匹配升高、云端 P95 超阈、日调用量达预算 80%。
+- 凭据只放在 `/etc/police-web.env`（`chmod 600`），由运维经华为云 CSMS 按周期注入并轮换；
+  轮换后重启 `police-web` 并复查 `GET /api/health/ready`。
+- `/assist` 另有每用户 6 次/分钟、全局 20 次/分钟与日预算熔断；
+  超限返回 429 并写 `event_assist_blocked` 日志，人工研判、建案与复核不受影响。
+
+## 11. 增量同步服务（2026-12-09 上线）
+
+云端唯一发布方继续由 `yantai-nrt-*.timer` 产出不可变版本；Windows 只拉轻量结果，
+校验落盘后回 ACK。控制面独立于案件 Web、站点口令和案件会话。
+
+- 服务：`yantai-sync.service`，仅监听 `127.0.0.1:8090`，只挂 `/api/sync/v1` 路由。
+- 入口：当前环境没有 Nginx，用 Tailscale Funnel 暴露
+  `https://<主机>.<tailnet>.ts.net/api/sync`。Funnel 会剥掉挂载前缀，
+  因此 Windows 客户端的 `--base-url` 必须写成 `https://<主机>/api/sync`。
+- 账本：`instance/yantai_sync.db`（SQLite WAL）；交付暂存：
+  `data/yantai_sync/spool/<channel>/<run_id>/<manifest_sha256>/`；基线：
+  `data/yantai_sync/baselines/`。三者必须归 `admin` 所有，否则 500。
+- 环境：`/etc/police-sync.env`（`chmod 600`）与 `/etc/police-web.env` 都需
+  `YANTAI_SYNC_ENABLED=1`；试点期两个文件都设 `YANTAI_RETENTION_MODE=preview`
+  和 `YANTAI_RETENTION_DISABLE_WARNING_DB=1`。
+
+```bash
+# 服务与路由
+sudo cp deploy/huawei/yantai-sync.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now yantai-sync
+sudo tailscale funnel --bg --set-path /api/sync http://127.0.0.1:8090
+
+# 通道初始化、补登记生效版本、签发设备（以 admin 身份执行，勿用 sudo 产生 root 属主）
+set -a; . /etc/police-sync.env; set +a
+./venv/bin/python scripts/yantai_sync_admin.py init-channel
+./venv/bin/python scripts/yantai_sync_admin.py backfill
+./venv/bin/python scripts/yantai_sync_admin.py add-device --client-id yt-win-01 --days 90
+./venv/bin/python scripts/yantai_sync_admin.py status
+./venv/bin/python scripts/yantai_sync_admin.py prune-spool          # 默认预览
+```
+
+Windows 端（管理员 PowerShell）：
+
+```powershell
+.\scripts\install_yantai_sync_task.ps1 `
+  -BaseUrl https://<主机>/api/sync -Root D:\PoliceRS\yantai_sync `
+  -Python F:\警务遥感\.venv\Scripts\python.exe `
+  -Token '<credential_id>.<secret>' -Credential (Get-Credential)
+```
+
+令牌用 DPAPI(CurrentUser) 加密；任务用 `LogonType Password` 注册（不要用 S4U）。
+客户端默认直连，`--proxy system` 才走系统代理。验收记录见
+[实施状态](../docs/烟台云端增量同步实施状态-20261209.md)。

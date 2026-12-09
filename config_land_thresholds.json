@@ -1,12 +1,15 @@
 {
-  "version": 3,
-  "updated": "2026-12-07",
-  "profile": "gee_land_raster_v3",
+  "version": 4,
+  "updated": "2026-12-09",
+  "profile": "gee_land_raster_v4",
   "pixel_size_m": 20,
   "cs_cdf_min": 0.60,
-  "land_scl": [4, 5, 7],
+  "land_scl": [4, 5],
   "river_scl": [4, 5, 6, 7],
   "land_mndwi_max": 0.0,
+  "water_occurrence_max": 20,
+  "baseline_water_frac_max": 0.30,
+  "min_valid_land_scenes": 3,
   "r_bsi_min": 0.15,
   "bsi_min": 0.30,
   "d_ndvi_max": -0.10,
@@ -36,7 +39,8 @@
     "valid_dates_count",
     "baseline_ndvi",
     "hist_bare_years",
-    "first_bare_year"
+    "first_bare_year",
+    "base_water_frac"
   ],
   "notes": {
     "single_source_of_truth": "陆地统计口径唯一权威表：scripts/gee/code_editor_yantai_bundle.js 的 TH 常量、scripts/gee_land_raster_to_candidates.py、scripts/gee/gee_common.py 必须与本文件逐项一致，由 tests/test_land_threshold_consistency.py 强制校验。",
@@ -47,6 +51,7 @@
     "rolling_window": "方案二 D1：目标期改为 TARGET_END 往前 window_days 天的滚动短窗（60/90 二选一，默认 90）。target_start 仅作为旧版固定窗口的兼容回退值；实际窗口以 manifest_gee.geojson 的 target_start/target_end 为准。",
     "history_bands": "hist_bare_years = 2022–2024 年逐年夏季合成 BSI ≥ history_bsi_min 的年数（0–3）；first_bare_year = 该三年内首次裸地年份，无裸地写 null。两波段只做软属性，不参与硬过滤。",
     "disturbance_class": "由 hist_bare_years 派生：>=2 → historical_persistent（历史持续迹地）；0 → new_recent（新近扰动）；1 → recent_intermittent（间断）。",
-    "history": "2026-12-06 之前实际执行口径为 R_BSI=0.15 / BSI=0.30 / ALARM=3 / SPAN=15 / 3x3 closing，与文档 0.12/0.25/2/2000 m2 冲突；已按实际执行口径收敛并取消闭运算。2026-12-07 按方案二 D1 增加 60/90 天滚动窗口与 hist_bare_years/first_bare_year，版本升到 v3。"
+    "water_masks": "v4 源头水体掩膜：land_scl 移除 SCL=7；JRC occurrence>=water_occurrence_max 外扩 1 px 视为常年/季节水体；2022–2024 基线无云像元中 SCL=6 或 MNDWI>land_mndwi_max 占比>=baseline_water_frac_max 的像元屏蔽；90 天窗内有效陆地观测<min_valid_land_scenes 的像元不进入候选。仅作用于陆地通道，河道 river_scl 不变。",
+    "history": "2026-12-06 之前实际执行口径为 R_BSI=0.15 / BSI=0.30 / ALARM=3 / SPAN=15 / 3x3 closing，与文档 0.12/0.25/2/2000 m2 冲突；已按实际执行口径收敛并取消闭运算。2026-12-07 按方案二 D1 增加 60/90 天滚动窗口与 hist_bare_years/first_bare_year，版本升到 v3。2026-12-09 按水库/水面误报治理方案升到 v4：land_scl=[4,5]、JRC+基线水体频率掩膜、min_valid_land_scenes，并新增 base_water_frac 审计波段。"
   }
 }

@@ -44,6 +44,8 @@ negatives:
   N01: {name: "物候解释", downgrade_at: 0.67, reject_at: 1.0}
   N02: {name: "农田管理", downgrade_at: 0.67, reject_at: 1.0, note: "不硬删除"}
   N03: {name: "合法工程/修复", downgrade_at: 0.67, note: "有文件→合规观察"}
+  N05: {name: "高分目视排除", downgrade_at: 0.67, note: "高分复核 excluded；仅降权排序，不改人工处置态"}
+  N06: {name: "水体/消落带/库塘", downgrade_at: 0.67, reject_at: 1.0, note: "不硬删除；无直接结构证据时转水体观察并降为 Q"}
 
 quality:
   Q01: {name: "观测质量", rule: "valid_frac<0.8 或 cloud>30% 或 registration>1px 或 snow"}

@@ -188,7 +188,12 @@ def main() -> None:
         d_ngi = (z["ngi_now"] - z["ngi_base"]) if ("ngi_now" in z and "ngi_base" in z) else None
         if src_summary.get("items"):
             ITEMS.update(src_summary["items"])
-        dates = src_summary.get("dates") or {"now": item_date(ITEMS["now"]), "base": item_date(ITEMS["base"])}
+        # 旧 summary 的 dates 可能把整景产品 ID 写进 base；统一回落为 YYYY-MM-DD
+        raw_dates = src_summary.get("dates") or {}
+        dates = {
+            "now": item_date(raw_dates.get("now") or "") or item_date(ITEMS["now"]),
+            "base": item_date(raw_dates.get("base") or "") or item_date(ITEMS["base"]),
+        }
         now_cloud = src_summary.get("now_cloud_pct")
         print(f"reprocess npz={npz_path} ({width}x{height} @10m)", flush=True)
     else:

@@ -8,7 +8,10 @@
 字段口径：
 - L2：`dw_crops_p50/dw_bare_p50/dw_trees_p50/dw_built_p50` 为目标期时间均值
   的对象中位数；`dw_crops_max` 为逐像元时间最大值的对象中位数；
-  `dw_recovery = target_crops_p50 - baseline_crops_p50`（概率差，非面积）。
+  `dw_recovery = target_crops_p50 - baseline_crops_p50`（概率差，非面积）；
+  `dw_water_p50/dw_water_max` 为目标期水体概率均值/最大值，
+  `dw_base_water_p50` 为基线期水体概率均值，`dw_flooded_veg_p50` 为目标期
+  洪水植被概率均值（识别水库库尾湿地/消落带）。
 - L3：`ae_cosine_dist = 1 - mean(cos(2025 单位向量, 2024 单位向量))`；
   同时导出 `ae_00..ae_63` 目标年对象均值，供后续原型库使用。
 - L5：`slope_deg`、`tpi`（DEM 减 300 m 邻域均值）、`roughness`（3×3 DEM 标准差）。
@@ -79,6 +82,11 @@ def add_dynamic_world(ee, fc, region, target: tuple[str, str],
         target_max.select("crops").rename("dw_crops_max"),
         target_mean.select("crops").subtract(
             base_mean.select("crops")).rename("dw_recovery"),
+        target_mean.select("water").rename("dw_water_p50"),
+        target_max.select("water").rename("dw_water_max"),
+        base_mean.select("water").rename("dw_base_water_p50"),
+        target_mean.select("flooded_vegetation").rename(
+            "dw_flooded_veg_p50"),
     ])
     return stack.reduceRegions(
         collection=fc, reducer=ee.Reducer.median(), scale=30, tileScale=8)

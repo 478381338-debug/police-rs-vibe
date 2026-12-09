@@ -403,6 +403,10 @@ def _validate_insar(payload: Any, manifest: dict, errors: list[str]) -> None:
             errors.append(f"InSAR {eid}: 单位必须是 mm 或 mm/yr，收到 {item_unit!r}")
 
 
+HR_FACTOR_IDS = {"F02", "F04", "F05", "F06", "F07", "F13"}
+HR_DOMAINS = {"mining", "river"}
+
+
 def _validate_hr(payload: Any, errors: list[str], warnings: list[str]) -> None:
     if not isinstance(payload, dict):
         errors.append("hr_factors.json 必须是 JSON 对象")
@@ -419,6 +423,16 @@ def _validate_hr(payload: Any, errors: list[str], warnings: list[str]) -> None:
         capture = str(item.get("capture_date") or "").strip()
         if not DATE_RE.match(capture):
             errors.append(f"高分 {event_id}: 缺少精确拍摄日期 capture_date（YYYY-MM-DD）")
+        capture_before = str(item.get("capture_date_before") or "").strip()
+        if capture_before:
+            if not DATE_RE.match(capture_before):
+                errors.append(f"高分 {event_id}: capture_date_before 必须是 YYYY-MM-DD")
+            elif DATE_RE.match(capture) and capture_before > capture:
+                errors.append(f"高分 {event_id}: capture_date_before={capture_before} "
+                              f"晚于 capture_date={capture}")
+        domain = str(item.get("domain") or "mining").strip().lower()
+        if domain not in HR_DOMAINS:
+            errors.append(f"高分 {event_id}: domain 只能是 mining/river，收到 {domain!r}")
         try:
             gsd = float(item.get("sensor_gsd_m"))
         except (TypeError, ValueError):
@@ -426,16 +440,46 @@ def _validate_hr(payload: Any, errors: list[str], warnings: list[str]) -> None:
             gsd = None
         if gsd is not None and gsd <= 0:
             errors.append(f"高分 {event_id}: sensor_gsd_m 必须 >0")
-        for factor in item.get("factors") or []:
-            if str(factor.get("id") or "").upper() == "F07":
+        factors = item.get("factors") or []
+        if not isinstance(factors, list):
+            errors.append(f"高分 {event_id}: factors 必须是数组")
+            factors = []
+        reviewer_item = str(item.get("reviewer") or "").strip()
+        for factor in factors:
+            if not isinstance(factor, dict):
+                errors.append(f"高分 {event_id}: 因子必须是对象")
+                continue
+            fid = str(factor.get("id") or "").upper()
+            if fid not in HR_FACTOR_IDS:
+                errors.append(f"高分 {event_id}: 不支持的因子 {fid!r}（仅 "
+                              f"{'/'.join(sorted(HR_FACTOR_IDS))}）")
+            if factor.get("is_preannotation"):
+                errors.append(f"高分 {event_id}: {fid} 标记为机器预标注，"
+                              "必须人工确认后才能入槽")
+            if not str(factor.get("reviewer") or "").strip() and not reviewer_item:
+                errors.append(f"高分 {event_id}: {fid} 缺少 reviewer（人工判读责任人）")
+            if fid == "F07":
                 if gsd is None or gsd > 1.0:
                     errors.append(f"高分 {event_id}: F07 仅在 sensor_gsd_m<=1.0 时有效")
+        quality = item.get("quality")
+        if quality is not None and not isinstance(quality, list):
+            errors.append(f"高分 {event_id}: quality 必须是数组")
+            quality = None
         if item.get("registration_error_px") is not None:
             try:
-                if float(item["registration_error_px"]) > 1.0:
-                    warnings.append(f"高分 {event_id}: 配准误差 >1 px，应标 Q01")
+                reg = float(item["registration_error_px"])
             except (TypeError, ValueError):
                 warnings.append(f"高分 {event_id}: 配准误差不是数值")
+                reg = None
+            if reg is not None and reg > 1.0:
+                ids = {str(q.get("id") or "").upper()
+                       for q in (quality or []) if isinstance(q, dict)}
+                if "Q01" not in ids:
+                    item["quality"] = list(quality or []) + [{
+                        "id": "Q01", "strength": 1.0,
+                        "note": f"配准误差 {reg:.2f} px > 1.0，高分因子降权",
+                    }]
+                    warnings.append(f"高分 {event_id}: 配准误差 >1 px，已自动补 Q01")
 
 
 def _validate_viirs(payload: Any, errors: list[str]) -> None:
@@ -581,8 +625,10 @@ def pre_gate(slot_id: str, files: dict[str, Path], *, manifest: dict | None = No
 
     for name, path in canonical.items():
         if name.startswith("patches/"):
-            if path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".tif", ".tiff"):
-                errors.append(f"{name}: 高分切片只接受 PNG/JPEG/TIFF")
+            lower_name = name.lower()
+            if (path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".tif", ".tiff")
+                    and not lower_name.endswith("/meta.json")):
+                errors.append(f"{name}: 高分切片只接受 PNG/JPEG/TIFF 或 meta.json")
             continue
         if name.endswith(".json") or name.endswith(".geojson"):
             data = _read_json(path, None)
@@ -715,8 +761,11 @@ def prune_versions(slot_id: str, keep: int | None = None, *,
             counted += 1
         deleted: list[str] = []
         errors: list[str] = []
+        preview = os.environ.get("YANTAI_RETENTION_MODE", "execute") \
+            .strip().lower() == "preview"
+        candidates = [d.name for d in dirs if d not in kept]
         for directory in dirs:
-            if directory in kept:
+            if preview or directory in kept:
                 continue
             try:
                 # 双保险：只允许删除槽位目录的直接子目录。
@@ -727,7 +776,8 @@ def prune_versions(slot_id: str, keep: int | None = None, *,
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{directory.name}: {exc}")
         result = {"slot": slot_id, "kept": [p.name for p in kept],
-                  "deleted": deleted, "errors": errors, "keep": limit,
+                  "deleted": deleted, "candidates": candidates,
+                  "preview": preview, "errors": errors, "keep": limit,
                   "pinned": sorted(name for name in pinned
                                    if (base / name).is_dir()),
                   "protected": sorted(protected)}

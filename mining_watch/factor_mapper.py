@@ -35,6 +35,20 @@ VIIRS_RING_LIGHT_MAX = 10.0
 INSAR_COHERENCE_MIN = 0.35
 HIGHRES_REGISTRATION_MAX_PX = 1.0
 
+# N06 水体/消落带判定（派生阈值，不是新的检测阈值）。
+WATER_HARD_P50 = 0.40
+WATER_HARD_BASE = 0.40
+WATER_HARD_BASE_FRAC = 0.30
+WATER_DRAWDOWN_MAX = 0.60
+WATER_DRAWDOWN_SLOPE = 2.0
+WATER_LEGACY_RESIDUAL_MAX = 0.25
+WATER_LEGACY_SLOPE = 1.0
+WATER_SOFT_P50 = 0.20
+WATER_SOFT_MAX = 0.50
+WATER_SOFT_WET_SUM = 0.35
+WATER_SLOPE_EXEMPT = 8.0
+WATER_SLOPE_CAP = 0.33
+
 
 def _num(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
@@ -391,6 +405,17 @@ def _f13_history(props: dict, factors: list[dict]) -> None:
 
 
 def _negatives(props: dict, negatives: list[dict]) -> None:
+    # N05 高分目视排除：人工看过亚米/2 m 影像后判为误报，仅降权不覆写处置态。
+    highres_label = str(props.get("highres_label") or "").strip().lower()
+    if highres_label == "excluded":
+        negatives.append({
+            "id": "N05",
+            "strength": 0.67,
+            "note": ("高分目视复核已排除"
+                     + (f"（{props.get('highres_reason_code')}）"
+                        if props.get("highres_reason_code") else "")
+                     + "；只降排序分，人工处置态不变"),
+        })
     # N01 物候：夏季返绿 / 动态地类恢复概率高 / 农事节律成立。
     phenology = str(props.get("phenology_class") or "") == "green_summer"
     recovery = _num(props.get("dw_recovery"))
@@ -456,6 +481,66 @@ def _negatives(props: dict, negatives: list[dict]) -> None:
             "id": "N02",
             "strength": strength,
             "note": note + "；软降权，不硬删除",
+        })
+
+    # N06 水体/消落带/库塘：只作用于非河道候选，河道采砂/水色异常逻辑零改动。
+    if (str(props.get("channel") or "") == "river"
+            or str(props.get("layer") or "") == "river_candidate"):
+        return
+    water_p50 = _num(props.get("dw_water_p50"))
+    water_max = _num(props.get("dw_water_max"))
+    base_water = _num(props.get("dw_base_water_p50"))
+    base_frac = _num(props.get("base_water_frac"))
+    flooded = _num(props.get("dw_flooded_veg_p50"))
+    water_slope = _num(props.get("slope_deg"))
+    tpi = _num(props.get("tpi"))
+    hard_notes: list[str] = []
+    soft_notes: list[str] = []
+    if water_p50 is not None and water_p50 >= WATER_HARD_P50:
+        hard_notes.append(f"目标期 Dynamic World 水体概率 p50={water_p50:.2f}")
+    if base_water is not None and base_water >= WATER_HARD_BASE:
+        hard_notes.append(f"基线期水体概率 p50={base_water:.2f}")
+    if base_frac is not None and base_frac >= WATER_HARD_BASE_FRAC:
+        hard_notes.append(f"2022–2024 基线水体频率 {base_frac:.2f}")
+    if (water_max is not None and water_max >= WATER_DRAWDOWN_MAX
+            and water_slope is not None and water_slope <= WATER_DRAWDOWN_SLOPE
+            and tpi is not None and tpi <= 0.0):
+        hard_notes.append(
+            f"消落带组合：水体 max={water_max:.2f}、坡度 {water_slope:.1f}°、TPI {tpi:.2f}")
+    legacy_note = ""
+    if not hard_notes and water_p50 is None:
+        classes = [_num(props.get(key)) for key in
+                   ("dw_crops_p50", "dw_bare_p50", "dw_trees_p50", "dw_built_p50")]
+        if (all(value is not None for value in classes)
+                and sum(classes) < WATER_LEGACY_RESIDUAL_MAX
+                and water_slope is not None and water_slope <= WATER_LEGACY_SLOPE
+                and tpi is not None and tpi < 0.0):
+            legacy_note = (f"旧版 L2 兼容推断：四类残余合计 {sum(classes):.3f}<"
+                           f"{WATER_LEGACY_RESIDUAL_MAX:g}、坡度 {water_slope:.1f}°、"
+                           f"TPI {tpi:.2f}，平洼地形非采矿四类")
+    if not hard_notes and not legacy_note:
+        if water_p50 is not None and WATER_SOFT_P50 <= water_p50 < WATER_HARD_P50:
+            soft_notes.append(f"目标期水体概率 p50={water_p50:.2f}")
+        if water_max is not None and water_max >= WATER_SOFT_MAX:
+            soft_notes.append(f"目标期水体概率 max={water_max:.2f}（季节性）")
+        if (water_p50 is not None and flooded is not None
+                and water_p50 + flooded >= WATER_SOFT_WET_SUM):
+            soft_notes.append(
+                f"水体+洪水植被合计 {water_p50 + flooded:.2f}")
+    strength = 1.0 if (hard_notes or legacy_note) else (0.67 if soft_notes else None)
+    if strength is not None:
+        if legacy_note:
+            note = legacy_note + "：仅用于旧版 L2 立即止血，需重采 L2 复核"
+        else:
+            note = "；".join(hard_notes or soft_notes)
+        if water_slope is not None and water_slope >= WATER_SLOPE_EXEMPT:
+            strength = WATER_SLOPE_CAP
+            note += (f"；坡度 {water_slope:.1f}°≥{WATER_SLOPE_EXEMPT:g}°，"
+                     "丘陵采坑边坡积水仅保留提示，不否决采矿线索")
+        negatives.append({
+            "id": "N06",
+            "strength": strength,
+            "note": note + "；不硬删除，转水体观察待复核",
         })
 
 

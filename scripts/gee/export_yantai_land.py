@@ -2,7 +2,9 @@
 
 处理口径（与执行方案 §2.3 一致）：
 - S2_SR_HARMONIZED 反射率只乘 0.0001，不再减 0.1；
-- Cloud Score+ `cs_cdf >= 0.60` 且 SCL ∈ {4,5,7} 且 MNDWI <= 0；
+- Cloud Score+ `cs_cdf >= 0.60` 且 SCL ∈ {4,5} 且 MNDWI <= 0；
+- v4 源头水体掩膜：JRC occurrence>=20 或 2022–2024 基线水体频率>=0.30
+  的像元屏蔽；90 天窗内有效陆地观测 <3 景不进入候选；
 - 2022–2024 季节谐波拟合 BSI，目标期残差 r_bsi，基线 median/(1.4826*MAD) 得 z；
 - 连续 ≥2 景（或首末间隔 ≥15 天）满足 r_bsi>0.12、ΔNDVI<-0.10、BSI>0.25、z>3；
 - 3×3 开闭后按 EPSG:32651 面积 >= 2000 m²；
@@ -25,6 +27,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.gee import gee_common  # noqa: E402
+from scripts.gee import water_masks  # noqa: E402
 
 TWO_PI = 2.0 * math.pi
 
@@ -44,7 +47,10 @@ def _mask_land(ee, image):
          "B11": image.select("B11").multiply(0.0001)},
     ).rename("MNDWI")
     clear = cs.select("cs_cdf").gte(gee_common.THRESHOLDS["cloud_score_cdf"])
-    scl_ok = scl.eq(4).Or(scl.eq(5)).Or(scl.eq(7))
+    scl_ok = None
+    for value in gee_common.THRESHOLDS["land_scl"]:
+        term = scl.eq(value)
+        scl_ok = term if scl_ok is None else scl_ok.Or(term)
     return image.updateMask(clear.And(scl_ok).And(mndwi.lte(0.0)))
 
 
@@ -117,7 +123,14 @@ def _scan(ee, aoi, start, end, baseline_start, baseline_end):
           .filterDate(baseline_start, end))
     cs = ee.ImageCollection(gee_common.COLLECTIONS["cloud_score_plus"]).filterBounds(aoi)
     joined = _join_cloud_score(ee, s2, cs).map(lambda img: _mask_land(ee, img))
-    indexed = joined.map(lambda img: _add_indices(ee, img))
+    baseline_raw = joined.filterDate(baseline_start, baseline_end)
+    base_water = water_masks.baseline_water_frac(
+        ee, baseline_raw, cs_property="cloud_score_plus")
+    not_water = (water_masks.hist_water_mask(ee).Not()
+                 .And(base_water.lt(
+                     gee_common.THRESHOLDS["baseline_water_frac_max"])))
+    indexed = joined.map(
+        lambda img: _add_indices(ee, img).updateMask(not_water))
     start_month = ee.Date(start).get("month")
     end_month = ee.Date(end).get("month")
     baseline = indexed.filterDate(baseline_start, baseline_end)
@@ -174,11 +187,12 @@ def _scan(ee, aoi, start, end, baseline_start, baseline_end):
         cond_count.rename("alarm_scenes"),
         valid_count,
         span,
+        base_water,
     ])
 
     persistence = cond_count.gte(gee_common.THRESHOLDS["persistence_scenes"]).And(
         span.gte(gee_common.THRESHOLDS["persistence_min_span_days"])
-    )
+    ).And(valid_count.gte(gee_common.THRESHOLDS["min_valid_land_scenes"]))
     candidate = persistence.selfMask()
     opening = candidate.focal_min(1).focal_max(1)
     closed = opening.focal_max(1).focal_min(1)

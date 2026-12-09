@@ -4,6 +4,7 @@
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  window.SiteAssistContext = () => ({ case_id: state.current && state.current.id, event_id: state.current && state.current.warning_event_id });
   const state = {
     user: null,
     cases: [],
@@ -123,8 +124,11 @@
     if (type.includes("application/json")) {
       data = await res.json().catch(() => null);
     }
-    if (res.status === 401 && options.authRedirect !== false) {
-      showLogin();
+    if (res.status === 401 && options.authRedirect !== false && !options._sessionRetry) {
+      state.user = null;
+      if (await ensureSession()) {
+        return api(path, { ...options, _sessionRetry: true });
+      }
     }
     if (!res.ok) {
       const detail = data && data.detail ? data.detail : `请求失败（${res.status}）`;
@@ -133,22 +137,33 @@
     return data;
   }
 
-  function showLogin() {
+  async function ensureSession() {
+    if (state.user) return true;
+    try {
+      const data = await api("/api/auth/gate-login", {
+        method: "POST", body: JSON.stringify({}), authRedirect: false,
+      });
+      state.user = data.user;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function showEntryError(message) {
     state.user = null;
-    state.current = null;
-    state.activeId = null;
     $("#app-view").hidden = true;
-    $("#login-view").hidden = false;
-    $("#login-password").value = "";
-    setTimeout(() => $("#login-username").focus(), 30);
+    $("#entry-error").hidden = false;
+    $("#entry-error-text").textContent = message;
   }
 
   async function showApp() {
-    $("#login-view").hidden = true;
+    $("#entry-error").hidden = true;
     $("#app-view").hidden = false;
     const regionTag = state.user.region_code && state.user.region_code !== "*" ? ` · 辖区 ${state.user.region_code}` : "";
     const mfaTag = state.user.totp_enabled ? " · MFA" : "";
-    $("#user-chip").textContent = `${state.user.display_name} · ${roleLabel(state.user.role)}${regionTag}${mfaTag}`;
+    const roleText = state.user.display_name === roleLabel(state.user.role) ? "" : ` · ${roleLabel(state.user.role)}`;
+    $("#user-chip").textContent = `${state.user.display_name}${roleText}${regionTag}${mfaTag}`;
     await loadAll().catch((err) => toast(err.message, true));
     loadImageryWatch().catch(() => {});
     const deepCase = new URLSearchParams(location.search).get("case");
@@ -158,6 +173,16 @@
         await selectCase(deepCase, false).catch((err) => toast(err.message, true));
       } else {
         toast("案件不存在或无权访问", true);
+      }
+    }
+    const deepEvent = new URLSearchParams(location.search).get("event_id");
+    if (deepEvent) {
+      history.replaceState(null, "", "/workspace");
+      const matched = state.cases.find((c) => c.warning_event_id === deepEvent);
+      if (matched) {
+        await selectCase(matched.id, false).catch((err) => toast(err.message, true));
+      } else {
+        toast(`来源事件 ${deepEvent} 尚未建案，可在烟台预警页生成案件草稿`);
       }
     }
     const pending = pendingSourceFromUrl();
@@ -289,7 +314,7 @@
     btn.disabled = true;
     const old = btn.textContent;
     btn.textContent = "查询 MPC STAC…";
-    $("#imagery-status").textContent = "正在查询 Microsoft Planetary Computer，通常需要几秒钟…";
+    $("#imagery-status").textContent = "正在查询最新遥感卫星观测，通常需要几秒钟…";
     try {
       const data = await api("/api/imagery/watch/refresh?days=14&cloud_max=60", {
         method: "POST",
@@ -354,10 +379,9 @@
     box.innerHTML = rows.map((c) => `
       <article class="case-item ${c.id === state.activeId ? "active" : ""}" data-id="${esc(c.id)}" data-status="${esc(c.status)}">
         <div class="case-item-top">
-          <span class="case-item-no">${esc(c.case_no)}</span>
           <span class="status-pill st-${esc(c.status)}">${esc(c.status)}</span>
         </div>
-        <h3>${esc(c.title || c.hotspot_name || c.source_id)}</h3>
+        <h3><span data-entity-type="case" data-entity-id="${esc(c.id)}" data-entity-label="${esc(c.title || c.hotspot_name || c.source_id)}" data-entity-hide-id="1"></span><span class="case-code" data-no-entity>${esc(c.case_no)}</span></h3>
         <div class="case-item-meta">
           <span>优先级 <b>${num(c.priority_score)}</b> · 危险 <b>${num(c.current_danger)}</b></span>
           <span>${esc(c.assignee_name || "待指派")}</span>
@@ -486,7 +510,7 @@
     const labels = {
       grid: "当前危险格网",
       imagery: "新影像到访",
-      sixg: "6G 演示线索",
+      sixg: "链路推演线索",
       warning_event: "烟台预警事件",
     };
     return labels[c.source_type] || "历史高发点";
@@ -549,10 +573,10 @@
         <div>
           <div class="crumbs"><span>案件管理</span><span>/</span><span>案件列表</span><span>/</span><b>${esc(c.case_no)}</b></div>
           <div class="case-sub" style="margin:0 0 5px">
-            <span>${esc(c.case_no)}</span><span>${statusPill(c.status)}</span>
+            <span>${statusPill(c.status)}</span>
             <span>数据快照 ${fmtTime(snap.snapshot_at)}</span>
           </div>
-          <h2>${esc(c.title || c.hotspot_name)}</h2>
+          <h2><span data-entity-type="case" data-entity-id="${esc(c.id)}" data-entity-label="${esc(c.title || c.hotspot_name)}" data-entity-hide-id="1"></span><span class="case-code" data-no-entity>${esc(c.case_no)}</span></h2>
           <div class="case-sub">
             <span>线索 <b>${esc(sourceLabel(c))} · ${esc(c.source_id)}</b></span>
             <span>承办 <b>${esc(c.assignee_name || "待指派")}</b></span>
@@ -599,7 +623,8 @@
       </section>` : ""}
 
       <section class="section" id="agent-trace-section">
-        <div class="section-head"><h3>智能体轨迹</h3><span class="hint">本地只读运行 · 写操作需人工确认</span></div>
+        <div class="section-head"><h3>智能体协办实效</h3><span class="hint">排误 · 法制 · 外业 · 证据链 · 写操作需人工确认</span></div>
+        <div class="section-body" id="case-assist-value"><p class="empty-small">正在汇总本案智能体帮办情况…</p></div>
         <div class="section-body" id="agent-trace-body"><p class="empty-small">正在读取轨迹…</p></div>
         ${canReview() && !closed ? `<div class="section-body" id="case-feedback-block">
           <div class="inline-form two">
@@ -723,7 +748,7 @@
       </section>
 
       <section class="section" id="evidence-section">
-        <div class="section-head"><h3>证据与完整性</h3><span class="hint">SHA-256 只能证明文件未被改动，不能证明拍摄时间/地点真实</span></div>
+        <div class="section-head"><h3>证据与完整性</h3><span class="hint"><span id="evidence-store-badge">证据存储：读取中…</span> · SHA-256 只能证明文件未被改动，不能证明拍摄时间/地点真实</span></div>
         <div class="section-body">
           <div class="evidence-list">${evidence.length ? evidence.map(renderEvidence).join("") : `<p class="empty-small">尚未上传证据。没有证据不能把任务标记为“已完成”。</p>`}</div>
           ${!closed && canUpload() ? `
@@ -737,6 +762,12 @@
             <button class="btn btn-primary btn-sm" type="submit">上传并计算 SHA-256</button>
           </form>` : ""}
         </div>
+      </section>
+
+
+      <section class="section" id="precheck-section">
+        <div class="section-head"><h3>外业当场质检</h3><span class="hint">多图语义覆盖 · 方向先验 · 人工可更正并留理由</span></div>
+        <div class="section-body" id="precheck-review-body"><p class="empty-small">读取预检作业…</p></div>
       </section>
 
       <section class="section" id="chain-section">
@@ -797,6 +828,26 @@
         </div>
       </section>
 
+      <section class="section" id="referral-section">
+        <div class="section-head"><h3>跨部门移送</h3><span class="hint">部门协同台账 · 可追踪反馈</span></div>
+        <div class="section-body">
+          ${!closed && canManage() ? `
+          <form id="referral-form" class="inline-form two">
+            <label class="field-inline">移送部门<select id="referral-dept">
+              <option value="自然资源局">自然资源局</option>
+              <option value="水利局">水利局</option>
+              <option value="生态环境局">生态环境局</option>
+              <option value="林业与草原局">林业与草原局</option>
+              <option value="综合行政执法局">综合行政执法局</option>
+            </select></label>
+            <label class="field-inline">联系人<input id="referral-contact" type="text" maxlength="80" placeholder="部门联系人（可选）"></label>
+            <input id="referral-note" class="span2" type="text" maxlength="300" placeholder="移送事项与核查要求">
+            <button class="btn btn-primary btn-sm" type="submit">发起跨部门移送</button>
+          </form>` : ""}
+          <div id="referral-list" class="task-list" style="margin-top:8px"><p class="empty-small">正在读取移送台账…</p></div>
+        </div>
+      </section>
+
       <section class="section" id="report-section">
         <div class="section-head"><h3>报告与线索二维码</h3><span class="hint">二维码指向本机工作台，不是公网发布</span></div>
         <div class="section-body">
@@ -838,9 +889,161 @@
       </section>
     `;
     layoutCase();
+    setupCaseTabs();
     bindCaseEvents(c);
     if (c.warning_event_id) loadWarningSource(c);
     loadAgentTrace(c);
+    loadAssistValue(c);
+    loadStorageBadge();
+  }
+
+  const CASE_TABS = [
+    { key: "overview", label: "线索概览", ids: ["warning-source", "snapshot-section", "factors-section", "agent-trace-section"] },
+    { key: "field", label: "现场核查", ids: ["tasks-section", "arrival-section", "drone-section", "token-section"] },
+    { key: "tools", label: "协办工具", ids: ["legal-section", "chain-section"] },
+    { key: "archive", label: "复核归档", ids: ["evidence-section", "review-section", "referral-section", "report-section", "audit-section"] },
+  ];
+
+  function setupCaseTabs() {
+    const main = $("#case-main");
+    if (!main || main.querySelector(".case-tabs")) return;
+    const anchor = main.querySelector("#dual-note") || main.querySelector(".section");
+    if (!anchor) return;
+    const bar = document.createElement("div");
+    bar.className = "case-tabs";
+    bar.setAttribute("role", "tablist");
+    bar.innerHTML = CASE_TABS.map((tab, index) =>
+      `<button type="button" role="tab" data-case-tab="${tab.key}"` +
+      (index === 0 ? ' class="active" aria-selected="true"' : ' aria-selected="false"') +
+      `>${tab.label}</button>`).join("");
+    anchor.parentNode.insertBefore(bar, anchor);
+    const groupOf = {};
+    CASE_TABS.forEach((tab) => tab.ids.forEach((id) => { groupOf[id] = tab.key; }));
+    Array.prototype.forEach.call(main.querySelectorAll(".section"), (section) => {
+      section.dataset.caseGroup = groupOf[section.id] || "overview";
+      section.hidden = section.dataset.caseGroup !== "overview";
+    });
+    bar.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-case-tab]");
+      if (!btn) return;
+      const key = btn.dataset.caseTab;
+      Array.prototype.forEach.call(bar.querySelectorAll("button"), (b) => {
+        b.classList.toggle("active", b === btn);
+        b.setAttribute("aria-selected", b === btn ? "true" : "false");
+      });
+      Array.prototype.forEach.call(main.querySelectorAll(".section"), (section) => {
+        section.hidden = section.dataset.caseGroup !== key;
+      });
+      main.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
+
+  const ASSIST_GATES = { gap_stop: "先补有效观测", exclude: "核对反证后再排除", retain: "保留候选，交人工核查",
+    need_more: "先补资料", unverified: "来源未核实", stopped: "本次已停止" };
+  const AGENT_PLATFORMS = { "agentarts-runtime": "华为云 AgentArts Runtime",
+    "agentarts-studio-preview": "AgentArts Studio 预览", "platform-local-workflow": "本地多智能体" };
+  const AGENT_TOOL_CN = {
+    get_yantai_event: "读取线索与影像状态", list_yantai_events: "检索线索列表",
+    get_yantai_overview: "读取监测概况", get_case: "读取案件事实",
+    get_multisource_evidence: "多源证据核验", evidence_family_sources: "证据来源族核对",
+    get_yantai_region: "读取样区影像信息", get_layer_slot_status: "检查 L1–L8 数据槽位",
+    classify_disturbance: "干扰排误诊断", score_evidence_sufficiency: "证据完备度评估",
+    retrieve_similar_feedback_cases: "历史核实案例比对", search_negative_cases: "误报反证检索",
+    search_legal: "适用法条检索", get_legal_checklist: "现场取证清单匹配",
+    plan_arrival_circle: "30 分钟到达圈测算", plan_drone_route: "无人机核查航线规划",
+    yantai_route: "按事件几何规划航线", get_warning_event_timeline: "事件时间线复核",
+    get_evidence_chain: "证据链完整性深校", get_warning_event_case_status: "关联案件状态核对",
+  };
+
+  async function loadAssistValue(c) {
+    const box = $("#case-assist-value");
+    if (!box) return;
+    const caseId = encodeURIComponent(c.id);
+    const [eventRes, legalRes] = await Promise.all([
+      c.warning_event_id
+        ? api(`/api/yantai/events/${encodeURIComponent(c.warning_event_id)}`).catch(() => null)
+        : Promise.resolve(null),
+      api(`/api/cases/${caseId}/legal-checklist`).catch(() => null),
+    ]);
+    const b = eventRes && eventRes.latest_assist;
+    const memoryHits = b ? (b.memories || []).filter((m) => m.source === "episodic_memory").length : 0;
+    const assistCell = b
+      ? `<b>${esc(ASSIST_GATES[b.gate] || "需人工核对")}</b><span>反证 ${(b.counter || []).length} 条 · 人工经验 ${memoryHits} 条${b.degraded ? " · 已回退" : ""}</span>`
+      : c.warning_event_id
+        ? "<b>未执行</b><span>可在烟台预警页对本线索一键生成辅助判读</span>"
+        : "<b>无预警来源</b><span>本案件不是由预警事件转入</span>";
+    const entries = ((legalRes && legalRes.entries) || []).length;
+    const checks = ((legalRes && legalRes.checklist) || []).length;
+    const legalCell = legalRes
+      ? `<b>法条 ${entries} 条 · 取证项 ${checks} 项</b><span>草稿，需法制复核后使用</span>`
+      : "<b>未加载</b><span>点开协办工具查看法条与取证清单</span>";
+    const hasCenter = c.lon != null && c.lat != null;
+    const fieldCell = hasCenter
+      ? "<b>可测算</b><span>30 分钟到达圈与无人机航线，按真实几何与路网计算</span>"
+      : "<b>缺坐标</b><span>补齐经纬度后才能测算到达圈与航线</span>";
+    const chain = c.evidence_chain || {};
+    const evCount = (c.evidence || []).length;
+    const chainCell = chain.empty
+      ? "<b>空链</b><span>尚未登记证据文件</span>"
+      : `<b>${chain.valid ? "校验通过" : "存在异常/缺口"}</b><span>已登记 ${evCount} 份 · SHA-256 + SM3 双链</span>`;
+    box.innerHTML = `
+      <div class="assist-value-grid">
+        <div class="assist-value-cell"><i>排误与依据研判</i>${assistCell}<button type="button" data-goto-tab="overview">看判读卡</button></div>
+        <div class="assist-value-cell"><i>法制与取证指引</i>${legalCell}<button type="button" data-goto-tab="tools">去协办工具</button></div>
+        <div class="assist-value-cell"><i>外业核查辅助</i>${fieldCell}<button type="button" data-goto-tab="field">去现场核查</button></div>
+        <div class="assist-value-cell"><i>证据链完整性</i>${chainCell}<button type="button" data-goto-tab="archive">去复核归档</button></div>
+      </div>
+      <div class="assist-value-actions">
+        <button class="btn btn-primary btn-sm" type="button" id="case-assist-open">呼出智能协办继续补齐</button>
+        <a class="btn btn-ghost btn-sm" href="/agent?case_id=${caseId}${c.warning_event_id ? "&event_id=" + encodeURIComponent(c.warning_event_id) : ""}">全屏智能体</a>
+        <span class="empty-small">第一格来自已保存判读卡；其余为当前案件真实状态。</span>
+      </div>`;
+    box.querySelectorAll("[data-goto-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = document.querySelector(`[data-case-tab="${btn.dataset.gotoTab}"]`);
+        if (tab) tab.click();
+      });
+    });
+    const openBtn = $("#case-assist-open");
+    if (openBtn) openBtn.addEventListener("click", () => {
+      if (window.SiteAssist && typeof window.SiteAssist.open === "function") {
+        window.SiteAssist.open({ case_id: c.id, event_id: c.warning_event_id || "" });
+      } else {
+        location.href = "/agent?case_id=" + encodeURIComponent(c.id);
+      }
+    });
+  }
+
+  function loadStorageBadge() {
+    const el = document.getElementById("evidence-store-badge");
+    if (!el) return;
+    if (state.storageLabel) { el.textContent = state.storageLabel; return; }
+    api("/api/health").then((h) => {
+      const obs = /obs/i.test(String((h.storage || {}).backend || ""));
+      state.storageLabel = obs
+        ? "华为云私有 OBS 不可变存储 · SHA-256/SM3 校验"
+        : "本机证据存储 · SHA-256/SM3 校验";
+      const node = document.getElementById("evidence-store-badge");
+      if (node) node.textContent = state.storageLabel;
+    }).catch(() => { el.textContent = "证据存储状态未知 · SHA-256/SM3 校验"; });
+  }
+
+  function copyTrace(text, button) {
+    const done = () => { if (button) { button.textContent = "已复制"; setTimeout(() => { button.textContent = "复制"; }, 1600); } };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(fallback);
+    } else fallback();
+    function fallback() {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); done(); } catch (_) { /* ignore */ }
+      document.body.removeChild(ta);
+    }
   }
 
   async function loadAgentTrace(c) {
@@ -855,13 +1058,16 @@
       }
       box.innerHTML = runs.map((run) => {
         const calls = (run.tool_calls || []).map((call) =>
-          `<li>#${call.sequence_no} ${esc(call.tool_name)}${call.role ? " · " + esc(call.role) : ""} · ${call.ok ? "成功" : "失败"}${call.elapsed_ms != null ? " · " + call.elapsed_ms + " ms" : ""}${call.error_code ? " · " + esc(call.error_code) : ""}</li>`).join("");
+          `<li>#${call.sequence_no} ${esc(AGENT_TOOL_CN[call.tool_name] || call.tool_name)}<span class="muted">（${esc(call.tool_name)}）</span>${call.role ? " · " + esc(call.role) : ""} · ${call.ok ? "成功" : "失败"}${call.elapsed_ms != null ? " · " + call.elapsed_ms + " ms" : ""}${call.error_code ? " · " + esc(call.error_code) : ""}</li>`).join("");
         return `<details class="item-card" style="margin-bottom:8px">
-          <summary><b>${esc(run.id)}</b> · ${esc(run.status)} · ${fmtTime(run.created_at)}</summary>
-          <div class="item-meta"><span>平台 ${esc(run.platform || "—")}</span><span>模型 ${esc(run.model_name || "—")}</span><span>耗时 ${run.elapsed_ms || 0} ms</span></div>
+          <summary><b>${esc(AGENT_PLATFORMS[run.platform] || run.platform || "—")}</b> · ${esc(run.status)} · ${fmtTime(run.created_at)}</summary>
+          <div class="item-meta"><span>追溯号 ${esc(run.id)} <button type="button" class="trace-copy" data-run-id="${esc(run.id)}">复制</button></span><span>模型 ${esc(run.model_name || "—")}</span><span>耗时 ${run.elapsed_ms || 0} ms</span></div>
           ${calls ? `<ul class="mini-list">${calls}</ul>` : "<p class='empty-small'>本次未调用工具。</p>"}
         </details>`;
       }).join("");
+      box.querySelectorAll(".trace-copy").forEach((btn) => {
+        btn.addEventListener("click", () => copyTrace(btn.dataset.runId || "", btn));
+      });
     } catch (err) {
       box.innerHTML = `<p class="empty-small">轨迹读取失败：${esc(err.message)}</p>`;
     }
@@ -892,7 +1098,7 @@
     const right = document.createElement("aside");
     right.className = "case-col case-col-side";
     ["snapshot-section", "factors-section", "tasks-section", "evidence-section",
-      "chain-section", "review-section", "report-section"].forEach((id) => {
+      "chain-section", "review-section", "referral-section", "report-section"].forEach((id) => {
       const node = document.getElementById(id);
       if (node) left.appendChild(node);
     });
@@ -973,6 +1179,83 @@
     </div>`;
   }
 
+
+  const PRECHECK_RESULT_LABELS = { covered: "已覆盖", uncertain: "不确定", missing: "缺失", manual: "待人工" };
+  const PRECHECK_RESULT_CLASS = { covered: "ok", uncertain: "warn", missing: "bad", manual: "" };
+
+  function renderPrecheckJob(job) {
+    const result = job.result || {};
+    const items = result.items || [];
+    const summary = result.summary || {};
+    const photos = result.photos || [];
+    const status = job.status === "done" ? (result.degraded ? "已返回·降级人工" : "已返回") : job.status;
+    const summaryText = `已覆盖 ${summary.covered || 0} · 不确定 ${summary.uncertain || 0} · 缺失 ${summary.missing || 0} · 待人工 ${summary.manual || 0}`;
+    const photoLine = photos.map((photo) => `<a class="file-link" href="/api/evidence-precheck/${encodeURIComponent(job.job_id)}/photo/${encodeURIComponent(photo.photo_id)}" target="_blank" rel="noopener">${esc(photo.photo_id)}</a>`).join(" · ");
+    const itemRows = items.map((item) => {
+      const cls = PRECHECK_RESULT_CLASS[item.result] || "";
+      const refs = (item.photo_refs || []).join("、");
+      const override = item.overridden_by ? `<div class="item-note">人工更正：${esc(item.overridden_by)} · ${esc(item.override_reason || "")}（原判 ${esc(PRECHECK_RESULT_LABELS[item.model_result] || item.model_result || "—")}）</div>` : "";
+      const notes = (item.field_notes || []).map((note) => `<div class="item-note">现场说明：${esc(note.note)}</div>`).join("");
+      const control = canReview() && job.status === "done" && !isClosed(state.current) ? `
+        <div class="item-actions">
+          <select data-pc-result="${esc(job.job_id)}|${esc(item.item_id)}">
+            <option value="">更正为…</option>
+            <option value="covered">已覆盖</option><option value="uncertain">不确定</option>
+            <option value="missing">缺失</option><option value="manual">待人工</option>
+          </select>
+          <button class="mini-btn" type="button" data-pc-override="${esc(job.job_id)}|${esc(item.item_id)}">保存更正</button>
+        </div>` : "";
+      return `<div class="item-card">
+        <div class="item-top"><b>${esc(item.title || item.item_id)}</b><span class="mini-btn ${cls}">${esc(PRECHECK_RESULT_LABELS[item.result] || item.result)}</span></div>
+        <div class="item-meta"><span>${item.required ? "必填" : "选填"}</span>${refs ? `<span>照片 ${esc(refs)}</span>` : ""}</div>
+        ${item.visible_features && item.visible_features.length ? `<div class="item-note">可见：${esc(item.visible_features.join("；"))}</div>` : ""}
+        ${item.recapture_hint ? `<div class="item-note">${esc(item.recapture_hint)}</div>` : ""}
+        ${override}${notes}${control}
+      </div>`;
+    }).join("");
+    return `<div class="item-card">
+      <div class="item-top"><b>${esc(job.task_id)}</b><span class="muted" style="font-size:9px">${esc(status)}</span></div>
+      <div class="item-meta"><span>${esc(fmtTime(job.created_at))}</span><span>${esc(summaryText)}</span>${job.elapsed_ms != null ? `<span>${Math.round(Number(job.elapsed_ms))} ms</span>` : ""}</div>
+      ${result.degraded ? `<div class="item-note">视觉语义不可用，已降级人工；方向先验仍保留。</div>` : ""}
+      ${photoLine ? `<div class="item-note">预检图：${photoLine}</div>` : ""}
+      <div style="display:grid;gap:6px;margin-top:6px">${itemRows || `<p class="empty-small">尚无覆盖结论。</p>`}</div>
+    </div>`;
+  }
+
+  async function loadCasePrecheck(caseId) {
+    const box = $("#precheck-review-body");
+    if (!box) return;
+    try {
+      const data = await api(`/api/cases/${encodeURIComponent(caseId)}/evidence-precheck`);
+      const jobs = data.jobs || [];
+      box.innerHTML = jobs.length ? jobs.map(renderPrecheckJob).join("") : `<p class="empty-small">尚无外业预检作业。外业人员用移动端选择照片后自动生成。</p>`;
+      $$("[data-pc-override]", box).forEach((btn) => {
+        btn.addEventListener("click", () => overridePrecheck(btn.dataset.pcOverride));
+      });
+    } catch (err) {
+      box.innerHTML = `<p class="empty-small">读取预检作业失败：${esc(err.message)}</p>`;
+    }
+  }
+
+  async function overridePrecheck(key) {
+    const [jobId, itemId] = String(key || "").split("|");
+    const select = $(`[data-pc-result="${CSS.escape(key)}"]`);
+    const result = select ? select.value : "";
+    if (!result) return toast("请选择更正后的结论", true);
+    const reason = window.prompt("填写人工更正理由（必填，将写入审计）：");
+    if (!reason || !reason.trim()) return;
+    try {
+      await api(`/api/evidence-precheck/${encodeURIComponent(jobId)}/override`, {
+        method: "POST",
+        body: JSON.stringify({ item_id: itemId, result, reason: reason.trim() }),
+      });
+      toast("预检结论已更正");
+      if (state.current) loadCasePrecheck(state.current.id);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
   function renderReview(r) {
     return `<div class="item-card">
       <div class="item-top"><b>${esc(r.decision)}</b><span class="muted" style="font-size:9px">${fmtTime(r.created_at)}</span></div>
@@ -1022,6 +1305,7 @@
     const arrivalForm = $("#arrival-form");
     if (arrivalForm) arrivalForm.addEventListener("submit", (ev) => issueArrivalToken(ev, c));
     loadArrivalTokens(c.id);
+    loadCasePrecheck(c.id);
     fillLegalHazards();
     const legalInput = $("#legal-q");
     if (legalInput && !legalInput.dataset.bound) {
@@ -1046,6 +1330,54 @@
       }
     }
     loadLegalChecklist(c);
+    loadReferrals(c);
+  }
+
+  async function loadReferrals(c) {
+    const box = $("#referral-list");
+    if (!box) return;
+    try {
+      const [opts, data] = await Promise.all([
+        api("/api/operations/options").catch(() => null),
+        api(`/api/operations/referrals?case_id=${encodeURIComponent(c.id)}`),
+      ]);
+      const deptSel = $("#referral-dept");
+      if (deptSel && opts && Array.isArray(opts.departments) && opts.departments.length) {
+        deptSel.innerHTML = opts.departments.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+      }
+      const items = data.items || [];
+      box.innerHTML = items.length ? items.map((r) => `
+        <div class="item-card">
+          <div class="item-top"><b>${esc(r.department)}</b><span class="status-pill">${esc(r.status)}</span></div>
+          <div class="item-meta"><span>${esc(r.id)}</span>${r.contact ? `<span>联系人：${esc(r.contact)}</span>` : ""}<span>${fmtTime(r.created_at)}</span></div>
+          ${r.note ? `<div class="item-note">${esc(r.note)}</div>` : ""}
+          ${r.feedback ? `<div class="item-note">反馈：${esc(r.feedback)}</div>` : ""}
+        </div>`).join("") : '<p class="empty-small">暂无跨部门移送记录。</p>';
+      const form = $("#referral-form");
+      if (form && !form.dataset.bound) {
+        form.dataset.bound = "1";
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/operations/cases/${encodeURIComponent(c.id)}/referrals`, {
+              method: "POST",
+              body: {
+                department: $("#referral-dept").value,
+                contact: ($("#referral-contact").value || "").trim(),
+                note: ($("#referral-note").value || "").trim(),
+              },
+            });
+            toast("跨部门移送已登记");
+            $("#referral-note").value = "";
+            loadReferrals(c);
+          } catch (err) {
+            toast(err.message || "移送失败", true);
+          }
+        });
+      }
+    } catch (err) {
+      box.innerHTML = `<p class="empty-small">移送台账读取失败：${esc(err.message)}</p>`;
+    }
   }
 
   async function loadArrivalCircle(c) {
@@ -1328,7 +1660,7 @@
       ${checklistHtml}
       <div class="legal-entries">${renderLegalEntries(entries, primary, data.suggestions)}</div>
       <p class="form-note">${esc(data.disclaimer || "草稿库，须由法制部门复核后引用。")}</p>
-      <p class="form-note">库状态：${esc(data.review_status || "draft_requires_legal_review")}；本清单不构成构罪、处罚或移送结论。</p>`;
+      <p class="form-note">库状态：${esc(window.SiteGlossary ? window.SiteGlossary.humanize(data.review_status || "需法制复核") : (data.review_status === "draft_requires_legal_review" ? "需法制复核" : (data.review_status || "需法制复核")))}；本清单不构成构罪、处罚或移送结论。</p>`;
   }
 
   let legalSeq = 0;
@@ -1769,131 +2101,8 @@
     }
   }
 
-  function openMfaModal() {
-    if (!state.user) return;
-    $("#mfa-enroll-box").hidden = true;
-    const enabled = Boolean(state.user.totp_enabled);
-    $("#mfa-status").innerHTML = `账号 <b>${esc(state.user.username)}</b> · 角色 ${esc(roleLabel(state.user.role))} · 辖区 <b>${esc(state.user.region_code || "*")}</b><br/>TOTP 双因素认证：<b>${enabled ? "已启用" : "未启用"}</b>`;
-    $("#mfa-disable-form").hidden = !enabled;
-    $("#mfa-start-btn").hidden = enabled;
-    $("#modal-backdrop").hidden = false;
-    $("#mfa-modal").hidden = false;
-  }
-
-  function closeMfaModal() {
-    $("#mfa-modal").hidden = true;
-    if ($("#case-modal").hidden && $("#imagery-modal").hidden) {
-      $("#modal-backdrop").hidden = true;
-    }
-  }
-
-  /* ---------- 登录与启动 ---------- */
-  function bindLogin() {
-    $("#login-form").addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      $("#login-error").textContent = "";
-      const username = $("#login-username").value.trim();
-      const password = $("#login-password").value;
-      const totpCode = ($("#login-totp") && $("#login-totp").value.trim()) || null;
-      if (!username || !password) return;
-      const btn = ev.target.querySelector("button[type=submit]");
-      btn.disabled = true;
-      btn.textContent = "正在验证…";
-      try {
-        const payload = totpCode ? { username, password, totp_code: totpCode } : { username, password };
-        const result = await api("/api/auth/login", {
-          method: "POST", body: JSON.stringify(payload), authRedirect: false,
-        });
-        state.user = result.user;
-        if ($("#login-totp-wrap")) $("#login-totp-wrap").hidden = true;
-        if ($("#login-totp")) $("#login-totp").value = "";
-        showApp();
-      } catch (err) {
-        if (/TOTP|双因素|动态码/i.test(err.message) && $("#login-totp-wrap")) {
-          $("#login-totp-wrap").hidden = false;
-          setTimeout(() => $("#login-totp").focus(), 30);
-        }
-        $("#login-error").textContent = err.message;
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "进入工作台";
-      }
-    });
-    $$(".demo-chip").forEach((chip) => {
-      chip.addEventListener("click", async () => {
-        const err = $("#login-error");
-        err.textContent = "";
-        try {
-          const data = await api("/api/auth/demo-login", {
-            method: "POST",
-            body: JSON.stringify({ username: chip.dataset.user }),
-            authRedirect: false,
-          });
-          state.user = data.user;
-          showApp();
-        } catch (ex) {
-          err.textContent = ex.message || "演示登录失败";
-        }
-      });
-    });
-  }
-
+  /* ---------- 启动 ---------- */
   function bindApp() {
-    $("#logout-btn").addEventListener("click", async () => {
-      try { await api("/api/auth/logout", { method: "POST", body: JSON.stringify({}) }); } catch (_) {}
-      showLogin();
-    });
-    if ($("#mfa-btn")) $("#mfa-btn").addEventListener("click", openMfaModal);
-    if ($("#mfa-close")) $("#mfa-close").addEventListener("click", closeMfaModal);
-    if ($("#mfa-start-btn")) {
-      $("#mfa-start-btn").addEventListener("click", async () => {
-        try {
-          const d = await api("/api/auth/mfa/enroll", { method: "POST", body: "{}" });
-          $("#mfa-qr-wrap").innerHTML = `<img src="${esc(d.qr_data_url)}" alt="TOTP 二维码" style="width:150px;height:150px;border-radius:8px;background:#fff;padding:4px">`;
-          $("#mfa-secret-line").textContent = `密钥：${d.secret}`;
-          $("#mfa-enroll-box").hidden = false;
-        } catch (err) {
-          toast(err.message, true);
-        }
-      });
-    }
-    if ($("#mfa-confirm-form")) {
-      $("#mfa-confirm-form").addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        try {
-          await api("/api/auth/mfa/confirm", {
-            method: "POST",
-            body: JSON.stringify({ code: $("#mfa-confirm-code").value.trim() }),
-          });
-          state.user.totp_enabled = true;
-          closeMfaModal();
-          showApp();
-          toast("TOTP 双因素认证已启用");
-        } catch (err) {
-          toast(err.message, true);
-        }
-      });
-    }
-    if ($("#mfa-disable-form")) {
-      $("#mfa-disable-form").addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        try {
-          await api("/api/auth/mfa/disable", {
-            method: "POST",
-            body: JSON.stringify({
-              password: $("#mfa-disable-password").value,
-              code: $("#mfa-disable-code").value.trim(),
-            }),
-          });
-          state.user.totp_enabled = false;
-          closeMfaModal();
-          showApp();
-          toast("TOTP 双因素认证已停用");
-        } catch (err) {
-          toast(err.message, true);
-        }
-      });
-    }
     $("#new-case-btn").addEventListener("click", () => openCaseModal());
     $("#imagery-btn").addEventListener("click", openImageryModal);
     $("#imagery-close").addEventListener("click", closeImageryModal);
@@ -1903,13 +2112,11 @@
     $("#modal-backdrop").addEventListener("click", () => {
       closeCaseModal();
       closeImageryModal();
-      closeMfaModal();
     });
     document.addEventListener("keydown", (ev) => {
       if (ev.key !== "Escape") return;
       if (!$("#case-modal").hidden) closeCaseModal();
       if (!$("#imagery-modal").hidden) closeImageryModal();
-      if ($("#mfa-modal") && !$("#mfa-modal").hidden) closeMfaModal();
     });
     $("#case-form").addEventListener("submit", submitCase);
     $("#case-source-type").addEventListener("change", populateSources);
@@ -1924,23 +2131,25 @@
 
   async function boot() {
     const started = performance.now();
-    bindLogin();
     bindApp();
+    let ready = false;
     try {
       const me = await api("/api/auth/me", { authRedirect: false });
-      const demoBox = $("#workspace-demo-box");
-      if (demoBox) demoBox.hidden = !(me && me.demo_mode);
       if (me.authenticated && me.user) {
         state.user = me.user;
-        showApp();
+        ready = true;
       } else {
-        showLogin();
+        ready = await ensureSession();
       }
     } catch (_) {
-      showLogin();
-      $("#login-error").textContent = "无法连接服务，请确认后端已启动。";
+      ready = await ensureSession();
     }
-    // 保留与一张图一致的警徽入场节奏；加载完成后再显示登录/工作台。
+    if (ready) {
+      showApp();
+    } else {
+      showEntryError("无法通过入口口令建立会话，请检查服务是否在线后刷新。");
+    }
+    // 保留与一张图一致的警徽入场节奏；加载完成后再显示工作台。
     const remain = Math.max(0, 1150 - (performance.now() - started));
     await new Promise((resolve) => setTimeout(resolve, remain));
     const screen = $("#boot-screen");

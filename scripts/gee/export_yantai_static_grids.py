@@ -1,7 +1,7 @@
 """GEE 静态辅助栅格导出：L2 动态地类概率 + L5 地形坡度/TPI（WP-2.4）。
 
 导出 8 个评测 AOI 的 20 m GeoTIFF（EPSG:32651，deflate）：
-  - L2：`dw_crops_prob.tif`，3 波段 = crops / bare / built 生长季（6–9 月）
+  - L2：`dw_crops_prob.tif`，4 波段 = crops / bare / built / water 生长季（6–9 月）
         2022–2024 年中位数概率；
   - L5：`dem_slope_tpi_utm32651.tif`，2 波段 = slope_deg / tpi（DEM 减
         300 m 邻域均值）。
@@ -37,7 +37,9 @@ from scripts.gee import gee_common  # noqa: E402
 
 AOIS = [
     {"id": "zhaoyuan", "bbox": [120.30, 37.25, 120.52, 37.45]},
-    {"id": "laizhou", "bbox": [119.85, 37.10, 120.10, 37.30]},
+    {"id": "laizhou", "bbox": [119.85, 37.10, 120.18, 37.30]},
+    {"id": "mining_belt", "bbox": [120.15, 37.08, 120.36, 37.21]},
+    {"id": "wulonghe_hills", "bbox": [120.58, 36.96, 120.76, 37.08]},
     {"id": "longkou", "bbox": [120.35, 37.55, 120.60, 37.75]},
     {"id": "penglai", "bbox": [120.65, 37.70, 120.90, 37.90]},
     {"id": "penglai_core", "bbox": [120.72, 37.78, 120.80, 37.84]},
@@ -53,13 +55,14 @@ TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "CANCELED"}
 
 
 def l2_image(ee):
-    """Dynamic World 2022–2024 生长季概率中位数（3 波段）。"""
+    """Dynamic World 2022–2024 生长季概率中位数（4 波段，含水体）。"""
     start, end = "2022-06-01", "2024-09-30"
     dw = ee.ImageCollection("GOOGLE/DYNAMICWORLD/V1").filterDate(start, end)
     dw = dw.filter(ee.Filter.calendarRange(6, 9, "month"))
-    return (dw.select(["crops", "bare", "built"])
+    return (dw.select(["crops", "bare", "built", "water"])
             .median()
-            .rename(["dw_crops_p50", "dw_bare_p50", "dw_built_p50"]))
+            .rename(["dw_crops_p50", "dw_bare_p50", "dw_built_p50",
+                     "dw_water_p50"]))
 
 
 def l5_image(ee):

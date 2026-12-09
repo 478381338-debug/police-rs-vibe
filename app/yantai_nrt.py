@@ -36,6 +36,8 @@ MULTI_BASE = config.DATA / "yantai_multisource"
 GEE_INBOX = config.DATA / "yantai_gee" / "inbox"
 GSCLOUD_INBOX = config.DATA / "yantai_gscloud" / "inbox"
 HARMONIC_DIR = config.DATA / "yantai_harmonic"
+# S1 新景观测台账：只登记观测与待 InSAR 队列，不触碰 LATEST。
+OBSERVATION_LEDGER = config.DATA / "yantai_nrt" / "observations.jsonl"
 # 评测可指定独立 CUSUM 状态目录，避免并行日期/生产状态互相污染。
 CUSUM_STATE_DIR = Path(os.environ.get("POLICE_YANTAI_CUSUM_STATE_DIR")
                        or HARMONIC_DIR / "state")
@@ -1229,16 +1231,27 @@ def _analyze_aoi(aoi, target_date: str,
         result = evidence_mod.score_candidate(props, as_of=target_date)
         corr = result["corroboration"]
         farmland = bool(corr.get("farmland_observation"))
+        water_observation = bool(corr.get("water_observation"))
         domain = "river" if props["channel"] == "river" else "mining"
+        if domain == "river":
+            domain_label = "河道采砂"
+        elif water_observation:
+            domain_label = "水体/消落带（待排除）"
+        elif farmland:
+            domain_label = "倾向农田管理"
+        else:
+            domain_label = "露天采矿/堆场"
         event = {
             "id": props["id"],
             "domain": domain,
-            "domain_label": "河道采砂" if domain == "river" else "露天采矿/堆场",
+            "domain_label": domain_label,
             "title": f"准实时候选 {props['id']}",
             "subtitle": (f"{aoi.name} · {props['area_ha']:.2f} ha · "
                          f"证据 {corr['evidence_tier']} / {corr['priority']}"),
             "observation_status": obs["status"],
-            "activity_status": ("倾向农田管理（待复核）" if farmland else "变化线索（待核）"),
+            "activity_status": ("非采掘变化（水体/库区波动）" if water_observation
+                                else ("倾向农田管理（待复核）" if farmland
+                                      else "变化线索（待核）")),
             "compliance_status": "暂不评估（资料未取得）",
             "disposition_status": "待复核",
             "priority": corr["priority"],
@@ -1262,8 +1275,10 @@ def _analyze_aoi(aoi, target_date: str,
             "rule": (f"ΔBSI={props['delta_bsi']:+.3f}、ΔNDVI={props['d_ndvi']:+.3f}、"
                      f"面积 {props['area_ha']:.2f} ha；当期 {len(target_pick)} 景、"
                      f"基线 {len(baseline_pick)} 景"),
-            "activity_note": ("农田负样本强且无直接结构证据，倾向农田管理；待承包/农事记录复核。"
-                              if farmland else "存在光谱变化线索；未取得许可与现场材料，活动性质待判。"),
+            "activity_note": ("水体概率高且无直接结构证据，按水体/消落带波动处理；待复核。"
+                              if water_observation else
+                              ("农田负样本强且无直接结构证据，倾向农田管理；待承包/农事记录复核。"
+                               if farmland else "存在光谱变化线索；未取得许可与现场材料，活动性质待判。")),
             "compliance_note": "未取得许可/管理范围，合规状态暂不评估。",
             "time_note": "成像日期不是活动起始时间；单次新景只说明本次观测有变化线索。",
             "quality": {
@@ -1327,6 +1342,17 @@ def _bbox(geometry: dict | None) -> list[float] | None:
 
 
 # ---------------------------------------------------------------- 模式入口
+def _record_observation_ledger(observations: list[dict], extra: dict) -> None:
+    """追加 S1/无候选观测到台账；不发布版本、不动 LATEST。"""
+    OBSERVATION_LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    stamp = _now().isoformat()
+    with OBSERVATION_LEDGER.open("a", encoding="utf-8") as fh:
+        for item in observations:
+            fh.write(json.dumps({"recorded_at": stamp, **item,
+                                 **({"meta": extra} if extra else {})},
+                                ensure_ascii=False) + "\n")
+
+
 def _publish_baseline(watch_result: dict) -> dict:
     scenes = watch_result.get("latest") or []
     if not scenes:
@@ -1564,20 +1590,18 @@ def run_cdse(days: int | None = None) -> dict:
             "pending_insar": True,
             "source": watch_result.get("source"),
         } for scene in trigger]
-        result = yantai_release.publish(
-            run_id=_run_id(trigger_label), trigger=trigger_label,
-            source_as_of=source_as_of, scenes=trigger,
-            observations=observations, candidates=[], events=[],
-            manifest_extra={
-                "s1_new_scenes": [scene.get("id") for scene in trigger],
-                "note": "本次仅 S1 SLC 新景；只登记待 InSAR 处理，不执行光学重算。",
-                "watch": {"source": watch_result.get("source"),
-                          "source_degraded": watch_result.get("source_degraded")},
-            },
-        )
-        return {"ok": result["ok"], "status": "s1_pending_insar",
-                "run_id": result.get("run_id"), "candidates": 0, "events": 0,
-                "observations": len(observations), "release": result}
+        _record_observation_ledger(observations, {
+            "channel": "sar",
+            "pending_insar": True,
+            "trigger": trigger_label,
+            "source": watch_result.get("source"),
+            "source_degraded": watch_result.get("source_degraded"),
+            "s1_new_scenes": [scene.get("id") for scene in trigger],
+        })
+        return {"ok": True, "status": "s1_pending_insar",
+                "run_id": None, "candidates": 0, "events": 0,
+                "observations": len(observations),
+                "latency": "仅登记观测台账，不发布版本（空发布保护）"}
 
     _ensure_transport()
     dates = []
@@ -1798,13 +1822,28 @@ def _run_inbox_mode(mode: str, inbox: Path) -> dict:
     if not inbox.is_dir():
         return {"ok": True, "status": "no_inbox", "inbox": str(inbox)}
     batches = [p for p in inbox.iterdir() if p.is_dir() and any(p.rglob("*"))]
+    if mode == "gscloud":
+        # gscloud 常直接投递 .zip/.tar.gz；NRT 只扫目录，先收进批次目录，
+        # 复用 _ingest_gscloud_batch 的解压与两阶段逻辑。
+        suffixes = (".zip", ".tar", ".tar.gz", ".tgz")
+        for path in list(inbox.iterdir()):
+            if not path.is_file() or not path.name.lower().endswith(suffixes):
+                continue
+            holder = inbox / f".batch-{path.stem}"
+            holder.mkdir(exist_ok=True)
+            target = holder / path.name
+            if not target.exists():
+                path.replace(target)
+            if holder not in batches:
+                batches.append(holder)
     if not batches:
         return {"ok": True, "status": "no_new", "inbox": str(inbox)}
     batch = sorted(batches)[-1]
     fingerprint = _batch_fingerprint(batch)
     marker = _read_processed_marker(batch)
     if (marker.get("fingerprint") == fingerprint
-            and marker.get("status") in ("published", "waiting_incomplete")):
+            and marker.get("status") in ("published", "waiting_incomplete",
+                                         "awaiting_review")):
         return {"ok": True, "status": "no_new",
                 "detail": "批次无新增文件，跳过重复处理",
                 "batch": str(batch)}
@@ -1894,6 +1933,17 @@ def _run_inbox_mode(mode: str, inbox: Path) -> dict:
                         "at": _now().isoformat(timespec="seconds")})
                     return {"ok": False, "status": "ingest_failed",
                             "batch": str(batch), "notes": slot_notes}
+        if (mode == "gscloud" and not slot_changed
+                and slot_ctx.get("status") == "awaiting_review"):
+            # 阶段 A：切片与预标注入池，不移动发布指针，等人工判读。
+            _write_processed_marker(batch, {
+                "fingerprint": fingerprint, "status": "awaiting_review",
+                "platform_run": run_id, "patches": slot_ctx.get("patches") or 0,
+                "at": _now().isoformat(timespec="seconds")})
+            return {"ok": True, "status": "awaiting_review",
+                    "batch": str(batch), "platform_run": run_id,
+                    "patches": slot_ctx.get("patches") or 0,
+                    "slot_ingest": {"changed": [], "notes": slot_notes}}
     except Exception as exc:  # noqa: BLE001
         _discard_platform_run(platform_base, run_id)
         _write_processed_marker(batch, {
@@ -1997,4 +2047,29 @@ def run_once(mode: str = "cdse", days: int | None = None) -> dict:
         return run_gee()
     if mode in ("gscloud", "gscloud-inbox"):
         return run_gscloud_inbox()
+    if mode in ("open", "open-watch"):
+        return run_open_watch()
     return {"ok": False, "status": "bad_mode", "mode": mode}
+
+
+def run_open_watch(aoi: str = "mining_belt", as_of: str | None = None,
+                   publish: bool = True) -> dict:
+    """公开 Sentinel-2 缓存增量：逐期双确认 → 发布（Phase 5 稳态入口）。
+
+    与 `scripts/yantai_quarry_watch.py` / `yantai_publish_open_watch.py`
+    共用 `mining_watch.open_watch_job`，不重复实现判据。
+    """
+    try:
+        from mining_watch import open_watch_job
+
+        result = open_watch_job.run(aoi=aoi, as_of=as_of, publish=publish)
+        release = result.get("release") or {}
+        return {"ok": True, "status": "published" if release.get("ok") else "analyzed",
+                "aoi": aoi, "events": result.get("events"),
+                "excluded": result.get("excluded"),
+                "run_id": release.get("run_id"),
+                "gate": (release.get("gate") or {}).get("ok"),
+                "release": release}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "status": "error", "aoi": aoi,
+                "error": f"{type(exc).__name__}: {exc}"}

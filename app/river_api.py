@@ -8,9 +8,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
-from app import config
+from app import case_api, config, river_event_grouping
 from mining_watch import multisource, river_models
 
 router = APIRouter(prefix="/api/river", tags=["river"])
@@ -138,19 +140,29 @@ def candidate_detail(candidate_id: str) -> dict:
 
 
 @router.get("/gscloud-queue")
-def gscloud_queue(limit: int = 50) -> dict:
+def gscloud_queue(limit: int = 50, domain: str = "river") -> dict:
     limit = max(1, min(int(limit), 200))
+    if domain not in ("river", "all"):
+        raise HTTPException(status_code=400, detail="domain 只能是 river/all")
     run = multisource.latest_run(GSCLOUD_BASE)
     if not run:
         return {"status": "no_data", "run_id": None, "items": [],
                 "note": "尚无高分复核运行；先运行 yantai_gscloud_ingest.py --build-queue。"}
     queue = _read_json(run / "procurement_plan.json", {})
-    items = (queue.get("items") or [])[:limit]
+    raw = queue.get("items") or []
+    if domain == "river":
+        # 统一队列没有 domain 字段时，按河道事件编号前缀回退识别。
+        raw = [item for item in raw
+               if str(item.get("domain") or (
+                   "river" if str(item.get("event_id") or "").startswith("RIV-")
+                   else "mining")) == "river"]
+    items = raw[:limit]
     manifest = _manifest(run)
     return {
         "status": "ok",
         "run_id": run.name,
         "as_of": manifest.get("as_of"),
+        "domain": domain,
         "count": len(items),
         "items": items,
         "counts": manifest.get("counts") or {},
@@ -195,3 +207,121 @@ def status() -> dict:
         "coverage_note": ("河道 10 m 三目标监测依赖 S2/S1 实际过境；"
                           "盲窗与窄河道显式降级，不用 0 代替缺失。"),
     }
+
+
+# ---------------------------------------------------------------------------
+# 跨河段水色异常联合研判（方案4）
+# ---------------------------------------------------------------------------
+class JointEventIn(BaseModel):
+    run_id: str | None = None
+    targets: list[str] = ["water_anomaly"]
+    mode: str = "same_scene"
+    min_gap_days: int = 5
+    max_gap_days: int = 21
+    candidate_ids: list[str] | None = None
+    network_version: str | None = None
+    use_agentarts: bool = True
+
+
+class JointReviewIn(BaseModel):
+    decision: str
+    edit_items: dict = {}
+    reason: str | None = None
+    elapsed_seconds: float | None = None
+    idempotency_key: str | None = None
+
+
+class TopologyVerifyIn(BaseModel):
+    network_version: str
+    confirm_flow: bool = False
+    confirm_split: bool = False
+    confirm_assignment: bool = False
+    barriers: str = "unknown"
+    tributaries: str = "unknown"
+    note: str = ""
+
+
+def _river_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, LookupError):
+        return HTTPException(404, str(exc))
+    if isinstance(exc, PermissionError):
+        return HTTPException(403, str(exc))
+    if isinstance(exc, ValueError):
+        return HTTPException(400, str(exc))
+    return HTTPException(500, "会商单处理失败，未写入任何结论")
+
+
+@router.get("/joint-events/topology")
+def joint_topology(network_version: str | None = None):
+    """当前河段拓扑版本与核定状态；只读。"""
+    topology = river_event_grouping.load_topology(network_version=network_version)
+    return {
+        "status": "ok" if topology else "no_data",
+        "topology": river_event_grouping.topology_summary(topology),
+        "reaches": river_event_grouping.topology_reaches_payload(topology),
+        "note": "拓扑未人工核定时只出单河段会商单，不跨段合并。",
+    }
+
+
+@router.get("/joint-events")
+def list_joint_events(request: Request, limit: int = 50, run_id: str | None = None):
+    case_api.current_user(request)
+    return river_event_grouping.list_events(limit=limit, run_id=run_id)
+
+
+@router.post("/joint-events")
+async def create_joint_events(body: JointEventIn, request: Request):
+    """生成会商草案；AgentArts 不可用时显式回退规则会商单。"""
+    user = case_api.current_user(request)
+    try:
+        return await run_in_threadpool(
+            river_event_grouping.build_joint_events,
+            body.run_id, body.targets, body.mode, body.min_gap_days,
+            body.max_gap_days, body.candidate_ids, body.network_version,
+            body.use_agentarts, user,
+        )
+    except Exception as exc:  # noqa: BLE001 - 对外返回可操作提示
+        raise _river_error(exc) from exc
+
+
+@router.get("/joint-events/{event_id}")
+def get_joint_event(event_id: str, request: Request):
+    case_api.current_user(request)
+    try:
+        return river_event_grouping.get_event(event_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _river_error(exc) from exc
+
+
+@router.post("/joint-events/{event_id}/review")
+def review_joint_event(event_id: str, body: JointReviewIn, request: Request):
+    """人工确认/修改/拆组/待资料；追加版本，不覆盖历史。"""
+    user = case_api.current_user(request)
+    try:
+        return river_event_grouping.record_review(
+            user, event_id, body.decision, body.edit_items, body.reason,
+            body.elapsed_seconds, body.idempotency_key,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _river_error(exc) from exc
+
+
+@router.post("/joint-events/topology/verify")
+def verify_joint_topology(body: TopologyVerifyIn, request: Request):
+    """人工核定拓扑草案；必须显式确认流向、分段与候选归属。"""
+    user = case_api.current_user(request)
+    try:
+        topology = river_event_grouping.verify_topology_file(
+            body.network_version, user, confirm_flow=body.confirm_flow,
+            confirm_split=body.confirm_split,
+            confirm_assignment=body.confirm_assignment,
+            barriers=body.barriers, tributaries=body.tributaries,
+            note=body.note,
+        )
+        return {
+            "status": "ok",
+            "topology": river_event_grouping.topology_summary(topology),
+            "note": "拓扑已核定；重新生成会商单后才会出现跨段合并。",
+        }
+    except Exception as exc:  # noqa: BLE001
+        raise _river_error(exc) from exc

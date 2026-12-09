@@ -1,0 +1,21 @@
+[Unit]
+Description=Yantai incremental sync control plane (device auth, manifests, receipts)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=admin
+Group=admin
+WorkingDirectory=/opt/police
+Environment="PATH=/opt/police/venv/bin:/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=-/etc/police-sync.env
+EnvironmentFile=-/etc/police-web.env
+ExecStart=/opt/police/venv/bin/uvicorn app.sync_service:app --host 127.0.0.1 --port 8090 --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
