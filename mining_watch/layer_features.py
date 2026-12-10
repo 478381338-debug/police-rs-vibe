@@ -8,6 +8,7 @@
 
 槽位 JSON 约定（均可用 items/by_id/aois 之一承载）：
   dw_lulc_summary.json         id→dw_crops_p50/dw_crops_max/dw_bare_p50/dw_trees_p50/dw_built_p50/dw_recovery
+                               以及 dw_water_p50/dw_water_max/dw_base_water_p50/dw_flooded_veg_p50
   embedding_scores.json        id→ae_cosine_dist/ae_mine_similarity/ae_farmland_similarity
   insar_f10.json               id→coherence/vel_mm_yr/strength/orbit_direction/relative_orbit/unit
   s1_change.json               id→dvv_db/dvh_db/strength
@@ -29,8 +30,12 @@ LAYER_BASE = ROOT / "data" / "yantai_layers"
 REGISTRY_PATH = LAYER_BASE / "registry.json"
 
 L2_FIELDS = ("dw_crops_p50", "dw_crops_max", "dw_bare_p50", "dw_trees_p50",
-             "dw_built_p50", "dw_recovery", "dw_crops_p10")
-L3_FIELDS = ("ae_cosine_dist", "ae_mine_similarity", "ae_farmland_similarity")
+             "dw_built_p50", "dw_recovery", "dw_crops_p10",
+             "dw_water_p50", "dw_water_max", "dw_base_water_p50",
+             "dw_flooded_veg_p50")
+L3_FIELDS = ("ae_cosine_dist", "ae_mine_similarity", "ae_farmland_similarity",
+             "ae_confounder_similarity", "ae_prototype_margin",
+             "ae_mining_direction")
 L4_SAR_FIELDS = ("dvv_db", "dvh_db", "s1_strength")
 L5_FIELDS = ("slope_deg", "tpi", "roughness")
 L6_FIELDS = ("hist_bare_years", "first_bare_year", "reexploitation")

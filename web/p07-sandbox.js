@@ -143,7 +143,7 @@
         ? '<span class="p07-badge" style="background:rgba(148,163,184,.18);color:#cbd5e1">已抑制</span>'
         : '<span class="p07-badge is-amber">保留</span>';
       return '<button type="button" class="p07-item is-chg' + (on ? " is-on" : "") + '" data-kind="change" data-id="' + esc(c.id) + '">' +
-        '<span class="p07-item-h"><b>' + esc(c.id) + '</b><em>' + num(c.area_ha, 2) + " ha</em></span>" +
+        '<span class="p07-item-h"><b>' + esc(c.id) + '</b><em>' + num(c.area_ha_utm || c.area_ha, 2) + " ha</em></span>" +
         '<span class="p07-item-m">' + badge + "<span>" + esc(c.label || "变化图斑") + "</span><span>dBSI " + num(c.d_bsi, 2) + "</span></span>" +
         "</button>";
     }).join("") || '<p class="p07-note">当前运行没有变化图斑。</p>';
@@ -155,17 +155,31 @@
     var item = selected();
     var d = state.data;
     if (!item) {
+      var terrain = d.terrain || {};
+      var brief = d.imagery_manifest || {};
+      var stateLabel = {
+        ok: "可对比",
+        no_change: "有效观测 · 无变化图斑",
+        missing_imagery: "缺当期影像",
+        missing_data: "缺运行数据"
+      }[d.data_state] || (d.data_state || "—");
       el.detail.innerHTML =
         '<h3>P07 采石群样区</h3>' +
         '<p class="p07-sub">动态沙盘 · 数据驱动</p>' +
         "<dl>" +
         "<dt>范围</dt><dd>" + d.aoi.bbox_wgs84.map(function (v) { return num(v, 3); }).join("–") + "</dd>" +
         "<dt>面积</dt><dd>" + num(d.aoi.window_km2, 1) + " km²</dd>" +
-        "<dt>地形</dt><dd>DEM z15 · 512×512 网格</dd>" +
+        "<dt>地形</dt><dd>" + (terrain.grid_resolution_m ? terrain.grid_resolution_m + " m DSM" : "旧版示意底模") +
+        (brief.version ? " · " + esc(brief.version) : "") + "</dd>" +
+        "<dt>影像</dt><dd>" + (brief.default_scene_id ? "Sentinel-2 · 默认 " + esc(brief.default_scene_id) : "无定时相光学底图") +
+        (brief.joint_valid_ratio != null ? " · 共同有效 " + pct(brief.joint_valid_ratio) : "") + "</dd>" +
+        "<dt>状态</dt><dd>" + esc(stateLabel) + "</dd>" +
+        "<dt>生成日期</dt><dd>" + esc(fmtDate(brief.generated_at || d.source.generated_at)) + "</dd>" +
+        "<dt>业务运行</dt><dd>" + esc(fmtDate(d.source.generated_at)) + " · " + esc(sourceLabel(d.source)) + "</dd>" +
         "<dt>图斑</dt><dd>变化 " + (d.stats.change_count || 0) + " · 采动 " + (d.stats.mining_count || 0) + "</dd>" +
-        "<dt>说明</dt><dd>左侧点选候选或图斑，三维场景会聚焦到对象并重新生成图斑叠加层。</dd>" +
+        "<dt>说明</dt><dd>左侧点选候选或图斑，三维场景会聚焦到对象；面积取自事件几何在 UTM 下的重算值。</dd>" +
         "</dl>" +
-        '<span class="p07-flag">点选对象查看识别指标</span>';
+        '<span class="p07-flag">高程与量测按 30 m 源栅格、EPSG:32651 计算</span>';
       return;
     }
 
@@ -191,7 +205,7 @@
       "<h3>" + esc(item.id) + " · 变化图斑</h3>" +
       '<p class="p07-sub">' + esc(item.label || "跨时相裸土/清表变化") + "</p>" +
       "<dl>" +
-      "<dt>面积</dt><dd>" + num(item.area_ha, 2) + " ha</dd>" +
+      "<dt>面积</dt><dd>" + num(item.area_ha_utm || item.area_ha, 2) + " ha · UTM 重算</dd>" +
       "<dt>中心</dt><dd>" + item.center_lonlat.map(function (v) { return num(v, 5); }).join(", ") + "</dd>" +
       "<dt>ΔBSI / ΔNDVI</dt><dd>" + num(item.d_bsi, 3) + " / " + num(item.d_ndvi, 3) + "</dd>" +
       "<dt>耕地先验</dt><dd>" + (item.cropland_frac != null ? pct(item.cropland_frac) : "—") + "</dd>" +
@@ -276,22 +290,25 @@
         : "动态沙盘",
       kind: sel ? sel.kind : "overview",
       priority: !!(sel && sel.priority),
-      area_ha: sel ? sel.area_ha : null,
+      area_ha: sel ? (sel.area_ha_utm || sel.area_ha) : null,
       center_lonlat: sel ? sel.center_lonlat : d.aoi.center,
       focus_point: sel ? sel.center_lonlat : null,
       focus_zoom: sel ? 0.56 : 1,
       bbox: d.aoi.bbox_wgs84,
-      imagery: {
+      terrain_manifest_url: d.terrain_manifest_url || (d.terrain && d.terrain.manifest_url) || null,
+      terrain_brief: d.imagery_manifest || null,
+      aoi_id: (d.terrain && d.terrain.manifest_url) ? "p07" : null,
+      imagery: d.images && d.images.before ? {
         before: d.images.before,
-        after: d.images.after,
+        after: d.images.after || null,
         bbox: d.aoi.bbox_wgs84,
         dates: dates
-      },
+      } : null,
       patches: patches,
       showAllPatches: true,
       hideSites: true,
       focus_patches: sel ? [sel.id] : [],
-      exag: 2.6,
+      exag: 1.0,
       imagery_source: "识别运行影像 · " + (dates.base ? fmtDate(dates.base) + "→" + fmtDate(dates.now) : "Sentinel-2")
     };
     return event;
@@ -344,6 +361,7 @@
         state.selection = null;
       }
       render();
+      syncSelectionBar();
       setBusy(true, "正在生成三维场景…");
       requestAnimationFrame(function () {
         mountScene();
@@ -356,6 +374,30 @@
     });
   }
 
+  function setTab(tab) {
+    document.querySelectorAll("[data-p07-tab]").forEach(function (b) {
+      var on = b.getAttribute("data-p07-tab") === tab;
+      b.classList.toggle("is-on", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    document.querySelectorAll("[data-p07-pane]").forEach(function (p) {
+      p.hidden = p.getAttribute("data-p07-pane") !== tab;
+    });
+  }
+
+  function syncSelectionBar() {
+    var sel = selected();
+    if (el.detailDot) el.detailDot.hidden = !sel;
+    if (!el.selBar) return;
+    if (!sel) {
+      el.selBar.hidden = true;
+      return;
+    }
+    el.selBar.hidden = false;
+    var kind = sel.kind === "mining" ? "采动候选" : "变化图斑";
+    el.selLabel.textContent = "已选 " + sel.id + " · " + kind;
+  }
+
   function select(kind, id) {
     if (state.selection && state.selection.kind === kind && state.selection.id === id) return;
     if (kind === "change" && !state.showChanges) {
@@ -365,6 +407,7 @@
     state.selection = { kind: kind, id: id };
     renderLists();
     renderDetail();
+    syncSelectionBar();
     setBusy(true, "正在聚焦 " + id + "…");
     requestAnimationFrame(function () {
       mountScene();
@@ -376,6 +419,7 @@
     if (!state.selection) return;
     state.selection = null;
     render();
+    syncSelectionBar();
     setBusy(true, "正在恢复全景…");
     requestAnimationFrame(function () {
       mountScene();
@@ -477,6 +521,21 @@
     el.jobState = $("p07-job-state");
     el.jobLog = $("p07-job-log");
     el.detectBtn = $("p07-detect");
+    el.selBar = $("p07-sel-bar");
+    el.selLabel = $("p07-sel-label");
+    el.detailDot = $("p07-detail-dot");
+
+    document.querySelectorAll("[data-p07-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        setTab(btn.getAttribute("data-p07-tab"));
+      });
+    });
+    if ($("p07-goto-detail")) {
+      $("p07-goto-detail").addEventListener("click", function () { setTab("detail"); });
+    }
+    if ($("p07-quick-clear")) {
+      $("p07-quick-clear").addEventListener("click", clearSelection);
+    }
 
     el.params.innerHTML =
       "<dt>dBSI</dt><dd><code>&gt; 0.12</code></dd>" +

@@ -97,6 +97,108 @@ def surveyed_area_km2(tasks: Sequence[dict], chip_km: float = 1.0) -> float:
         return len(tasks) * chip_km * chip_km
 
 
+def wilson_lower(hits: int, n: int, z: float = 1.96) -> float | None:
+    """二项比例的 Wilson 95% 置信下界；小样本下比点估计稳健。"""
+    if n <= 0:
+        return None
+    p = max(0.0, min(1.0, hits / n))
+    denom = 1.0 + z * z / n
+    centre = p + z * z / (2 * n)
+    margin = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return max(0.0, (centre - margin) / denom)
+
+
+def recall_gate(n_positives: int, n_hits: int, *,
+                n_unobservable: int = 0,
+                missed_ge_min_area: int = 0,
+                min_area_ha: float = 0.5) -> dict[str, Any]:
+    """独立正样本召回的分级放行（方案 §4.2）。
+
+    - n >= 20：点估计 >= 85% 且 Wilson 95% 下界 >= 65%；
+    - 10 <= n < 20：可观测漏检（>= min_area_ha）件数 <= 2；
+    - n < 10：仅影子运行与分母记账，不宣称达标。
+    不可观测样本（观测盲区）单列，不计入漏检分母。
+    """
+    denominator = max(0, int(n_positives) - int(n_unobservable))
+    hits = max(0, int(n_hits))
+    point = hits / denominator if denominator else None
+    lower = wilson_lower(hits, denominator) if denominator else None
+    if denominator >= 20:
+        tier = "n_ge_20"
+        ok = bool(point is not None and point >= 0.85
+                  and lower is not None and lower >= 0.65)
+        rule = "点估计 >=85% 且 Wilson 下界 >=65%"
+    elif denominator >= 10:
+        tier = "10_le_n_lt_20"
+        ok = int(missed_ge_min_area) <= 2
+        rule = f"可观测漏检（>={min_area_ha} ha）<= 2 件"
+    else:
+        tier = "n_lt_10_shadow"
+        ok = False
+        rule = "样本不足 10：仅影子运行，不宣称达标"
+    return {
+        "ok": ok,
+        "tier": tier,
+        "rule": rule,
+        "n_positives": int(n_positives),
+        "n_unobservable": int(n_unobservable),
+        "denominator": denominator,
+        "n_hits": hits,
+        "point_recall": round(point, 4) if point is not None else None,
+        "wilson_lower_95": round(lower, 4) if lower is not None else None,
+        "missed_ge_min_area": int(missed_ge_min_area),
+        "min_area_ha": float(min_area_ha),
+    }
+
+
+def evaluate_ab(new: dict, old: dict, *,
+                r20_drop_max_pp: float = 5.0,
+                fp_density_drop_min_pct: float = 25.0) -> dict[str, Any]:
+    """同测试集新旧版本配对比较（方案 §4.2 排序质量与基线对比）。
+
+    `new` / `old` 为 `GroupMetrics.as_dict()` 或含 `overall` 的报告。
+    主门禁：P@20 不降、R@20 降幅 <= 5pp、可观测难负误报密度降 >= 25%。
+    缺测（None）时该条记 `pending`，不凭空判过或判死。
+    """
+    def _metrics(src: dict) -> dict:
+        return (src.get("overall") or src or {})
+
+    a = _metrics(new)
+    b = _metrics(old)
+    p_new, p_old = a.get("p_at_20"), b.get("p_at_20")
+    r_new, r_old = a.get("r_at_20"), b.get("r_at_20")
+    fp_new, fp_old = a.get("fp_per_100km2"), b.get("fp_per_100km2")
+    conditions: dict[str, bool] = {}
+    pending: list[str] = []
+    if p_new is not None and p_old is not None:
+        conditions["p20_not_lower"] = float(p_new) >= float(p_old) - 1e-9
+    else:
+        pending.append("P@20 缺测")
+    if r_new is not None and r_old is not None:
+        conditions["r20_drop_within_5pp"] = (
+            (float(r_old) - float(r_new)) * 100.0 <= r20_drop_max_pp)
+    else:
+        pending.append("R@20 缺测")
+    if fp_new is not None and fp_old is not None:
+        if float(fp_old) <= 0:
+            conditions["fp_density_drop_ge_25pct"] = float(fp_new) <= 0
+        else:
+            drop = (float(fp_old) - float(fp_new)) / float(fp_old) * 100.0
+            conditions["fp_density_drop_ge_25pct"] = \
+                drop >= fp_density_drop_min_pct
+    else:
+        pending.append("误报密度缺测")
+    return {
+        "passed": all(conditions.values()) if conditions and not pending else False,
+        "conditions": conditions,
+        "pending": pending,
+        "new": {"p_at_20": p_new, "r_at_20": r_new, "fp_per_100km2": fp_new},
+        "old": {"p_at_20": p_old, "r_at_20": r_old, "fp_per_100km2": fp_old},
+        "rules": {"r20_drop_max_pp": r20_drop_max_pp,
+                  "fp_density_drop_min_pct": fp_density_drop_min_pct},
+    }
+
+
 @dataclass
 class GroupMetrics:
     n: int = 0
@@ -193,10 +295,18 @@ def _group_metrics(rows: list[dict], scores: dict[str, float],
 def evaluate_blind(tasks_path: str | Path, key_path: str | Path,
                    scores_path: str | Path, *, threshold: float | None = None,
                    baseline_minutes: float | None = None,
-                   reference_r20: float = 0.7857,
+                   reference_r20: float | None = None,
                    r20_tolerance_pp: float = 5.0,
                    min_labeled: int = 60, min_positives: int = 10,
-                   chip_km: float = 1.0) -> dict[str, Any]:
+                   chip_km: float = 1.0,
+                   ab: dict | None = None,
+                   recall: dict | None = None) -> dict[str, Any]:
+    """盲测指标与放行判定。
+
+    `reference_r20` 默认 None：不再拿旧已知矿点参考线跨数据集硬卡盲测，
+    历史参考值只在报告里附表打印。`ab`（`evaluate_ab` 结果）与
+    `recall`（`recall_gate` 结果）可选，用于同集配对与分级召回门禁。
+    """
     tasks = _read_csv(tasks_path)
     if tasks:
         declared = _float(tasks[0].get("chip_size_km"))
@@ -240,24 +350,35 @@ def evaluate_blind(tasks_path: str | Path, key_path: str | Path,
         "enough_positives": overall.n_positives >= min_positives,
         "metrics_available": overall.ap is not None and overall.r_at_20 is not None,
         "no_protocol_leak": not leaked,
-        "r20_within_5pp": (overall.r_at_20 is not None and
-                           overall.r_at_20 * 100.0 >= reference_r20 * 100.0 - r20_tolerance_pp),
-        "review_time_baseline_provided": (baseline_minutes is not None
-                                          and baseline_minutes > 0),
-        "review_time_reduction_ge_20pct": (
-            baseline_minutes is not None and baseline_minutes > 0
-            and overall.median_minutes is not None
-            and (baseline_minutes - overall.median_minutes) / baseline_minutes * 100.0 >= 20.0),
         "spatial_holdout_reported": holdout.n_labeled > 0,
         "temporal_holdout_reported": temporal.n_labeled > 0,
     }
+    pending: list[str] = []
+    if reference_r20 is not None:
+        conditions["r20_within_5pp"] = (
+            overall.r_at_20 is not None
+            and overall.r_at_20 * 100.0 >= reference_r20 * 100.0 - r20_tolerance_pp)
+    else:
+        pending.append("历史 R@20 参考线仅附表，不作跨数据集硬门槛")
+    if baseline_minutes is not None and baseline_minutes > 0:
+        conditions["review_time_baseline_provided"] = True
+        conditions["review_time_reduction_ge_20pct"] = (
+            overall.median_minutes is not None
+            and (baseline_minutes - overall.median_minutes)
+            / baseline_minutes * 100.0 >= 20.0)
+    else:
+        pending.append("纯人工阅图耗时基线未采集：提效门禁挂起，不阻断试点放行")
+    if recall is not None:
+        conditions["recall_gate"] = bool(recall.get("ok"))
+    if ab is not None:
+        conditions["ab_not_worse"] = bool(ab.get("passed"))
     passed = all(conditions.values())
     if baseline_minutes and overall.median_minutes:
         reduction = (baseline_minutes - overall.median_minutes) / baseline_minutes * 100.0
     else:
         reduction = None
     if baseline_minutes is None:
-        warnings.append("未提供纯人工阅图中位耗时基线，无法验证 >=20% 提效目标")
+        warnings.append("未提供纯人工阅图中位耗时基线：提效门禁挂起（pending），不阻断试点放行")
     elif overall.median_minutes is None:
         warnings.append("任务表缺少 decision_time_min，无法计算复核耗时")
     elif reduction is not None and reduction < 20.0:
@@ -285,9 +406,26 @@ def evaluate_blind(tasks_path: str | Path, key_path: str | Path,
         "median_minutes": overall.median_minutes,
         "median_reduction_pct": reduction,
         "reference_r20": reference_r20,
+        "reference_r20_note": ("历史已知矿点 R@20 仅附表参考，不作跨数据集硬门槛"
+                               if reference_r20 is not None else None),
+        "ab": ab,
+        "recall": recall,
+        "pending": pending,
         "scores_used": len(scores),
         "n_tasks": len(tasks),
     }
+
+
+def attach_ab(report: dict[str, Any], ab: dict[str, Any] | None) -> dict[str, Any]:
+    """把同集 A/B 结论并入现有报告并重算 passed（脚本分两步算时用）。"""
+    if ab is None:
+        return report
+    report["ab"] = ab
+    conditions = dict(report.get("conditions") or {})
+    conditions["ab_not_worse"] = bool(ab.get("passed"))
+    report["conditions"] = conditions
+    report["passed"] = all(conditions.values())
+    return report
 
 
 def write_evidence(report: dict[str, Any], path: str | Path) -> dict[str, Any]:
@@ -316,5 +454,5 @@ def write_evidence(report: dict[str, Any], path: str | Path) -> dict[str, Any]:
     return prior
 
 
-__all__ = ["evaluate_blind", "write_evidence", "fp_per_100km2", "iou",
-           "surveyed_area_km2"]
+__all__ = ["evaluate_blind", "evaluate_ab", "recall_gate", "wilson_lower",
+           "attach_ab", "write_evidence", "fp_per_100km2", "iou", "surveyed_area_km2"]

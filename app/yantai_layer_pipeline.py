@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import threading
 import traceback
@@ -422,7 +423,9 @@ def _derive_layer_payloads(batch_files: dict[str, Path]) -> dict[str, dict]:
             "dw_crops_p50", "dw_crops_max", "dw_bare_p50", "dw_trees_p50",
             "dw_built_p50", "dw_recovery")),
         "L3_alphaearth_emb": ("embedding_scores.json", (
-            "ae_cosine_dist", "ae_mine_similarity", "ae_farmland_similarity")),
+            "ae_cosine_dist", "ae_mine_similarity", "ae_farmland_similarity",
+            "ae_confounder_similarity", "ae_prototype_margin",
+            "ae_mining_direction")),
         "L4_sar_insar": ("s1_change.json", ("dvv_db", "dvh_db", "s1_strength")),
         "L5_terrain_dem": ("terrain_stats.json", ("slope_deg", "tpi", "roughness")),
         "L6_history_night": ("history_bare_2000_2024.json", (
@@ -488,6 +491,7 @@ def _ingest_gscloud_batch(batch: Path, slots: list[str],
                           job_id: str, *,
                           run_id: str | None = None,
                           context: dict | None = None) -> tuple[list[str], list[str]]:
+    """高分收件箱两阶段：无复核表只切片入池；有复核表才提交 L7。"""
     if "L7_highres_verify" not in slots:
         return [], ["本次未选择 L7_highres_verify，gscloud 批次未入槽"]
     run_id = run_id or f"gscloud-{_now().astimezone():%Y%m%d-%H%M%S}-slot"
@@ -499,30 +503,153 @@ def _ingest_gscloud_batch(batch: Path, slots: list[str],
     if archive is not None:
         temp_dir = tempfile.TemporaryDirectory(prefix="yantai-gscloud-zip-")
         _safe_extract(archive, Path(temp_dir.name))
-        raw_dir = Path(temp_dir.name)
+        raw_dir = gscloud._scene_root(Path(temp_dir.name))
+    review_csv = next(iter(sorted(batch.rglob("*review*.csv"))), None)
+    args = ["--run-id", run_id, "--ingest-raw", str(raw_dir)]
+    if review_csv is not None:
+        args += ["--review-csv", str(review_csv)]
     old_base, old_samples = gscloud.GSCLOUD_BASE, gscloud.SAMPLES_DIR
     gscloud.GSCLOUD_BASE = config.DATA / "yantai_gscloud"
     gscloud.SAMPLES_DIR = config.DATA / "yantai_samples"
     try:
-        code = gscloud.main_with_args([
-            "--run-id", run_id, "--ingest-raw", str(raw_dir), "--already-ortho",
-        ])
+        run_dir_early = config.DATA / "yantai_gscloud" / run_id
+        run_dir_early.mkdir(parents=True, exist_ok=True)
+        queue_source = gscloud._latest_queue()
+        if queue_source is not None:
+            (run_dir_early / "procurement_plan.json").write_bytes(
+                Path(queue_source).read_bytes())
+        code = gscloud.main_with_args(args)
     finally:
         gscloud.GSCLOUD_BASE, gscloud.SAMPLES_DIR = old_base, old_samples
         if temp_dir is not None:
             temp_dir.cleanup()
     if code != 0:
-        raise PipelineError("高分批次摄取失败；请检查是否为已正射的 GF-1/GF-2 产品")
+        raise PipelineError("高分批次摄取失败；请检查影像、CRS/RPC 与 XML 元数据是否完整")
     run_dir = config.DATA / "yantai_gscloud" / run_id
     if context is not None:
         context["ingest_dir"] = run_dir
         context["run_id"] = run_id
     hr = run_dir / "hr_factors.json"
-    if not hr.is_file():
+    reviewed = _reviewed_hr_items(run_dir)
+    if reviewed.get("items"):
+        return _commit_highres_dir(
+            run_dir, reviewed["items"], context=context, job_id=job_id)
+    state = _highres_state_summary(run_dir) if hr.is_file() else {}
+    patches = int((state.get("counts") or {}).get("awaiting_review", 0))
+    if not patches and not state.get("total"):
         raise PipelineError(
-            "高分批次已摄取，但没有 hr_factors.json；请先填写复核表 "
-            "（review CSV）并标记 status=reviewed 后再入 L7")
-    files: dict[str, Path] = {"hr_factors.json": hr}
+            "高分批次没有生成切片：请确认 data/yantai_gscloud/ 下存在最新 "
+            "procurement_plan.json，且影像带 CRS/RPC 与精确拍摄日期")
+    notes = [f"高分切片与预标注已就绪（{patches or state.get('total', 0)} 个事件），"
+             "请前往高分复核工作台完成人工判读后提交入 L7"]
+    if context is not None:
+        context["status"] = "awaiting_review"
+        context["patches"] = patches
+        context["changed"] = []
+    return [], notes
+
+
+# ------------------------------------------------------------------ 高分复核
+def _highres_state_summary(run_dir: Path) -> dict:
+    from mining_watch import highres_state
+
+    return highres_state.summary(run_dir)
+
+
+def _reviewed_hr_items(run_dir: Path) -> dict:
+    """把 review_state 中已签字条目汇总为标准 hr_factors 结构。"""
+    from mining_watch import highres_state
+
+    state = highres_state.read(run_dir)
+    items: dict[str, dict] = {}
+    warnings: list[str] = []
+    for event_id, record in (state.get("items") or {}).items():
+        if str(record.get("status")) != "reviewed":
+            continue
+        reviewer = str(record.get("reviewer") or "").strip()
+        if not reviewer:
+            warnings.append(f"{event_id}: 已复核但缺 reviewer，跳过")
+            continue
+        meta = multisource.read_json(run_dir / "patches" / event_id / "meta.json", {})
+        after = (meta.get("patches") or {}).get("after") or {}
+        domain = str(record.get("domain") or meta.get("domain") or "mining")
+        try:
+            gsd = float(record.get("sensor_gsd_m")
+                        if record.get("sensor_gsd_m") is not None
+                        else after.get("sensor_gsd_m"))
+        except (TypeError, ValueError):
+            gsd = None
+        capture = str(record.get("capture_date")
+                      or after.get("capture_date") or "").strip()
+        capture_before = str(record.get("capture_date_before")
+                             or ((meta.get("patches") or {}).get("before")
+                                 or {}).get("capture_date") or "").strip()
+        registration = meta.get("registration") or record.get("registration") or {}
+        try:
+            reg_err = float(registration.get("error_px"))
+        except (TypeError, ValueError):
+            reg_err = None
+        factors = []
+        for fid, value in (record.get("factors_json") or {}).items():
+            try:
+                strength = float(value)
+            except (TypeError, ValueError):
+                continue
+            if strength not in (0.0, 0.33, 0.67, 1.0):
+                warnings.append(f"{event_id}: {fid}={value} 不是离散热强度，跳过")
+                continue
+            if str(fid).upper() == "F07" and (gsd is None or gsd > 1.0):
+                warnings.append(f"{event_id}: F07 需 sensor_gsd_m<=1.0，入槽时跳过")
+                continue
+            factors.append({
+                "id": str(fid).upper(),
+                "strength": strength,
+                "observed_at": capture or None,
+                "source": f"{record.get('sensor') or after.get('sensor') or '高分影像'}"
+                          f"（{gsd if gsd is not None else '?'} m）",
+                "sensor_gsd_m": gsd,
+                "reviewer": reviewer,
+                "is_preannotation": False,
+                "note": record.get("note"),
+            })
+        if not factors:
+            warnings.append(f"{event_id}: 没有可入槽的人工因子，跳过")
+            continue
+        quality = []
+        if reg_err is not None and reg_err > 1.0:
+            quality.append({"id": "Q01", "strength": 1.0,
+                            "note": f"配准误差 {reg_err:.2f} px > 1.0，高分因子降权"})
+        items[event_id] = {
+            "domain": domain,
+            "sensor": record.get("sensor") or after.get("sensor"),
+            "sensor_gsd_m": gsd,
+            "capture_date": capture or None,
+            "capture_date_before": capture_before or None,
+            "registration_error_px": reg_err,
+            "reviewer": reviewer,
+            "label": record.get("label"),
+            "reason_code": record.get("reason_code"),
+            "factors": factors,
+            "quality": quality,
+            "source": "高分在线/离线人工复核",
+        }
+    return {"items": items, "warnings": warnings}
+
+
+def _commit_highres_dir(run_dir: Path, items: dict[str, dict], *,
+                        context: dict | None = None,
+                        job_id: str = "") -> tuple[list[str], list[str]]:
+    from mining_watch import highres_state
+
+    payload = {
+        "status": "reviewed",
+        "items": items,
+        "warnings": [],
+        "note": "F02/F04/F05/F06/F07/F13 仅来自高分人工复核；F07 需 <=1.0 m。",
+        "generated_at": multisource.now_iso(),
+    }
+    multisource.write_json(run_dir / "hr_factors.json", payload)
+    files: dict[str, Path] = {"hr_factors.json": run_dir / "hr_factors.json"}
     patches = run_dir / "patches"
     if patches.is_dir():
         for path in patches.rglob("*"):
@@ -531,17 +658,76 @@ def _ingest_gscloud_batch(batch: Path, slots: list[str],
     labels = config.DATA / "yantai_samples" / "verified_labels.csv"
     if labels.is_file():
         files["verified_labels.csv"] = labels
+    captures = [str(item.get("capture_date") or "")[:10] for item in items.values()]
+    data_date = max([value for value in captures if len(value) == 10], default=None)
     manifest = multisource.read_json(run_dir / "manifest.json", {})
-    _commit_slot("L7_highres_verify", files, source="gscloud",
-                 data_date=manifest.get("as_of"),
-                 manifest={"source": "gscloud", "data_date": manifest.get("as_of"),
-                           "limitations": [
-                               "高分目视复核不等于现场核查；图角保留传感器/分辨率/日期。",
-                               "F07 仅在 sensor_gsd_m<=1.0 m 时有效。"]},
-                 job_id=job_id)
+    info = _commit_slot("L7_highres_verify", files, source="gscloud",
+                        data_date=data_date or manifest.get("as_of"),
+                        manifest={"source": "gscloud",
+                                  "data_date": data_date or manifest.get("as_of"),
+                                  "limitations": [
+                                      "高分目视复核不等于现场核查；图角保留传感器/分辨率/日期。",
+                                      "F07 仅在 sensor_gsd_m<=1.0 m 时有效。"]},
+                        job_id=job_id)
+    highres_state.bulk_status(run_dir, list(items), "committed_l7")
     if context is not None:
-        context.setdefault("changed", []).append("L7_highres_verify")
-    return ["L7_highres_verify"], [f"高分批次 {run_id} 已写入 L7"]
+        context["status"] = "committed_l7"
+        context["changed"] = ["L7_highres_verify"]
+        context["version"] = info.get("version")
+    return ["L7_highres_verify"], [f"高分批次 {run_dir.name} 已写入 L7（{len(items)} 个事件）"]
+
+
+def start_highres_commit(run_id: str, actor: dict | None = None) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", str(run_id or "")):
+        raise PipelineError("非法 run_id")
+    return _start("highres", lambda: commit_highres_run(run_id, actor=actor))
+
+
+def commit_highres_run(run_id: str, actor: dict | None = None) -> dict:
+    """批次级提交：汇总已复核条目 → L7 强门禁 → 重算发布 → 样本幂等沉淀。"""
+    from mining_watch import highres_state
+
+    run_dir = config.DATA / "yantai_gscloud" / run_id
+    if not run_dir.is_dir():
+        raise PipelineError(f"高分批次不存在：{run_id}")
+    reviewed = _reviewed_hr_items(run_dir)
+    if not reviewed["items"]:
+        raise PipelineError("该批次没有已确认（reviewed）的判读记录，无法提交入 L7")
+    job_id = _ACTIVE or ""
+    changed, notes = _commit_highres_dir(run_dir, reviewed["items"], job_id=job_id)
+    # 样本库：只写 confirmed/excluded，inconclusive 不入训练表。
+    from mining_watch import highres_labels
+
+    label_rows = []
+    for event_id, item in reviewed["items"].items():
+        record = (highres_state.read(run_dir).get("items") or {}).get(event_id) or {}
+        label_rows.append({
+            "event_id": event_id,
+            "sensor": item.get("sensor"),
+            "sensor_gsd_m": item.get("sensor_gsd_m"),
+            "capture_date": item.get("capture_date"),
+            "label": record.get("label") or item.get("label"),
+            "stratum": "highres_review",
+            "reason_code": record.get("reason_code") or item.get("reason_code"),
+            "reviewer": item.get("reviewer"),
+            "note": record.get("note"),
+            "domain": item.get("domain"),
+        })
+    samples = highres_labels.upsert_verified_labels(
+        label_rows, config.DATA / "yantai_samples" / "verified_labels.csv")
+    result: dict[str, Any] = {"slots_changed": changed, "notes": notes,
+                              "samples": samples, "committed": reviewed["warnings"]}
+    try:
+        result.update(_reanalyze(changed, actor=actor,
+                                 trigger="highres-commit", job_id=job_id))
+        highres_state.bulk_status(run_dir, list(reviewed["items"]),
+                                  "fused_published")
+    except PipelineError as exc:
+        result["ok"] = True
+        result["status"] = "committed_without_reanalyze"
+        result["reanalyze_error"] = str(exc)
+        notes.append(f"L7 已激活；多源重算暂未执行：{exc}")
+    return result
 
 
 # ------------------------------------------------------------------ replace
@@ -959,39 +1145,39 @@ def _write_temp_json(path: Path, value: Any) -> Path:
 
 
 # ------------------------------------------------------- gscloud 检索包
-def build_procurement_package(top: int = 20) -> tuple[bytes, str]:
+def build_procurement_package(top: int = 25) -> tuple[bytes, str]:
     """按当前 L1 候选生成 gscloud.cn 定向检索包（GeoJSON + 参数清单）。"""
     import io
     import zipfile
 
-    layers = layer_features.active_layers(refresh=True)
-    l1 = layers.get("L1_optical_change")
-    source_label = "L1_optical_change"
-    version = None
-    features: list[dict] = []
-    if l1:
-        version = l1["version"]
-        # 高分采购队列以陆地候选为主；河道候选面积大、数量多，会挤掉矿区图斑。
-        features = _features(Path(l1["dir"]) / "candidates_land.geojson")
-    if not features:
-        active = yantai_release.latest().get("active_run_id")
-        if active:
-            try:
-                detail = yantai_release.get_release(active)
-                features = (detail.get("candidates") or {}).get("features") or []
-                source_label = f"release:{active}"
-                version = active
-            except (ValueError, LookupError):
-                features = []
-    if not features:
-        fallback = config.DATA / "yantai_2025_v2" / "candidates_mining_belt.geojson"
-        features = _features(fallback)
-        source_label = str(fallback.relative_to(config.ROOT)) if features else source_label
-    if not features:
-        raise PipelineError("L1 未激活且当前版本无候选，无法生成高分采购包")
     from scripts import yantai_gscloud_ingest as gscloud
 
-    items = gscloud._queue_items(features, max(1, min(int(top or 20), 50)))
+    limit = max(1, min(int(top or 20), 50))
+    features, source_label = gscloud._load_candidates(
+        None, "all", top_land=15, top_river=10)
+    if not features:
+        layers = layer_features.active_layers(refresh=True)
+        l1 = layers.get("L1_optical_change")
+        if l1:
+            features = _features(Path(l1["dir"]) / "candidates_land.geojson")
+            source_label = "L1_optical_change"
+        if not features:
+            active = yantai_release.latest().get("active_run_id")
+            if active:
+                try:
+                    detail = yantai_release.get_release(active)
+                    features = (detail.get("candidates") or {}).get("features") or []
+                    source_label = f"release:{active}"
+                except (ValueError, LookupError):
+                    features = []
+        if not features:
+            fallback = config.DATA / "yantai_2025_v2" / "candidates_mining_belt.geojson"
+            features = _features(fallback)
+            source_label = str(fallback.relative_to(config.ROOT)) if features else source_label
+    if not features:
+        raise PipelineError("L1 未激活且当前版本无候选，无法生成高分采购包")
+
+    items = gscloud._queue_items(features, limit)
     ids = {item["event_id"] for item in items}
     selected = []
     for feature in features:
@@ -999,36 +1185,51 @@ def build_procurement_package(top: int = 20) -> tuple[bytes, str]:
         event_id = props.get("id") or props.get("event_id")
         if event_id in ids:
             selected.append(feature)
+    land = [f for f in selected
+            if (f.get("properties") or {}).get("queue_domain") != "river"]
+    river = [f for f in selected
+             if (f.get("properties") or {}).get("queue_domain") == "river"]
     plan = {
         "generated_at": _now().astimezone().isoformat(timespec="seconds"),
         "source": source_label,
-        "slot_version": version,
+        "slot_version": None,
         "top": len(items),
+        "channels": {"land": len(land), "river": len(river),
+                     "manual": sum(1 for item in items
+                                   if item.get("queue_reason") == "manual_requested")},
         "items": items,
         "note": "AOI 为候选外接多边形，不是许可边界；高分只用于复核，不改变合规状态。",
     }
-    aoi = {"type": "FeatureCollection", "name": "gscloud_procurement_aoi",
+    aoi = {"type": "FeatureCollection", "name": "gscloud_procurement_aoi_all",
            "features": selected}
     readme = (
         "地理空间数据云定向检索包\n"
         f"生成时间：{plan['generated_at']}\n"
-        f"来源槽位：{source_label} / {version or '—'}\n\n"
+        f"来源：{source_label}\n"
+        f"条目：陆地 {len(land)} / 河道 {len(river)}\n\n"
         "用法：\n"
-        "1. 打开 gscloud.cn，进入高分二号/高分一号/ Landsat 检索；\n"
-        "2. 上传 procurement_aoi.geojson 作为检索范围（或逐个输入中心经纬度）；\n"
+        "1. 打开 gscloud.cn，进入高分二号/高分一号/Landsat 检索；\n"
+        "2. 上传 procurement_aoi_all.geojson 作为检索范围（也可分通道上传 "
+        "procurement_aoi_land.geojson / procurement_aoi_river.geojson）；\n"
         f"3. 云量<10%；以 review_target_date="
         f"{plan['items'][0].get('review_target_date') if plan['items'] else '—'} 为界："
         "before 取该日前最近一景，after 取该日后最早一景；\n"
-        "4. 下载的 .tar.gz/.zip 直接放到 data/yantai_gscloud/inbox/（不要放子目录），"
-        "后台监听会自动解压、RPC 正射、切片并生成复核表；\n"
-        "5. 填写 hr_review_template.csv 并标记 reviewed 后，运行 "
+        "4. 河道采砂/侵占优先 GF-2（0.8 m）或无人机 DOM，F07 只在 GSD<=1.0 m 时解封；\n"
+        "5. 下载的 .tar.gz/.zip 直接放到 data/yantai_gscloud/inbox/（不要放子目录），"
+        "后台监听会自动解压、RPC 正射、切片与预标注；\n"
+        "6. 在高分复核台完成判读并提交入 L7，或填写 hr_review_template.csv 后运行 "
         "scripts/yantai_layer_update.py --slot L7_highres_verify --from-dir <运行目录>。\n\n"
         "红线：高分目视复核不等于现场核查；F07 仅在 sensor_gsd_m<=1.0 m 时有效。\n"
     )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("procurement_aoi.geojson",
-                    json.dumps(aoi, ensure_ascii=False))
+        zf.writestr("procurement_aoi_all.geojson", json.dumps(aoi, ensure_ascii=False))
+        zf.writestr("procurement_aoi_land.geojson", json.dumps(
+            {**aoi, "name": "gscloud_procurement_aoi_land", "features": land},
+            ensure_ascii=False))
+        zf.writestr("procurement_aoi_river.geojson", json.dumps(
+            {**aoi, "name": "gscloud_procurement_aoi_river", "features": river},
+            ensure_ascii=False))
         zf.writestr("procurement_plan.json",
                     json.dumps(plan, ensure_ascii=False, indent=1))
         zf.writestr("README.txt", readme)

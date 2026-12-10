@@ -1,0 +1,208 @@
+{
+ "old": {
+  "path": "data\\yantai_releases\\yt-nrt-20261209-102500-openw",
+  "manifest": {
+   "run_id": "yt-nrt-20261209-102500-openw",
+   "trigger": "open-watch-manual",
+   "slot": null,
+   "source_as_of": "2026-09-22",
+   "observed_through": null,
+   "latest_evidence_date": null,
+   "published_at": null,
+   "model_version": "yantai-open-quarry-v2"
+  },
+  "stats": {
+   "count": 2,
+   "area_ha_total": 24.84,
+   "area_ha_median": 21.72,
+   "tiers": {
+    "A": 1,
+    "B": 1
+   },
+   "priorities": {
+    "P1": 1,
+    "P2": 1
+   }
+  },
+  "labels": {
+   "positives": 14,
+   "pos_hit": 1,
+   "negatives": 16,
+   "neg_hit": 0,
+   "missed": [
+    {
+     "point_id": "FIELD-POS-01",
+     "dist_m": 414.7
+    },
+    {
+     "point_id": "FIELD-POS-03",
+     "dist_m": 8448.1
+    },
+    {
+     "point_id": "FIELD-POS-04",
+     "dist_m": 1647.3
+    },
+    {
+     "point_id": "FIELD-POS-05",
+     "dist_m": 5957.0
+    },
+    {
+     "point_id": "FIELD-POS-06",
+     "dist_m": 500.8
+    },
+    {
+     "point_id": "FIELD-POS-07",
+     "dist_m": 734.0
+    },
+    {
+     "point_id": "FIELD-POS-08",
+     "dist_m": 569.0
+    },
+    {
+     "point_id": "FIELD-POS-09",
+     "dist_m": 1266.2
+    },
+    {
+     "point_id": "FIELD-POS-10",
+     "dist_m": 1265.5
+    },
+    {
+     "point_id": "FIELD-POS-11",
+     "dist_m": 1942.7
+    },
+    {
+     "point_id": "FIELD-POS-12",
+     "dist_m": 3757.1
+    },
+    {
+     "point_id": "FIELD-POS-13",
+     "dist_m": 2432.8
+    },
+    {
+     "point_id": "FIELD-POS-14",
+     "dist_m": 2432.8
+    }
+   ],
+   "false_alarms": [],
+   "recall": 0.0714,
+   "false_alarm_rate": 0.0
+  }
+ },
+ "new": {
+  "path": "data\\yantai_releases\\yt-nrt-20261210-022000-openw",
+  "manifest": {
+   "run_id": "yt-nrt-20261210-022000-openw",
+   "trigger": "open-watch-manual",
+   "slot": "special_mining_belt",
+   "source_as_of": "2026-09-22",
+   "observed_through": "2026-09-22",
+   "latest_evidence_date": "2026-09-22",
+   "published_at": "2026-12-10T19:18:49+08:00",
+   "model_version": "yantai-open-quarry-v4"
+  },
+  "stats": {
+   "count": 3,
+   "area_ha_total": 20.88,
+   "area_ha_median": 2.68,
+   "tiers": {
+    "A": 1,
+    "B": 2
+   },
+   "priorities": {
+    "P1": 1,
+    "P2": 2
+   }
+  },
+  "labels": {
+   "positives": 14,
+   "pos_hit": 1,
+   "negatives": 16,
+   "neg_hit": 0,
+   "missed": [
+    {
+     "point_id": "FIELD-POS-01",
+     "dist_m": 414.7
+    },
+    {
+     "point_id": "FIELD-POS-03",
+     "dist_m": 8448.1
+    },
+    {
+     "point_id": "FIELD-POS-04",
+     "dist_m": 884.7
+    },
+    {
+     "point_id": "FIELD-POS-05",
+     "dist_m": 5958.9
+    },
+    {
+     "point_id": "FIELD-POS-06",
+     "dist_m": 500.8
+    },
+    {
+     "point_id": "FIELD-POS-07",
+     "dist_m": 749.5
+    },
+    {
+     "point_id": "FIELD-POS-08",
+     "dist_m": 569.0
+    },
+    {
+     "point_id": "FIELD-POS-09",
+     "dist_m": 1275.8
+    },
+    {
+     "point_id": "FIELD-POS-10",
+     "dist_m": 1274.9
+    },
+    {
+     "point_id": "FIELD-POS-11",
+     "dist_m": 1954.2
+    },
+    {
+     "point_id": "FIELD-POS-12",
+     "dist_m": 3761.0
+    },
+    {
+     "point_id": "FIELD-POS-13",
+     "dist_m": 2432.8
+    },
+    {
+     "point_id": "FIELD-POS-14",
+     "dist_m": 2432.8
+    }
+   ],
+   "false_alarms": [],
+   "recall": 0.0714,
+   "false_alarm_rate": 0.0
+  },
+  "rank_monotonic": true,
+  "rank_scores": [
+   87.2,
+   79.1,
+   78.2
+  ]
+ },
+ "overlap": [
+  {
+   "old_index": 0,
+   "old_id": "YT-MB-02619E41130N-202505",
+   "new_index": 0,
+   "new_id": "YT-MB-02620E41131N-202505",
+   "iou": 0.722,
+   "cover": 0.722,
+   "dist_m": 74.4
+  },
+  {
+   "old_index": 1,
+   "old_id": "YT-MB-02542E41136N-202508",
+   "new_index": 2,
+   "new_id": "YT-MB-02542E41137N-202508",
+   "iou": 0.859,
+   "cover": 0.859,
+   "dist_m": 12.9
+  }
+ ],
+ "radius_m": 100.0,
+ "labels_file": "F:\\警务遥感\\data\\yantai_samples\\field_verification_30_20261209.csv"
+}

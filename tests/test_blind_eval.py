@@ -109,3 +109,95 @@ class BlindEvalTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class RecallGateTest(unittest.TestCase):
+    def test_wilson_lower_is_conservative(self):
+        lower = blind_eval.wilson_lower(18, 20)
+        self.assertIsNotNone(lower)
+        self.assertLess(lower, 0.90)
+        self.assertGreater(lower, 0.65)
+        self.assertIsNone(blind_eval.wilson_lower(0, 0))
+
+    def test_tier_n_ge_20_requires_wilson(self):
+        ok = blind_eval.recall_gate(25, 23)          # 92%, Wilson ~0.75
+        self.assertTrue(ok["ok"], ok)
+        thin = blind_eval.recall_gate(25, 20)        # 80% 点估计就不够
+        self.assertFalse(thin["ok"])
+        self.assertEqual(thin["tier"], "n_ge_20")
+
+    def test_tier_10_to_20_uses_missed_count(self):
+        good = blind_eval.recall_gate(15, 13, missed_ge_min_area=1)
+        self.assertTrue(good["ok"], good)
+        bad = blind_eval.recall_gate(15, 13, missed_ge_min_area=3)
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["tier"], "10_le_n_lt_20")
+
+    def test_small_sample_is_shadow_only(self):
+        result = blind_eval.recall_gate(6, 6)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["tier"], "n_lt_10_shadow")
+
+    def test_unobservable_excluded_from_denominator(self):
+        result = blind_eval.recall_gate(22, 18, n_unobservable=2)
+        self.assertEqual(result["denominator"], 20)
+        self.assertAlmostEqual(result["point_recall"], 0.9)
+
+
+class AbEvalTest(unittest.TestCase):
+    def _metrics(self, p20, r20, fp):
+        return {"overall": {"p_at_20": p20, "r_at_20": r20, "fp_per_100km2": fp}}
+
+    def test_ab_passes_when_not_worse(self):
+        result = blind_eval.evaluate_ab(
+            self._metrics(0.80, 0.90, 1.0), self._metrics(0.75, 0.92, 1.6))
+        self.assertTrue(result["passed"], result)
+
+    def test_ab_fails_on_recall_drop(self):
+        result = blind_eval.evaluate_ab(
+            self._metrics(0.80, 0.80, 1.0), self._metrics(0.75, 0.92, 1.6))
+        self.assertFalse(result["conditions"]["r20_drop_within_5pp"])
+        self.assertFalse(result["passed"])
+
+    def test_ab_fails_on_fp_density_increase(self):
+        result = blind_eval.evaluate_ab(
+            self._metrics(0.80, 0.90, 1.5), self._metrics(0.75, 0.90, 1.6))
+        self.assertFalse(result["conditions"]["fp_density_drop_ge_25pct"])
+
+    def test_ab_pending_when_metrics_missing(self):
+        result = blind_eval.evaluate_ab(
+            {"overall": {"p_at_20": None, "r_at_20": None, "fp_per_100km2": None}},
+            self._metrics(0.75, 0.9, 1.6))
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["pending"])
+
+
+class BlindGatePolicyTest(unittest.TestCase):
+    def test_no_hardcoded_reference_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks, key, scores = _fixture(Path(tmp))
+            report = blind_eval.evaluate_blind(
+                tasks, key, scores, baseline_minutes=10.0,
+                min_labeled=10, min_positives=2)
+        self.assertTrue(report["passed"], report["conditions"])
+        self.assertNotIn("r20_within_5pp", report["conditions"])
+        self.assertIsNone(report["reference_r20"])
+
+    def test_missing_baseline_is_pending_not_blocking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks, key, scores = _fixture(Path(tmp))
+            report = blind_eval.evaluate_blind(
+                tasks, key, scores, baseline_minutes=None,
+                min_labeled=10, min_positives=2)
+        self.assertTrue(report["passed"], report["conditions"])
+        self.assertTrue(report["pending"])
+        self.assertTrue(any("挂起" in w for w in report["warnings"]))
+
+    def test_attach_ab_updates_passed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks, key, scores = _fixture(Path(tmp))
+            report = blind_eval.evaluate_blind(
+                tasks, key, scores, baseline_minutes=10.0,
+                min_labeled=10, min_positives=2)
+        blind_eval.attach_ab(report, {"passed": False})
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["conditions"]["ab_not_worse"])

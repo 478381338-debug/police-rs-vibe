@@ -1,18 +1,18 @@
 /* 天枢 6G 演示页：独立样式，不改动既有页面 */
 :root {
-  --ts-bg: #050f19;
-  --ts-panel: rgba(9, 23, 37, 0.9);
-  --ts-line: #17324a;
-  --ts-line-strong: #24506e;
-  --ts-text: #e6f3ff;
-  --ts-muted: #87a6bf;
-  --ts-dim: #5f8099;
-  --ts-cyan: #38e1ff;
-  --ts-blue: #3f8cff;
-  --ts-green: #38e6a4;
-  --ts-amber: #ffbe55;
-  --ts-red: #ff6b6b;
-  --ts-violet: #9b8cff;
+  --ts-bg: #0d131c;
+  --ts-panel: #121a26;
+  --ts-line: #253346;
+  --ts-line-strong: #2e4057;
+  --ts-text: #dde5ef;
+  --ts-muted: #8fa3b9;
+  --ts-dim: #798ca3;
+  --ts-cyan: #60a5fa;
+  --ts-blue: #2563eb;
+  --ts-green: #34d399;
+  --ts-amber: #eab308;
+  --ts-red: #f87171;
+  --ts-violet: #a78bfa;
   --ts-mono: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
 }
 
@@ -1275,4 +1275,82 @@ button, input { font-family: inherit; }
   .ts-rail, .ts-dock { display: flex; flex-direction: column; gap: 10px; }
   .ts-dock { margin-top: 10px; }
   .ts-rail.right { margin-top: 10px; }
+}
+
+/* 作为空地协同的链路推演辅助视图嵌入时，隐藏自身顶栏 */
+body.embed .ts-header { display: none; }
+body.embed .ts-main { height: 100vh; }
+
+/* 方案三统一覆盖：去霓虹光晕、去毛玻璃、硬边实线 */
+.ts-bg,
+.ts-bg::after,
+.ts-panel::before,
+.ts-rail .ts-panel::before,
+.ts-main::before,
+.ts-main::after {
+  display: none !important;
+  background: none !important;
+}
+.ts-header {
+  height: 48px;
+  background: #121a26;
+  border-bottom: 1px solid #253346;
+  backdrop-filter: none;
+}
+.ts-badge-img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  flex: 0 0 auto;
+}
+.ts-brand h1 { font-size: 15px; letter-spacing: .3px; color: #f1f5fa; }
+.ts-brand p { font-size: 11px; color: #8fa3b9; }
+.ts-panel,
+.ts-rail .ts-panel,
+.ts-dock .ts-panel {
+  border-radius: 2px;
+  background: #121a26;
+  border: 1px solid #253346;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.pill,
+.panel-tag,
+.scenario-card,
+.ts-btn,
+.ts-dock .patch-row {
+  border-radius: 2px;
+}
+.pill.info { color: #93c5fd; border-color: #334d70; background: #182538; }
+.scenario-card { background: #151f2d; border-color: #253346; color: #cbd5e1; }
+.scenario-card:hover { border-color: #466080; transform: none; }
+.scenario-card.active {
+  border-color: #3b82f6;
+  background: #1f2e42;
+  box-shadow: inset 3px 0 0 #3b82f6;
+}
+.scenario-card.active b { color: #ffffff; }
+.ts-btn.primary {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+  box-shadow: none;
+}
+.ts-btn.ghost {
+  background: #182231;
+  border-color: #2e4057;
+  color: #d6e1ee;
+}
+.ts-dock .patch-row {
+  background: #151f2d;
+  border-color: #253346;
+}
+.ts-dock .patch-row.selected {
+  border-color: #3b82f6;
+  background: #1f2e42;
+}
+.info-badge {
+  background: #2563eb;
+  border-color: #3b82f6;
+  box-shadow: none;
 }

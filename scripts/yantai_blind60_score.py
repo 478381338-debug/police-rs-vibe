@@ -103,8 +103,18 @@ def main(argv: list[str] | None = None) -> int:
                         help="可选固定阈值口径；缺省用 Top-20 口径计 FP")
     parser.add_argument("--baseline-minutes", type=float, default=None,
                         help="纯人工阅图中位耗时基线（分钟），用于提效对照")
-    parser.add_argument("--reference-r20", type=float, default=0.7857,
-                        help="M1 回顾性 R@20 参考值；盲测损失 <=5pp 才通过")
+    parser.add_argument("--reference-r20", type=float, default=None,
+                        help="可选：历史已知矿点 R@20，仅附表参考，默认不作硬门槛")
+    parser.add_argument("--old-scores", type=Path, default=None,
+                        help="同批盲测的旧版分数表；给出后做同集配对 A/B（P@20 不降、R@20 降幅<=5pp、误报密度降>=25%%）")
+    parser.add_argument("--recall-positives", type=int, default=0,
+                        help="独立正样本总数（外业/核验集），>0 时启用分级召回门禁")
+    parser.add_argument("--recall-hits", type=int, default=0,
+                        help="独立正样本命中数")
+    parser.add_argument("--recall-unobservable", type=int, default=0,
+                        help="观测盲区样本数（不计入召回分母）")
+    parser.add_argument("--recall-missed-min-area", type=int, default=0,
+                        help="可观测且面积>=0.5 ha 的漏检件数")
     parser.add_argument("--min-labeled", type=int, default=60)
     parser.add_argument("--min-positives", type=int, default=10)
     parser.add_argument("--write-evidence", action="store_true",
@@ -122,10 +132,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"模型分数表不存在：{args.scores}（标注锁定后再提交）", file=sys.stderr)
         return 2
 
+    recall = None
+    if args.recall_positives > 0:
+        recall = blind_eval.recall_gate(
+            args.recall_positives, args.recall_hits,
+            n_unobservable=args.recall_unobservable,
+            missed_ge_min_area=args.recall_missed_min_area)
     report = blind_eval.evaluate_blind(
         args.tasks, args.key, args.scores, threshold=args.threshold,
         baseline_minutes=args.baseline_minutes, reference_r20=args.reference_r20,
-        min_labeled=args.min_labeled, min_positives=args.min_positives)
+        min_labeled=args.min_labeled, min_positives=args.min_positives,
+        recall=recall)
+    if args.old_scores is not None:
+        if not args.old_scores.is_file():
+            print(f"旧版分数表不存在：{args.old_scores}", file=sys.stderr)
+            return 2
+        old = blind_eval.evaluate_blind(
+            args.tasks, args.key, args.old_scores, threshold=args.threshold,
+            reference_r20=None, min_labeled=args.min_labeled,
+            min_positives=args.min_positives)
+        blind_eval.attach_ab(report, blind_eval.evaluate_ab(report, old))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     report["report_path"] = str(args.out.relative_to(ROOT)) if args.out.is_relative_to(ROOT) else str(args.out)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

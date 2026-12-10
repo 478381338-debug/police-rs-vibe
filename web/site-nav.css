@@ -1,0 +1,132 @@
+/* 全站统一顶栏样式：颜色继承宿主页面，浅色/深色页面均可直接使用。 */
+.sn-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.sn-links { display: flex; align-items: center; gap: 1px; flex: 0 0 auto; }
+.sn-link {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  opacity: .74;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.sn-link:hover { opacity: 1; background: rgba(127, 137, 148, .14); text-decoration: none; }
+.sn-link.active {
+  opacity: 1;
+  font-weight: 700;
+  box-shadow: inset 0 -2px 0 currentColor;
+}
+.sn-link.sn-assist {
+  opacity: 1;
+  margin-left: 4px;
+  border: 1px solid rgba(15, 118, 110, .38);
+  color: #0f766e;
+  background: rgba(15, 118, 110, .08);
+  font-weight: 700;
+}
+.sn-link.sn-assist:hover { background: rgba(15, 118, 110, .16); }
+.sn-link.sn-about { opacity: .62; }
+
+/* 深色方案三页面：协办按钮与链接用高对比度冷蓝，避免低对比。 */
+.dark-ui .sn-link.sn-assist,
+body[data-theme="dark"] .sn-link.sn-assist,
+.agent-app .sn-link.sn-assist,
+.ts-header .sn-link.sn-assist {
+  color: #93c5fd;
+  border-color: #334d70;
+  background: #182538;
+  border-radius: 2px;
+}
+.dark-ui .sn-link.sn-assist:hover,
+body[data-theme="dark"] .sn-link.sn-assist:hover {
+  background: #22354f;
+  color: #ffffff;
+}
+.dark-ui .sn-link,
+body[data-theme="dark"] .sn-link {
+  border-radius: 2px;
+}
+
+.sn-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(4, 10, 16, .58);
+}
+.sn-modal[hidden] { display: none; }
+.sn-modal-card {
+  width: 100%;
+  max-width: 720px;
+  max-height: 84vh;
+  overflow: auto;
+  border-radius: 14px;
+  background: #fff;
+  color: #1f2d3d;
+  box-shadow: 0 26px 70px rgba(0, 0, 0, .35);
+}
+.sn-modal-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px 10px;
+  border-bottom: 1px solid #e5ebf0;
+}
+.sn-modal-card h2 { margin: 0; font-size: 17px; }
+.sn-modal-close {
+  border: 0;
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
+  color: #66788a;
+  cursor: pointer;
+}
+.sn-modal-body { padding: 14px 18px 18px; font-size: 13px; line-height: 1.75; }
+.sn-modal-body p { margin: 0 0 9px; }
+
+/* 顶栏状态点与云底座卡片 */
+.sn-dot {
+  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  margin-right: 4px; vertical-align: middle; background: #98a2b3;
+}
+.sn-dot.ok { background: #12b76a; box-shadow: 0 0 0 2px rgba(18, 183, 106, .18); }
+.sn-dot.warn { background: #f79009; box-shadow: 0 0 0 2px rgba(247, 144, 9, .18); }
+.sn-dot.bad { background: #f04438; }
+.sn-h3 { margin: 14px 0 6px; font-size: 13px; color: #0f766e; }
+.sn-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.sn-card {
+  border: 1px solid #e4ebf0; border-radius: 8px; padding: 7px 9px;
+  background: #fbfcfd; display: flex; flex-direction: column; gap: 1px; min-width: 0;
+}
+.sn-card i { font-style: normal; font-size: 10px; color: #66788a; }
+.sn-card b { font-size: 12px; color: #1f2d3d; overflow-wrap: anywhere; }
+.sn-card span { font-size: 10px; color: #66788a; line-height: 1.45; }
+.sn-card.bad { border-color: #fda29b; background: #fffbfa; }
+.sn-details { margin-top: 10px; border-top: 1px dashed #e4ebf0; padding-top: 8px; }
+.sn-details summary { cursor: pointer; font-size: 12px; color: #0f766e; }
+.sn-stats { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: #475467; margin-top: 5px; }
+.sn-stats b { color: #1f2d3d; }
+.sn-note { font-size: 10.5px; color: #66788a; line-height: 1.5; margin: 6px 0 0; }
+
+@media (max-width: 1120px) {
+  .sn-link { padding: 0 7px; font-size: 12px; }
+}
+@media (max-width: 900px) {
+  .sn-about { display: none; }
+  .sn-cards { grid-template-columns: 1fr; }
+}

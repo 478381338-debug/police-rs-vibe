@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>跨河段异常联合研判 · 警务遥感</title>
+<link rel="icon" type="image/png" href="/assets/police-badge-160.png">
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/river-joint.css?v=20261210s3">
+</head>
+<body class="dark-ui" data-theme="dark">
+<header class="rj-head">
+  <div class="rj-title">
+    <a class="rj-btn ghost rj-back" href="/yantai">← 烟台预警</a>
+    <img class="rj-badge-img" src="/assets/police-badge-learning.png" alt="中国人民警察警徽">
+    <div>
+      <h1>跨河段异常联合研判</h1>
+      <p>大沽夹河水色异常同景会商 · 候选来自规则模型，不是水质真值</p>
+    </div>
+  </div>
+  <div class="rj-chips">
+    <span class="rj-chip">批次 <b id="rj-run">—</b></span>
+    <span class="rj-chip">场景 <b id="rj-scene">—</b></span>
+    <span class="rj-chip" id="rj-topo-chip">拓扑 <b id="rj-topo">—</b></span>
+  </div>
+</header>
+
+<section class="rj-toolbar">
+  <div class="rj-tool-group">
+    <button type="button" class="rj-btn primary" id="rj-generate">生成会商单</button>
+    <label class="rj-check"><input type="checkbox" id="rj-agent" checked> 调用 AgentArts 解释</label>
+    <button type="button" class="rj-btn" id="rj-refresh">刷新</button>
+    <button type="button" class="rj-btn ghost" id="rj-verify-topo" hidden>核定拓扑</button>
+  </div>
+  <p class="rj-hint" id="rj-hint">同景共现只说明同一次过境内的空间关系，不标传播时延。</p>
+</section>
+
+<main class="rj-layout">
+  <aside class="rj-list-panel">
+    <div class="rj-panel-head">
+      <h2>会商单</h2>
+      <span id="rj-count">0</span>
+    </div>
+    <div class="rj-list" id="rj-list">
+      <p class="rj-empty">点击「生成会商单」从最新河道批次生成。</p>
+    </div>
+  </aside>
+
+  <section class="rj-main">
+    <div id="rj-map" class="rj-map" aria-label="河段与候选位置"></div>
+    <article class="rj-detail" id="rj-detail">
+      <p class="rj-empty">尚未选择会商单。</p>
+    </article>
+  </section>
+
+  <aside class="rj-side">
+    <div class="rj-side-block">
+      <h2>解释与待查材料</h2>
+      <div id="rj-hypotheses" class="rj-hypotheses">
+        <p class="rj-empty">选择会商单后显示支持、反证与缺失证据。</p>
+      </div>
+    </div>
+    <div class="rj-side-block">
+      <h2>人工确认</h2>
+      <form id="rj-review" class="rj-review" hidden>
+        <label>处置
+          <select id="rj-decision">
+            <option value="accept">接受（确认会商组）</option>
+            <option value="edit">修改成员</option>
+            <option value="split">拆组</option>
+            <option value="wait">待资料</option>
+          </select>
+        </label>
+        <p class="rj-mini" id="rj-review-boundary"></p>
+        <div id="rj-edit-box" class="rj-edit-box" hidden>
+          <p class="rj-mini" id="rj-edit-help">勾选保留的成员；取消勾选将移出本组。</p>
+          <div id="rj-members-edit" class="rj-members-edit"></div>
+        </div>
+        <div id="rj-split-box" class="rj-edit-box" hidden>
+          <label>拆分方式
+            <select id="rj-split-mode">
+              <option value="candidate">按图斑拆成独立单元</option>
+              <option value="reach">按河段拆成子组</option>
+            </select>
+          </label>
+        </div>
+        <label>理由（必填）
+          <textarea id="rj-reason" rows="3" maxlength="2000" placeholder="写明依据与需补材料"></textarea>
+        </label>
+        <div class="rj-review-actions">
+          <button type="submit" class="rj-btn primary">提交研判</button>
+          <span class="rj-mini" id="rj-review-msg"></span>
+        </div>
+      </form>
+      <p class="rj-empty" id="rj-review-empty">选择会商单后可人工确认。</p>
+    </div>
+    <div class="rj-side-block">
+      <h2>版本与回执</h2>
+      <div id="rj-history" class="rj-history"><p class="rj-empty">暂无记录。</p></div>
+    </div>
+  </aside>
+</main>
+
+<footer class="rj-foot">
+  数据边界：候选为 Sentinel-2 规则模型输出，子类不是水质真值；闸口、支流与降雨记录未接入时保留
+  <code>待资料</code>。正式会商按现有权限确认，页面只生成平台内草案。
+</footer>
+
+<dialog id="rj-topo-dialog" class="rj-dialog">
+  <h2>核定河段拓扑草案</h2>
+  <p class="rj-mini" id="rj-topo-version"></p>
+  <p class="rj-mini">核定后才会出现跨段合并；请先在地图核对分段、流向与候选归属。</p>
+  <label class="rj-check"><input type="checkbox" id="rj-confirm-flow"> 已核对流向（上游 → 下游）</label>
+  <label class="rj-check"><input type="checkbox" id="rj-confirm-split"> 已核对河段分段与编号</label>
+  <label class="rj-check"><input type="checkbox" id="rj-confirm-assignment"> 已核对候选归属（400 m 吸附）</label>
+  <label>闸口 / 障碍
+    <select id="rj-topo-barriers">
+      <option value="unknown">未全部核定（跨段保留待查）</option>
+      <option value="none">已核对：无已知闸口障碍</option>
+      <option value="present">已核对：存在闸口障碍</option>
+    </select>
+  </label>
+  <label>支流 / 汇入口
+    <select id="rj-topo-tributaries">
+      <option value="unknown">未全部核定</option>
+      <option value="none">已核对：无支流汇入</option>
+      <option value="present">已核对：存在支流汇入</option>
+    </select>
+  </label>
+  <label>核定说明
+    <input id="rj-topo-note" maxlength="500" placeholder="核对依据，例如河道管理范围图/现场资料">
+  </label>
+  <p class="rj-mini" id="rj-topo-msg"></p>
+  <div class="rj-review-actions">
+    <button type="button" class="rj-btn primary" id="rj-topo-submit">确认核定</button>
+    <button type="button" class="rj-btn" id="rj-topo-cancel">取消</button>
+  </div>
+</dialog>
+
+<script src="/vendor/leaflet/leaflet.js"></script>
+<script src="/static/river-joint.js?v=20261209a"></script>
+</body>
+</html>

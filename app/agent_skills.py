@@ -123,6 +123,8 @@ def consult(intent: str | None = None, decision_gate: str | None = None,
         add("legal-gap-check")
     if intent == "dispatch" or gate == "retain" or re.search(r"到达|派单|现场核查", text):
         add("field-dispatch")
+    if intent == "review_plan" or re.search(r"补查计划|班次补查|补查草案|排班|影像名额|资源预算", text):
+        add("review-plan")
     return chosen[:3]
 
 

@@ -3,33 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>天枢 · 6G 空天地一体公共安全智能体</title>
+  <title>链路推演 · 空地协同</title>
   <link rel="icon" type="image/png" href="/assets/police-badge-160.png">
-  <link rel="stylesheet" href="/static/sixg.css?v=20261112d">
+  <link rel="stylesheet" href="/static/sixg.css?v=20261210s3">
 </head>
-<body>
+<body class="dark-ui" data-theme="dark">
   <div class="ts-bg" aria-hidden="true"></div>
 
   <header class="ts-header">
     <div class="ts-brand">
-      <div class="ts-logo">6G</div>
+      <img class="ts-badge-img" src="/assets/police-badge-learning.png" alt="中国人民警察警徽">
       <div>
-        <h1>天枢 <span>TIANSHU</span></h1>
-        <p>6G 空天地一体公共安全智能体</p>
+        <h1>链路推演</h1>
+        <p>空天地一体保障推演</p>
       </div>
     </div>
     <div class="ts-status">
-      <span class="pill sim">数字孪生 · 仿真</span>
+      <span class="pill sim">链路推演</span>
       <span class="pill ok"><i></i>边缘 AI 在线</span>
       <span class="pill info"><i></i>NTN 热备</span>
     </div>
     <nav class="ts-nav" aria-label="站点导航">
-      <a href="/aircase">空中办案</a>
-      <a href="/aircase?panel=sixg">线索转办</a>
-      <a href="/">遥感地图</a>
-      <a href="/workspace">案件工作台</a>
-      <a href="/operations">多场景研判</a>
-      <a href="/__gate/logout" data-gate-exit style="display:none" title="退出演示访问口令">退出访问</a>
+      <a href="/">烟台预警</a>
+      <a href="/workspace">案件办理</a>
+      <a href="/aircase" class="active">空地协同</a>
+      <a href="/overview">全域态势</a>
+      <a href="/__gate/logout" data-gate-exit style="display:none">退出访问</a>
     </nav>
   </header>
 
@@ -37,7 +36,7 @@
     <div class="ts-rail left">
       <section class="ts-panel scenario-panel">
         <div class="panel-head">
-          <div><p class="eyebrow">SCENARIO</p><h2>推演场景<button class="info-badge" type="button" data-info-title="推演场景" data-info="四种场景代表不同的 6G 网络处境：常态巡检走 eMBB 大带宽；卫星切换走 URLLC 低时延；切片拥塞主动降级；基站中断由低轨 NTN 接管。切换场景会同时重算网络 KPI、回传瓦片数和 AI 线索。所有指标为数字孪生仿真，不是现网实测。" aria-label="推演场景说明">?</button></h2></div>
+          <div><h2>推演场景<button class="info-badge" type="button" data-info-title="推演场景" data-info="四种场景代表不同的 6G 网络处境：常态巡检走 eMBB 大带宽；卫星切换走 URLLC 低时延；切片拥塞主动降级；基站中断由低轨 NTN 接管。切换场景会同时重算网络 KPI、回传瓦片数和 AI 线索。所有指标为链路推演值。" aria-label="推演场景说明">?</button></h2></div>
           <span class="panel-tag">4 种</span>
         </div>
         <div class="scenario-grid" id="scenario-grid"></div>
@@ -46,12 +45,12 @@
           <button id="run-demo" class="ts-btn primary" type="button">启动全链路推演</button>
           <button id="open-sandbox" class="ts-btn ghost" type="button" title="调整基站退服时刻、切片配额与无人机复核">沙盒参数</button>
         </div>
-        <p class="sim-note">6G 指标为数字孪生仿真，用于演示空天地一体保障流程，不代表真实网络实测。</p>
+        <p class="sim-note">链路指标用于空天地一体保障推演，不占用主视图的真实观测结论。</p>
       </section>
 
       <section class="ts-panel net-panel">
         <div class="panel-head">
-          <div><p class="eyebrow">NETWORK TWIN</p><h2>6G 网络孪生<button class="info-badge" type="button" data-info-title="6G 网络孪生" data-info="这里展示端到端时延、下行带宽、抖动、链路可用率、地面网在线率与切片配额。时延按业务流经基站、边缘节点、指挥中心的链路估算；切片配额表示 eMBB / URLLC / mMTC 在当前场景下的资源占比。它解释的是 AI 为什么能或不能按时拿到影像，不代表运营商现网 SLA。" aria-label="6G 网络孪生说明">?</button></h2></div>
+          <div><h2>6G 网络孪生<button class="info-badge" type="button" data-info-title="6G 网络孪生" data-info="这里展示端到端时延、下行带宽、抖动、链路可用率、地面网在线率与切片配额。时延按业务流经基站、边缘节点、指挥中心的链路估算；切片配额表示 eMBB / URLLC / mMTC 在当前场景下的资源占比。它解释的是 AI 为什么能或不能按时拿到影像，不代表运营商现网 SLA。" aria-label="6G 网络孪生说明">?</button></h2></div>
           <span id="net-state" class="panel-tag">--</span>
         </div>
         <div class="kpi-grid" id="net-kpis"></div>
@@ -65,7 +64,7 @@
 
     <section class="ts-panel topo-panel">
         <div class="panel-head">
-          <div><p class="eyebrow">AIR-GROUND INTEGRATION</p><h2>空天地拓扑<button class="info-badge" type="button" data-info-title="空天地拓扑" data-info="蓝球上的弧线是业务流：卫星—基站—边缘 AI—指挥中心。绿色为在用链路，黄色为热备，红色为中断。地面 6G 中断时，业务在约 10 秒内切到低轨 NTN，边缘节点继续用本地基线影像推理；指挥中心通过 URLLC 保底接收线索。" aria-label="空天地拓扑说明">?</button></h2></div>
+          <div><h2>空天地拓扑<button class="info-badge" type="button" data-info-title="空天地拓扑" data-info="蓝球上的弧线是业务流：卫星—基站—边缘 AI—指挥中心。绿色为在用链路，黄色为热备，红色为中断。地面 6G 中断时，业务在约 10 秒内切到低轨 NTN，边缘节点继续用本地基线影像推理；指挥中心通过 URLLC 保底接收线索。" aria-label="空天地拓扑说明">?</button></h2></div>
           <span class="panel-tag live">NTN 热备</span>
         </div>
         <div class="topo-stage">
@@ -127,7 +126,7 @@
     <div class="ts-dock">
       <section class="ts-panel vision-panel">
         <div class="panel-head">
-          <div><p class="eyebrow">EDGE VISION</p><h2>双时相变化检测<button class="info-badge" type="button" data-info-title="双时相变化检测" data-info="同一区域 2023-10-08 与 2025-09-27 两期 Sentinel-2 影像，先做亮度归一化，再用纹理、高通、色彩与 ExG 四类特征融合打分，阈值 0.595 提取新增扰动。系统只把高变化瓦片回传给边缘 AI；弱网下会少传瓦片并标记未覆盖区域。结果需人工复核，不作为执法结论。" aria-label="双时相变化检测说明">?</button></h2></div>
+          <div><h2>双时相变化检测<button class="info-badge" type="button" data-info-title="双时相变化检测" data-info="同一区域 2023-10-08 与 2025-09-27 两期 Sentinel-2 影像，先做亮度归一化，再用纹理、高通、色彩与 ExG 四类特征融合打分，阈值 0.595 提取新增扰动。系统只把高变化瓦片回传给边缘 AI；弱网下会少传瓦片并标记未覆盖区域。结果需人工复核，不作为执法结论。" aria-label="双时相变化检测说明">?</button></h2></div>
           <div class="vision-tools" id="vision-tools">
             <button class="chip active" data-view="overlay" type="button">AI 图斑</button>
             <button class="chip" data-view="heatmap" type="button">变化热力</button>
@@ -162,7 +161,7 @@
 
       <section class="ts-panel patch-panel">
         <div class="panel-head">
-          <div><p class="eyebrow">CANDIDATES</p><h2>AI 候选图斑<button class="info-badge" type="button" data-info-title="AI 候选图斑" data-info="每个图斑包含规则一致性分、像元估算面积、中心经纬度、变化类型与命中依据。规则一致性分是规则融合的演示评分，不是概率；面积按像元换算；分数较高的图斑优先进入核查线索。被抑制的候选多为季节光照、云影或物候变化，补充影像后仍可能复活。" aria-label="AI 候选图斑说明">?</button></h2></div>
+          <div><h2>AI 候选图斑<button class="info-badge" type="button" data-info-title="AI 候选图斑" data-info="每个图斑包含规则一致性分、像元估算面积、中心经纬度、变化类型与命中依据。规则一致性分反映多特征命中程度，不是概率；面积按像元换算；分数较高的图斑优先进入核查线索。被抑制的候选多为季节光照、云影或物候变化，补充影像后仍可能复活。" aria-label="AI 候选图斑说明">?</button></h2></div>
           <span id="patch-count" class="panel-tag">--</span>
         </div>
         <div id="patch-list" class="patch-list"><p class="empty">加载中…</p></div>
@@ -172,7 +171,7 @@
     <div class="ts-rail right">
       <section class="ts-panel timeline-panel">
         <div class="panel-head">
-          <div><p class="eyebrow">ORCHESTRATION</p><h2>全链路时间线<button class="info-badge" type="button" data-info-title="全链路时间线" data-info="从 T+0 建立网络切片开始，依次记录影像回传、网络感知编排、边缘推理、线索生成、法条匹配和报告出具。时间戳是演示推演的相对时刻，用来解释每一步的等待来自网络、传输还是计算，不是真实办案时限。" aria-label="全链路时间线说明">?</button></h2></div>
+          <div><h2>全链路时间线<button class="info-badge" type="button" data-info-title="全链路时间线" data-info="从 T+0 建立网络切片开始，依次记录影像回传、网络感知编排、边缘推理、线索生成、法条匹配和报告出具。时间戳是演示推演的相对时刻，用来解释每一步的等待来自网络、传输还是计算，不是真实办案时限。" aria-label="全链路时间线说明">?</button></h2></div>
           <span id="timeline-scenario" class="panel-tag">--</span>
         </div>
         <ol id="timeline" class="timeline"><li class="empty">等待推演…</li></ol>
@@ -180,16 +179,16 @@
 
       <section class="ts-panel case-panel">
         <div class="panel-head">
-          <div><p class="eyebrow">CASE DRAFT</p><h2>核查线索<button class="info-badge" type="button" data-info-title="核查线索" data-info="系统把规则一致性分最高的图斑整理成待核查线索：案件编号、灾种、位置、像元估算面积、规则一致性分、证据影像和可能适用的法条。线索只进入演示草稿，不写入生产案件库；法条为辅助匹配，最终定性由办案人员结合现场核查决定。" aria-label="核查线索说明">?</button></h2></div>
+          <div><h2>核查线索<button class="info-badge" type="button" data-info-title="核查线索" data-info="系统把规则一致性分最高的图斑整理成待核查线索：线索编号、灾种、位置、像元估算面积、规则一致性分、证据影像和可能适用的法条。链路推演草稿仅作保障评估参考，需经人工确认后转入案件办理。" aria-label="核查线索说明">?</button></h2></div>
           <span id="case-status" class="panel-tag">--</span>
         </div>
         <div id="case-box" class="case-box"><p class="empty">等待推演…</p></div>
-        <div class="compare-badge" id="compare-badge" title="传统巡检与 6G×AI 编排的演示对照">对比 --</div>
+        <div class="compare-badge" id="compare-badge" title="传统巡检与 6G×AI 编排对照">对比 --</div>
         <div class="case-actions">
           <button id="download-report" class="ts-btn primary" type="button" disabled>下载报告</button>
           <button id="view-report" class="ts-btn ghost" type="button" disabled>查看报告</button>
         </div>
-        <p class="disclaimer">演示线索不写入生产案件库；6G 指标为仿真值，影像为 Sentinel-2 真实数据。</p>
+        <p class="disclaimer">链路推演仅作保障参考；影像与图斑来自真实观测。</p>
       </section>
     </div>
   </main>
@@ -247,5 +246,8 @@
   <script src="/static/gate-exit.js?v=20261111gate1"></script>
   <script src="/static/sixg-3d.js?v=20261112a"></script>
   <script src="/static/sixg.js?v=20261112e"></script>
+<script>
+  if (new URLSearchParams(location.search).get("embed") === "1") document.body.classList.add("embed");
+</script>
 </body>
 </html>

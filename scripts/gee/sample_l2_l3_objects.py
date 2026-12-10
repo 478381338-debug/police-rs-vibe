@@ -27,8 +27,11 @@ from scripts.gee import export_yantai_object_layers as obj  # noqa: E402
 from scripts.gee import gee_common  # noqa: E402
 
 DW_FIELDS = ("dw_crops_p50", "dw_bare_p50", "dw_trees_p50", "dw_built_p50",
-             "dw_crops_max", "dw_recovery")
-AE_FIELDS = ("ae_cosine_dist",)
+             "dw_crops_max", "dw_recovery", "dw_water_p50", "dw_water_max",
+             "dw_base_water_p50", "dw_flooded_veg_p50")
+# 保留 64 维向量，供 mining_watch.ae_prototypes 构建矿业/难负原型；
+# 只保存归一化前的均值向量即可，体积为每个对象 64 个浮点数。
+AE_FIELDS = ("ae_cosine_dist",) + tuple(f"ae_{index:02d}" for index in range(64))
 
 
 def _active_land_candidates() -> tuple[Path, Path]:

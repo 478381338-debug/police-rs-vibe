@@ -37,6 +37,16 @@
   margin-top:14px;padding:8px 10px;border-radius:8px;font-size:11px;
   background:rgba(32,107,196,.08);color:var(--accent);border:1px solid rgba(32,107,196,.18);
 }
+.agent-sessions{margin-top:12px;border-top:1px solid var(--border);padding-top:10px}
+.agent-sessions-head{font-size:11px;font-weight:600;color:var(--muted);margin-bottom:6px}
+.agent-sessions-list{display:grid;gap:5px;max-height:160px;overflow:auto}
+.agent-session-item{
+  border:1px solid var(--border2);background:var(--panel2);color:var(--text);
+  border-radius:7px;padding:6px 8px;font-size:11px;text-align:left;cursor:pointer;
+  display:grid;gap:2px;
+}
+.agent-session-item:hover,.agent-session-item.active{border-color:var(--accent);color:var(--accent)}
+.agent-session-meta{font-size:10px;color:var(--muted)}
 .agent-note{font-size:11px;line-height:1.7;color:var(--muted);margin-top:10px}
 
 .agent-messages{
@@ -81,6 +91,7 @@
 }
 .agent-tool-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .agent-tool-name{font-weight:700;color:var(--text)}
+.agent-tool-code{font-size:9.5px;color:var(--muted);opacity:.65;letter-spacing:.2px}
 .agent-tool-meta{color:var(--muted);font-size:11px}
 .agent-tool.ok .agent-tool-name{color:var(--green)}
 .agent-tool.bad .agent-tool-name{color:var(--red)}
@@ -239,3 +250,144 @@
   display:flex !important;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;
 }
 .agent-cf-opt input{width:auto !important;margin:0}
+
+/* 评测调试控件默认隐藏，仅 ?debug=1 可见 */
+.debug-only { display: none !important; }
+body.debug .debug-only { display: flex !important; }
+body.debug .agent-learning.debug-only { display: block !important; }
+
+/* 6 智能体协同流水线 */
+.agent-pipeline {
+  flex: 0 0 auto;
+  display: flex; align-items: center; gap: 3px;
+  padding: 7px 12px; border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  overflow-x: auto; white-space: nowrap;
+}
+.agent-pipe-step {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 7px; border-radius: 999px;
+  border: 1px solid var(--border2); color: var(--muted); font-size: 11px;
+}
+.agent-pipe-step i {
+  width: 16px; height: 16px; border-radius: 50%;
+  display: grid; place-items: center; font-style: normal; font-size: 9px;
+  background: var(--panel2); color: var(--muted);
+}
+.agent-pipe-step b { font-weight: 600; }
+.agent-pipe-step.done { color: var(--accent2); border-color: rgba(34, 211, 238, .45); }
+.agent-pipe-step.done i { background: rgba(34, 211, 238, .18); color: var(--accent2); }
+.agent-pipe-arrow { color: var(--muted2); font-size: 12px; }
+
+.agent-quick-tools {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;
+}
+.agent-quick-tools button {
+  padding: 4px 10px; border-radius: 6px; font-size: 11.5px; cursor: pointer;
+  border: 1px solid var(--border2); background: var(--panel2); color: var(--text);
+}
+.agent-quick-tools button:hover { border-color: var(--accent); color: var(--accent); }
+
+/* 左侧动作与上下文清空 */
+.agent-left-actions { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-bottom: 10px; }
+.agent-ctx-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 11px; color: var(--muted); margin-bottom: 4px;
+}
+.agent-ctx-clear {
+  border: 1px solid var(--border2); background: var(--panel2); color: var(--muted);
+  border-radius: 5px; padding: 1px 7px; font-size: 10.5px; cursor: pointer;
+}
+.agent-ctx-clear:hover { border-color: var(--accent); color: var(--accent); }
+
+/* 免费工作流 / 华为云 AI 切换条 */
+.agent-mode-switch {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-bottom: 8px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--panel2);
+}
+.agent-mode-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border-radius: 7px; cursor: pointer;
+  border: 1px solid var(--border2); background: var(--panel); color: var(--text);
+  font-size: 12px; font-weight: 600; transition: border-color .15s, background .15s;
+}
+.agent-mode-btn small { font-weight: 400; font-size: 10.5px; color: var(--muted); }
+.agent-mode-btn:hover:not(:disabled) { border-color: var(--accent); }
+.agent-mode-btn.active[data-mode="local_multi"] {
+  border-color: rgba(18, 183, 106, .55); background: rgba(18, 183, 106, .12); color: #067647;
+}
+.agent-mode-btn.active[data-mode="agentarts_primary"] {
+  border-color: rgba(32, 107, 196, .55); background: rgba(32, 107, 196, .12); color: var(--accent);
+}
+.agent-mode-btn:disabled { opacity: .5; cursor: not-allowed; }
+.agent-mode-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.agent-mode-dot.free { background: #12b76a; }
+.agent-mode-dot.cloud { background: #206bc4; }
+.agent-mode-tip { margin-left: auto; font-size: 11px; color: var(--muted); }
+.agent-mode-tip.warn { color: #b54708; font-weight: 600; }
+
+/* 结构化统计摘要条 */
+.agent-analytics-strip {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+  margin-top: 8px;
+}
+.agent-analytics-cell {
+  border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px;
+  background: var(--panel2);
+}
+.agent-analytics-cell span { display: block; font-size: 10.5px; color: var(--muted); }
+.agent-analytics-cell b { font-size: 13px; color: var(--text); }
+@media (max-width: 900px) {
+  .agent-analytics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* 使用指南弹窗 */
+.agent-guide-modal {
+  position: fixed; inset: 0; z-index: 95000;
+  display: grid; place-items: center; padding: 18px;
+  background: rgba(8, 16, 28, .48);
+}
+.agent-guide-modal[hidden] { display: none; }
+.agent-guide-card {
+  width: min(820px, 95vw); max-height: 88vh;
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: 12px; border: 1px solid var(--border);
+  background: var(--panel, #fff); color: var(--text, #1f2d3d);
+  box-shadow: 0 24px 60px rgba(6, 16, 26, .28);
+}
+.agent-guide-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 14px 18px; border-bottom: 1px solid var(--border);
+}
+.agent-guide-head h2 { margin: 0; font-size: 17px; }
+.agent-guide-head p { margin: 3px 0 0; font-size: 12px; color: var(--muted); }
+.agent-guide-close {
+  border: 0; background: transparent; color: var(--muted);
+  font-size: 24px; line-height: 1; cursor: pointer;
+}
+.agent-guide-body { overflow: auto; padding: 14px 18px 20px; display: grid; gap: 16px; }
+.agent-guide-sec h3 { margin: 0 0 8px; font-size: 13.5px; color: var(--text); }
+.agent-guide-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.agent-guide-mod {
+  display: grid; gap: 4px; padding: 10px 11px; border-radius: 8px; text-decoration: none;
+  border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+}
+.agent-guide-mod:hover { border-color: var(--accent); }
+.agent-guide-mod.active { border-color: rgba(18, 183, 106, .5); background: rgba(18, 183, 106, .08); }
+.agent-guide-mod b { font-size: 12.5px; }
+.agent-guide-mod span { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.agent-guide-list { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; font-size: 12.5px; line-height: 1.65; }
+.agent-guide-prompts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 700px) { .agent-guide-prompts { grid-template-columns: 1fr; } }
+.agent-guide-prompts button {
+  text-align: left; display: grid; gap: 3px; padding: 9px 11px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--border2); background: var(--panel2); color: var(--text);
+}
+.agent-guide-prompts button:hover { border-color: var(--accent); background: rgba(32, 107, 196, .07); }
+.agent-guide-prompts button b { font-size: 12px; color: var(--accent); }
+.agent-guide-prompts button span { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.agent-guide-warn {
+  margin: 10px 0 0; padding: 8px 10px; border-radius: 7px; font-size: 11.5px; line-height: 1.6;
+  background: rgba(245, 159, 0, .09); border: 1px solid rgba(245, 159, 0, .3); color: #8a5300;
+}
