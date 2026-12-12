@@ -43,9 +43,12 @@ THR = land_thresholds.load()
 LEGACY_BANDS = ["alarm_scenes", "span_days", "r_bsi", "d_ndvi", "BSI",
                 "NDVI", "MNDWI", "NDTI", "IRON"]
 OPTIONAL_BANDS = ["valid_dates_count", "baseline_ndvi",
-                  "hist_bare_years", "first_bare_year"]
+                  "hist_bare_years", "first_bare_year", "base_water_frac",
+                  "target_scene_count"]
 MIN_AREA_M2 = float(THR["min_area_m2"])
 MIN_PIXELS = int(THR["min_pixels"])
+MIN_VALID_LAND_SCENES = int(THR["min_valid_land_scenes"])
+BASE_WATER_FRAC_MAX = float(THR["baseline_water_frac_max"])
 ALARM_MIN = float(THR["alarm_min"])
 SPAN_MIN = float(THR["span_min_days"])
 R_BSI_MIN = float(THR["r_bsi_min"])
@@ -56,10 +59,12 @@ CLOSING_KERNEL = THR["closing_kernel"]
 
 
 def _manifest_props(src: Path) -> dict:
-    for name in ("manifest_gee.geojson", "20261203_manifest_gee.geojson"):
-        path = src / name
-        if not path.is_file():
-            continue
+    # 批次 manifest 文件名带导出日期（如 20261207_manifest_gee.geojson），按时间取最新。
+    candidates = sorted(src.glob("*manifest_gee.geojson"), reverse=True)
+    exact = src / "manifest_gee.geojson"
+    if exact.is_file():
+        candidates.insert(0, exact)
+    for path in candidates:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             return (data.get("features") or [{}])[0].get("properties") or {}
@@ -89,8 +94,11 @@ def _resolve_observed_at(src: Path, explicit: str | None = None) -> tuple[str, s
 
 
 def _load_manifest_window(src: Path) -> dict:
-    for name in ("manifest_gee.geojson", "20261203_manifest_gee.geojson"):
-        path = src / name
+    candidates = sorted(src.glob("*manifest_gee.geojson"), reverse=True)
+    exact = src / "manifest_gee.geojson"
+    if exact.is_file():
+        candidates.insert(0, exact)
+    for path in candidates:
         if not path.is_file():
             continue
         try:
@@ -210,6 +218,7 @@ def convert_raster(path: Path, *, out_dir: Path, observed_at: str,
     baseline_ndvi = band("baseline_ndvi")
     hist_bare = band("hist_bare_years")
     first_bare = band("first_bare_year")
+    base_water = band("base_water_frac")
     valid = (
         np.isfinite(alarm) & np.isfinite(span) & np.isfinite(r_bsi)
         & np.isfinite(d_ndvi) & np.isfinite(bsi) & np.isfinite(mndwi)
@@ -223,6 +232,14 @@ def convert_raster(path: Path, *, out_dir: Path, observed_at: str,
         & (bsi >= BSI_MIN)
         & (mndwi <= MNDWI_MAX)
     )
+    if valid_dates is not None:
+        # v4：90 天窗内有效陆地观测不足的像元不进入候选，杜绝退水异常单景。
+        mask = mask & np.isfinite(valid_dates) & (
+            valid_dates >= MIN_VALID_LAND_SCENES)
+    if base_water is not None:
+        # v4：2022–2024 基线水体频率超限的像元直接屏蔽。
+        mask = mask & np.isfinite(base_water) & (
+            base_water < BASE_WATER_FRAC_MAX)
     if not mask.any():
         return {"path": str(path), "candidates": 0, "skipped": "无满足阈值像元"}
 
@@ -294,6 +311,26 @@ def convert_raster(path: Path, *, out_dir: Path, observed_at: str,
         valid_min = _nan_min(valid_dates[comp]) if valid_dates is not None else None
         valid_max = (int(np.nanmax(valid_dates[comp]))
                      if valid_dates is not None else None)
+        # B6：区域有效观测占比 = 斑块内平均有效景数 / 窗口内目标景总数。
+        # 分母来自 target_scene_count 波段（导出时写入），不能移用整景云量。
+        scene_count_band = band("target_scene_count")
+        scene_count = (_nan_median(scene_count_band[comp])
+                       if scene_count_band is not None else None)
+        valid_frac = None
+        if valid_mean is not None and scene_count is not None and scene_count > 0:
+            valid_frac = round(float(valid_mean) / float(scene_count), 4)
+        valid_frac_status = "ok"
+        valid_frac_reason = None
+        if valid_dates is None:
+            valid_frac_status = "missing_valid_dates_band_legacy_export"
+            valid_frac_reason = "旧版导出无 valid_dates_count 波段，无法计算有效观测占比"
+        elif scene_count_band is None:
+            valid_frac_status = "missing_target_scene_count_band"
+            valid_frac_reason = ("导出无 target_scene_count 波段，缺少目标景总数分母；"
+                                 "不得改用整景云量代替")
+        elif not scene_count or scene_count <= 0:
+            valid_frac_status = "invalid_target_scene_count"
+            valid_frac_reason = f"target_scene_count 非法 {scene_count!r}"
         alarm_max = int(np.nanmax(alarm[comp]))
         hist_median = (_nan_median(hist_bare[comp])
                        if hist_bare is not None else None)
@@ -339,6 +376,13 @@ def convert_raster(path: Path, *, out_dir: Path, observed_at: str,
             "valid_dates_count_mean": _round(valid_mean, 3),
             "valid_dates_count_median": _round(valid_median, 3),
             "valid_dates_count_min": valid_min,
+            "valid_frac": valid_frac,
+            "valid_frac_status": valid_frac_status,
+            "valid_frac_reason": valid_frac_reason,
+            "valid_frac_scope": ("区域有效观测占比 = 斑块内平均有效景数 / "
+                                 "窗口内目标景总数（target_scene_count）"),
+            "valid_frac_denominator": (None if scene_count is None
+                                       else round(float(scene_count), 3)),
             "valid_dates_count_status": (
                 "ok" if valid_dates is not None else
                 "missing_band_legacy_export"),
@@ -349,6 +393,19 @@ def convert_raster(path: Path, *, out_dir: Path, observed_at: str,
                 if valid_dates is not None else
                 "旧版 9 波段栅格未导出 valid_dates_count 波段：本轮不写数值，"
                 "标记缺口；需用带该波段的导出重算后再填。"),
+            "min_valid_land_scenes": MIN_VALID_LAND_SCENES,
+            "base_water_frac": (_round(_nan_mean(base_water[comp]))
+                                if base_water is not None else None),
+            "base_water_frac_max": BASE_WATER_FRAC_MAX,
+            "base_water_frac_status": (
+                "ok" if base_water is not None
+                else "missing_band_legacy_export"),
+            "base_water_frac_note": (
+                "2022–2024 无云像元中 SCL=6 或 MNDWI>0 的占比；"
+                f">={BASE_WATER_FRAC_MAX:g} 的像元在 v4 矢量化前已屏蔽。"
+                if base_water is not None else
+                "旧版导出无 base_water_frac 波段：本轮不做像素级水体频率门控，"
+                "仅靠 N06/L2 水体证据兜底。"),
             "hist_bare_years": (_round(hist_median, 3)
                                 if hist_median is not None else None),
             "hist_bare_years_max": hist_max,
@@ -397,6 +454,7 @@ def convert_raster(path: Path, *, out_dir: Path, observed_at: str,
             "hist_bare_years": props["hist_bare_years"],
             "first_bare_year": first_bare_min,
             "disturbance_class": props["disturbance_class"],
+            "base_water_frac": props["base_water_frac"],
         })
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"candidates_land_{aoi}.geojson"

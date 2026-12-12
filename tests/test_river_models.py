@@ -418,3 +418,56 @@ class RiverPipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class B6CounterEvidenceFixtures(unittest.TestCase):
+    """B6.3：反证夹具——复绿、施工授权、雨后同步浑浊、无基线。"""
+
+    def test_regreen_after_farmland_clearing_is_not_sand_alert(self):
+        pre, vv_pre, vv_post, jrc, corridor = _base_scene()
+        sand = np.s_[20:29, 15:26]
+        pre = {key: value.copy() for key, value in pre.items()}
+        post = {key: value.copy() for key, value in pre.items()}
+        # 前期裸化（翻耕清表），后期复绿：NDVI 上升，不应判为滩涂旱采。
+        for band, value in (("red", 0.22), ("green", 0.20), ("nir", 0.15),
+                            ("swir16", 0.30), ("swir22", 0.32), ("blue", 0.06)):
+            pre[band][sand] = value
+        for band, value in (("red", 0.05), ("green", 0.09), ("nir", 0.35),
+                            ("swir16", 0.08), ("swir22", 0.07), ("blue", 0.03)):
+            post[band][sand] = value
+        inp = river_models.RiverModelInputs(
+            corridor_mask=corridor, transform=TRANSFORM, crs=CRS,
+            pixel_size_m=10.0, observed_at="2026-10-01",
+            baseline_at="2024-09-01",
+            bands_pre={k: v for k, v in pre.items() if k != "scl"},
+            bands_post={k: v for k, v in post.items() if k != "scl"},
+            scl_pre=pre["scl"], scl_post=post["scl"],
+            jrc_occ=jrc, vv_pre=vv_pre, vv_post=vv_post,
+            rain_7d_mm=0.0, wind_ms=5.0)
+        result = river_models.analyze_river_models(inp)
+        sand_hits = [c for c in result["candidates"]
+                     if c["target"] == "sand"
+                     and str(c.get("subtype") or "").startswith("A1")]
+        self.assertEqual(sand_hits, [])
+
+    def test_construction_whitelist_marks_authorized(self):
+        from shapely.geometry import box
+
+        inp = _inputs()
+        whitelist = [{
+            "geometry": box(100.0, 20.0, 140.0, 50.0).__geo_interface__,
+            "properties": {"id": "CONST-1", "kind": "construction",
+                           "valid_from": "2026-01-01",
+                           "valid_to": "2026-12-31"},
+        }]
+        result = river_models.analyze_river_models(inp, whitelist=whitelist)
+        self.assertTrue(result["authorized"])
+        for item in result["authorized"]:
+            self.assertTrue(item["properties"]["authorized"])
+
+    def test_missing_baseline_keeps_candidates_below_alert_tier(self):
+        inp = _inputs(baseline_at=None, rain_7d_mm=35.0)
+        result = river_models.analyze_river_models(inp)
+        # 无基线且暴雨同步：不能出现一级候选，必须保留复核/缺口提示。
+        self.assertFalse([c for c in result["candidates"] if c.get("tier") == "一级"])
+        self.assertTrue(result["gating"]["hydro_disturbance"] or
+                        result["gating"]["rain_7d_mm"] >= 30.0)

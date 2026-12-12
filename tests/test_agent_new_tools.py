@@ -20,7 +20,9 @@ class NewToolsTest(unittest.TestCase):
             "classify_disturbance", {"event_id": "YT-E-2026-001"}, {"id": 1, "role": "admin"}
         )
         self.assertTrue(result["ok"])
-        self.assertEqual(result["data"]["decision"], "exclude")
+        # R2：农田静态标签只触发复核，不能单独排除；必须有同地同窗决定性材料。
+        self.assertEqual(result["data"]["decision"], "need_more")
+        self.assertFalse(result["data"]["decision_basis"]["decisive_counter"])
         self.assertTrue(result["data"]["no_probability"])
         labels = [item["label"] for item in result["data"]["hypotheses"]]
         self.assertIn("农田清表 / 秋收翻耕", labels)

@@ -84,6 +84,37 @@ def _num(value: Any) -> float | None:
     return number if number == number else None
 
 
+def _valid_ratio_of(props: dict) -> tuple[float | None, str, str | None]:
+    """B6：有效比例只从真实生产者取值，并带来源与缺失原因。
+
+    优先 `valid_frac`（斑块平均有效景数 / 目标景总数）；旧数据只有
+    `valid_dates_count` 与分母时现算；两者都缺时返回 None + 明确原因，
+    绝不移用整景云量或补 0。
+    """
+    ratio = _num(props.get("valid_frac"))
+    if ratio is not None:
+        return ratio, "valid_frac_producer", props.get("valid_frac_reason")
+    count = _num(props.get("valid_dates_count"))
+    denominator = _num(props.get("valid_frac_denominator"))
+    if count is not None and denominator and denominator > 0:
+        return (round(count / denominator, 4),
+                "derived_valid_dates_over_target_scenes",
+                props.get("valid_frac_reason"))
+    status = str(props.get("valid_frac_status")
+                 or props.get("valid_dates_count_status") or "")
+    reason = props.get("valid_frac_reason")
+    if not reason:
+        if status == "missing_band_legacy_export":
+            reason = "旧版 9 波段导出无 valid_dates_count 波段，有效比例缺失"
+        elif status == "missing_valid_dates_band_legacy_export":
+            reason = "旧版导出无 valid_dates_count 波段，有效比例缺失"
+        elif status == "missing_target_scene_count_band":
+            reason = "缺目标景总数分母，无法计算有效比例"
+        else:
+            reason = "来源未提供 valid_frac / valid_dates_count 与分母"
+    return None, "missing_source", reason
+
+
 def _load_platform() -> dict:
     gee = multisource.latest_run(GEE_BASE)
     cdse = multisource.latest_run(CDSE_BASE)
@@ -129,6 +160,31 @@ def _viirs_by_event(path: Path) -> dict[str, dict]:
     return out
 
 
+def _normalized_patches(meta: dict) -> dict:
+    """兼容 schema v1（文件名键）与 v2（before/after 对象）的切片结构。"""
+    patches = meta.get("patches") or {}
+    if not any(isinstance(value, dict) and ("png" in value or "tif" in value)
+               for value in patches.values()):
+        return patches
+    out: dict[str, dict] = {}
+    for role, name in (("before", "before_hr.png"), ("after", "after_hr.png"),
+                       ("side_by_side", "side_by_side.png"),
+                       ("preannotated", "preannotated.png")):
+        value = patches.get(role)
+        if isinstance(value, dict) and value.get("png"):
+            out[name] = value
+    return out
+
+
+def _patch_dates(meta: dict) -> tuple[str | None, str | None]:
+    patches = meta.get("patches") or {}
+    after = patches.get("after") if isinstance(patches.get("after"), dict) else {}
+    before = patches.get("before") if isinstance(patches.get("before"), dict) else {}
+    after_date = after.get("capture_date") or meta.get("capture_date_after")
+    before_date = before.get("capture_date") or meta.get("capture_date_before")
+    return before_date, after_date
+
+
 def _hr_items(path: Path) -> dict[str, dict]:
     payload = multisource.read_json(path, {})
     if payload.get("status") != "reviewed":
@@ -137,13 +193,21 @@ def _hr_items(path: Path) -> dict[str, dict]:
     patches_dir = path.parent / "patches"
     for event_id, item in items.items():
         meta = multisource.read_json(patches_dir / event_id / "meta.json", {})
-        patches = meta.get("patches") or {}
+        patches = _normalized_patches(meta)
         if patches:
             item["patches"] = patches
             registration = next(
                 (p.get("registration_error_px") for p in patches.values()
-                 if p.get("registration_error_px") is not None), None)
+                 if isinstance(p, dict) and p.get("registration_error_px") is not None),
+                None)
+            if registration is None:
+                registration = (meta.get("registration") or {}).get("error_px")
             item["registration_error_px"] = registration
+        before_date, after_date = _patch_dates(meta)
+        item["capture_date_before"] = (item.get("capture_date_before")
+                                       or before_date)
+        item["capture_date_after"] = (item.get("capture_date_after")
+                                      or after_date or item.get("capture_date"))
     return items
 
 
@@ -172,6 +236,11 @@ def _layer_context(props: dict, layers: dict | None) -> dict:
         "dw_crops_p50": props.get("dw_crops_p50"),
         "dw_crops_max": props.get("dw_crops_max"),
         "dw_recovery": props.get("dw_recovery"),
+        "dw_water_p50": props.get("dw_water_p50"),
+        "dw_water_max": props.get("dw_water_max"),
+        "dw_base_water_p50": props.get("dw_base_water_p50"),
+        "dw_flooded_veg_p50": props.get("dw_flooded_veg_p50"),
+        "base_water_frac": props.get("base_water_frac"),
         "ae_cosine_dist": props.get("ae_cosine_dist"),
         "ae_mine_similarity": props.get("ae_mine_similarity"),
         "slope_deg": props.get("slope_deg"),
@@ -300,7 +369,8 @@ def _change_state(props: dict, window_start: str, observed_at: str
 def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None,
                           hr: dict | None, platform_runs: dict, as_of: str,
                           config: dict, layers: dict | None = None,
-                          scene_index: dict[str, dict[str, list[str]]] | None = None
+                          scene_index: dict[str, dict[str, list[str]]] | None = None,
+                          hr_preview: dict | None = None
                           ) -> tuple[dict, dict]:
     if not props.get("aoi_type") and props.get("aoi"):
         aoi_type = _aoi_types().get(str(props["aoi"]))
@@ -319,7 +389,9 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
             hr = props["highres"]
     # 统一走 factor_mapper：候选级因子/负因子/双级质量门只有一套口径。
     mapped = factor_mapper.map_candidate_factors(
-        {**props, "insar": insar, "viirs": viirs, "highres": hr}, as_of=as_of)
+        {**props, "insar": insar, "viirs": viirs, "highres": hr,
+         "highres_label": (hr or {}).get("label"),
+         "highres_reason_code": (hr or {}).get("reason_code")}, as_of=as_of)
     factors: list[dict] = mapped["factors"]
     hr_added = _merge_hr(hr, factors)
     negatives = mapped["negatives"]
@@ -390,8 +462,16 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
             corr["priority_basis"] = (
                 f"river_tier:{river_tier};blocked_by_zero_score_or_quality")
     else:
-        domain_label = "露天采矿/堆场"
+        water = bool(corr.get("water_observation"))
+        farmland_label = bool(corr.get("farmland_observation"))
+        if water:
+            domain_label = "水体/消落带（待排除）"
+        elif farmland_label:
+            domain_label = "倾向农田管理"
+        else:
+            domain_label = "露天采矿/堆场"
     farmland = bool(corr.get("farmland_observation"))
+    water_observation = bool(corr.get("water_observation"))
     platforms = ["GEE"]
     if insar:
         platforms.append("CDSE")
@@ -402,9 +482,17 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
                       if score > 0}
     hr_patch_urls = {}
     if hr:
-        for key in ("before_hr.png", "after_hr.png", "side_by_side.png"):
+        for key in ("before_hr.png", "after_hr.png", "side_by_side.png",
+                    "preannotated.png"):
             if (hr.get("patches") or {}).get(key):
                 hr_patch_urls[key] = f"/api/yantai/asset/gscloud/{event_id}/{key}"
+    preview_urls = {}
+    if hr_preview:
+        for key in ("before_hr.png", "after_hr.png", "side_by_side.png",
+                    "preannotated.png"):
+            if (hr_preview.get("patches") or {}).get(key):
+                preview_urls[key] = (f"/api/yantai/asset/gscloud/{event_id}/{key}"
+                                     f"?run_id={hr_preview.get('run_id')}")
 
     observed_at = str(props.get("observed_at") or as_of)[:10]
     if domain == "river":
@@ -440,6 +528,7 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
             props["degradation"].get("code") not in quality_tags:
         quality_tags.append(str(props["degradation"]["code"]))
     change_state, change_state_note = _change_state(props, window_start, observed_at)
+    valid_ratio, valid_ratio_source, valid_ratio_reason = _valid_ratio_of(props)
 
     event = {
         "id": event_id,
@@ -450,8 +539,11 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
                      f"{(f'{area_ha:.2f} ha' if area_ha is not None else '面积未知')} · "
                      f"证据 {corr['evidence_tier']} / {corr['priority']}"),
         "observation_status": (
-            "valid" if (_num(props.get("valid_frac")) or 0) >= 0.80 else "degraded"),
-        "activity_status": ("倾向农田管理（待复核）" if farmland else "变化线索（待核）"),
+            "valid" if (valid_ratio or 0) >= 0.80 else "degraded"),
+        "activity_status": (
+            "高分已排除（待确认）" if str((hr or {}).get("label") or "") == "excluded"
+            else ("非采掘变化（水体/库区波动）" if water_observation
+                  else ("倾向农田管理（待复核）" if farmland else "变化线索（待核）"))),
         "change_state": change_state,
         "change_state_note": change_state_note,
         "score_columns": {
@@ -485,15 +577,23 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
         "score_note": "七族证据排序分不是违法概率；缺失族按 0 计分只表示证据不足。",
         "rule": (f"GEE 候选：r_bsi={props.get('r_bsi', '—')}、z_bsi={props.get('z_bsi', '—')}、"
                  f"BSI={props.get('BSI', '—')}、有效观测 {props.get('valid_dates_count', '—')} 期"),
-        "activity_note": ("Dynamic World 耕地概率高且无直接结构证据，倾向农田管理；待承包/农事记录复核。"
-                          if farmland else "多源证据提示地表变化，活动性质待判；未取得许可与现场材料。"),
+        "activity_note": ("Dynamic World 水体概率高且无直接结构证据，按水体/消落带波动处理；待复核。"
+                          if water_observation else
+                          ("Dynamic World 耕地概率高且无直接结构证据，倾向农田管理；待承包/农事记录复核。"
+                           if farmland else "多源证据提示地表变化，活动性质待判；未取得许可与现场材料。")),
         "compliance_note": "未取得采矿权/采砂许可、河道管理范围与禁采期，合规状态暂不评估。",
         "time_note": "观测日期是影像成像日期，不是活动起始时间；河道逐日矩阵只看观测有无。",
         "quality": {
             "resolution_m": 10,
             "swir_m": 20,
-            "valid_ratio": _num(props.get("valid_frac")),
+            "valid_ratio": valid_ratio,
+            "valid_ratio_source": valid_ratio_source,
+            "valid_ratio_status": ("ok" if valid_ratio is not None
+                                   else "missing_source"),
+            "valid_ratio_reason": valid_ratio_reason,
             "valid_dates_count": props.get("valid_dates_count"),
+            "valid_dates_count_scope": props.get("valid_dates_count_scope"),
+            "valid_ratio_denominator": props.get("valid_frac_denominator"),
             "max_gap_days": props.get("max_gap_days"),
             "cloud_pct_now": props.get("cloud_pct"),
             "registration_error_px": (hr or {}).get("registration_error_px"),
@@ -537,18 +637,43 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
             "sensor": hr.get("sensor"),
             "sensor_gsd_m": hr.get("sensor_gsd_m"),
             "capture_date": hr.get("capture_date"),
+            "capture_date_before": hr.get("capture_date_before"),
+            "capture_date_after": (hr.get("capture_date_after")
+                                   or hr.get("capture_date")),
             "patches": hr_patch_urls,
             "registration_error_px": hr.get("registration_error_px"),
+            "pre_annotations": hr.get("pre_annotations"),
+            "label": hr.get("label"),
+            "reason_code": hr.get("reason_code"),
             "note": "高分目视复核，不是现场核查；图角保留传感器/分辨率/日期。",
         } if hr else None),
+        "hr_preview": ({
+            "sensor": hr_preview.get("sensor"),
+            "sensor_gsd_m": hr_preview.get("sensor_gsd_m"),
+            "capture_date_before": hr_preview.get("capture_date_before"),
+            "capture_date_after": (hr_preview.get("capture_date")
+                                   or hr_preview.get("capture_date_after")),
+            "patches": preview_urls,
+            "registration_error_px": hr_preview.get("registration_error_px"),
+            "pre_annotations": hr_preview.get("pre_annotations"),
+            "status": hr_preview.get("status"),
+            "run_id": hr_preview.get("run_id"),
+            "f07_allowed": hr_preview.get("f07_allowed"),
+            "note": "待复核预览：只展示切片与预标注，不写入证据因子、不改变排序分。",
+        } if (hr_preview and not hr) else None),
         "insar": (insar if insar else None),
         "dynamic_world": ({
             "crops_p50": props.get("dw_crops_p50"),
             "crops_max": props.get("dw_crops_max"),
             "recovery": props.get("dw_recovery"),
-            "note": "Dynamic World 只做 N01/N02 软降权，不硬删除。",
+            "water_p50": props.get("dw_water_p50"),
+            "water_max": props.get("dw_water_max"),
+            "base_water_p50": props.get("dw_base_water_p50"),
+            "flooded_veg_p50": props.get("dw_flooded_veg_p50"),
+            "note": "Dynamic World 只做 N01/N02/N06 软降权或水体观察，不硬删除。",
         } if (props.get("dw_crops_p50") is not None
-              or props.get("dw_crops_max") is not None) else None),
+              or props.get("dw_crops_max") is not None
+              or props.get("dw_water_p50") is not None) else None),
         "semantic_layer": ({
             "ae_cosine_dist": props.get("ae_cosine_dist"),
             "ae_mine_similarity": props.get("ae_mine_similarity"),
@@ -570,6 +695,13 @@ def _event_from_candidate(props: dict, *, insar: dict | None, viirs: dict | None
             "before": "/api/yantai/asset/gscloud/" + event_id + "/before_hr.png",
             "after": "/api/yantai/asset/gscloud/" + event_id + "/after_hr.png",
             "side_by_side": "/api/yantai/asset/gscloud/" + event_id + "/side_by_side.png",
+        })
+    elif preview_urls.get("before_hr.png"):
+        event["images"].update({
+            "before": preview_urls["before_hr.png"],
+            "after": preview_urls.get("after_hr.png"),
+            "side_by_side": preview_urls.get("side_by_side"),
+            "highres_preview": True,
         })
     evidence_input = {
         "scenario": scenario,
@@ -636,12 +768,17 @@ def _resolve_inputs(*, layers: dict | None, gee_dir: Path | None,
         viirs_origin = str(gee_dir) if gee_dir else None
 
     insar_source = _layer_payload(layers, "L4_sar_insar", "insar_f10.json")
-    if insar_source:
+    cdse_insar = _insar_items(cdse_dir / "insar_f10.json") if cdse_dir else {}
+    if cdse_insar:
+        # 三平台融合以 CDSE 平台运行目录为 F10 权威来源；L4 槽位可能停留在旧批次。
+        insar = cdse_insar
+        insar_origin = str(cdse_dir)
+    elif insar_source:
         insar = layer_features.items_index(insar_source)
         insar_origin = "L4_sar_insar"
     else:
-        insar = _insar_items(cdse_dir / "insar_f10.json") if cdse_dir else {}
-        insar_origin = str(cdse_dir) if cdse_dir else None
+        insar = {}
+        insar_origin = None
 
     hr_layers = layers.get("L7_highres_verify")
     if hr_layers:
@@ -651,12 +788,20 @@ def _resolve_inputs(*, layers: dict | None, gee_dir: Path | None,
             patches_dir = Path(hr_layers["dir"]) / "patches"
             for event_id, item in hr.items():
                 meta = multisource.read_json(patches_dir / event_id / "meta.json", {})
-                patches = meta.get("patches") or {}
+                patches = _normalized_patches(meta)
                 if patches:
                     item["patches"] = patches
-                    item["registration_error_px"] = next(
+                    reg = next(
                         (p.get("registration_error_px") for p in patches.values()
-                         if p.get("registration_error_px") is not None), None)
+                         if isinstance(p, dict)
+                         and p.get("registration_error_px") is not None), None)
+                    item["registration_error_px"] = (
+                        reg if reg is not None
+                        else (meta.get("registration") or {}).get("error_px"))
+                before_date, after_date = _patch_dates(meta)
+                item["capture_date_before"] = item.get("capture_date_before") or before_date
+                item["capture_date_after"] = (item.get("capture_date_after")
+                                              or after_date or item.get("capture_date"))
             hr_origin = "L7_highres_verify"
         else:
             hr = {}
@@ -664,10 +809,49 @@ def _resolve_inputs(*, layers: dict | None, gee_dir: Path | None,
     else:
         hr = _hr_items(gscloud_dir / "hr_factors.json") if gscloud_dir else {}
         hr_origin = str(gscloud_dir) if gscloud_dir else None
+    preview = _hr_preview(gscloud_dir)
     return {
-        "viirs": viirs, "insar": insar, "hr": hr,
+        "viirs": viirs, "insar": insar, "hr": hr, "preview": preview,
         "origins": {"viirs": viirs_origin, "insar": insar_origin, "hr": hr_origin},
     }
+
+
+def _hr_preview(gscloud_dir: Path | None) -> dict[str, dict]:
+    """待复核批次只挂预览，不写入任何证据因子、不改排序分。"""
+    from mining_watch import highres_state
+
+    if not gscloud_dir or not (Path(gscloud_dir) / highres_state.STATE_FILE).is_file():
+        # latest_run 只认 accepted；awaiting_review 批次要按 review_state 单独找。
+        candidates = sorted(
+            Path(GSCLOUD_BASE).glob(f"*/{highres_state.STATE_FILE}"),
+            key=lambda p: p.stat().st_mtime, reverse=True)
+        if not candidates:
+            return {}
+        gscloud_dir = candidates[0].parent
+    state = highres_state.read(gscloud_dir)
+    out: dict[str, dict] = {}
+    for event_id, record in (state.get("items") or {}).items():
+        if str(record.get("status")) not in ("awaiting_review", "review_draft",
+                                             "reviewed"):
+            continue
+        meta = multisource.read_json(gscloud_dir / "patches" / event_id / "meta.json", {})
+        after = (meta.get("patches") or {}).get("after") or {}
+        before = (meta.get("patches") or {}).get("before") or {}
+        out[event_id] = {
+            "sensor": after.get("sensor") or record.get("sensor"),
+            "sensor_gsd_m": after.get("sensor_gsd_m") or record.get("sensor_gsd_m"),
+            "capture_date": after.get("capture_date") or record.get("capture_date"),
+            "capture_date_before": (before.get("capture_date")
+                                    or record.get("capture_date_before")),
+            "patches": _normalized_patches(meta),
+            "registration_error_px": (meta.get("registration") or {}).get("error_px"),
+            "pre_annotations": meta.get("pre_annotations"),
+            "status": record.get("status"),
+            "run_id": gscloud_dir.name,
+            "f07_allowed": bool(meta.get("f07_allowed")),
+            "note": "待复核预览，不参与评分；提交 L7 后才进入证据融合。",
+        }
+    return out
 
 
 def fuse_candidates(land: list[dict], river: list[dict], *, as_of: str,
@@ -732,6 +916,7 @@ def fuse_candidates(land: list[dict], river: list[dict], *, as_of: str,
             config=config,
             layers=layers,
             scene_index=scene_index,
+            hr_preview=inputs.get("preview", {}).get(str(event_id)),
         )
         events.append(event)
         evidence_map[event_id] = evidence_input
@@ -782,12 +967,34 @@ def main(argv: list[str] | None = None) -> int:
     )
     viirs, insar, hr = layer_inputs["viirs"], layer_inputs["insar"], layer_inputs["hr"]
 
+    data_gaps = {}
+    if not hr:
+        data_gaps["highres"] = {
+            "status": "unavailable_2025_2026",
+            "detail": ("gscloud 烟台无 dataexists=1 的 GF 景；sasclouds 14 景申请待平台审核；"
+                       "CRESDA 需实名与单位书面许可"),
+            "affected_factors": ["F02", "F04", "F05", "F06", "F07"],
+            "policy": "缺失写 null，不补 0；高分未复核前不宣称台阶/硐口/机械证据。",
+        }
+    if not viirs:
+        data_gaps["viirs_f09"] = {
+            "status": "unavailable",
+            "detail": "GEE VIIRS 未导出；不补 0，T 族按缺测。",
+        }
+    if not river:
+        data_gaps["river_candidates"] = {
+            "status": "unavailable",
+            "detail": ("GEE 河道候选为空；河道观测矩阵仍可用，逐峰/浑浊度不生成候选。"),
+        }
+
     manifest = {
         "version": "2.0",
         "as_of": args.as_of,
         "run_id": args.run_id,
         "status": "accepted",
         "platform": "multisource",
+        "degraded_modes": sorted(data_gaps),
+        "data_gaps": data_gaps,
         "crs": {"display": "EPSG:4326", "analysis": "EPSG:32651"},
         "scale_offset": {
             "note": "各平台口径独立记录；本层不重新换算反射率",
@@ -859,6 +1066,9 @@ def main(argv: list[str] | None = None) -> int:
             },
         )
         print(f"已写入 warning_runs/warning_events：{args.run_id}（{len(synced)} 条入队）")
+        stale = warning_store.supersede_stale_events(args.run_id)
+        print(f"旧批次未研判事件已归档：{stale['superseded']} 条"
+              f"（保留人工研判 {stale['skipped_reviewed']} 条）")
 
     print(f"写入 {EVIDENCE_DIR / 'events_multisource.json'}")
     print(f"  事件 {len(events)} 个，等级 {manifest['counts']['tiers']}，"

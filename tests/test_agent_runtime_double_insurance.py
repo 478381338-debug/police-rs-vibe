@@ -284,7 +284,8 @@ class RuntimeDoubleInsuranceTest(unittest.TestCase):
     def test_counterfactual_downgrades_exclude_to_need_more_without_mutating_db(self):
         env = {"POLICE_AGENT_RUNTIME_MODE": "local_multi"}
         baseline, _ = self.run_agent("YT-E-2026-001 是不是农田清表负样本？能否排除？", env)
-        self.assertEqual(baseline["blackboard"]["decision_gate"], "exclude")
+        # R2：农田静态标签不能单独排除；只有同地同窗决定性材料才 exclude。
+        self.assertEqual(baseline["blackboard"]["decision_gate"], "need_more")
 
         with patch.dict(os.environ, env, clear=False):
             perturbed = agent_orchestrator.run(
@@ -294,7 +295,7 @@ class RuntimeDoubleInsuranceTest(unittest.TestCase):
                 counterfactual={"drop_evidence": True, "window_conflict": True},
             )
         self.assertTrue(perturbed["counterfactual"]["active"])
-        self.assertEqual(perturbed["counterfactual"]["baseline_gate"], "exclude")
+        self.assertEqual(perturbed["counterfactual"]["baseline_gate"], "need_more")
         self.assertEqual(perturbed["counterfactual"]["after_gate"], "need_more")
         self.assertEqual(perturbed["blackboard"]["decision_gate"], "need_more")
         self.assertIn("反事实推演", perturbed["answer"])

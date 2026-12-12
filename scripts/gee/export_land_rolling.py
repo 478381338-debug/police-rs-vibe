@@ -1,8 +1,9 @@
-"""方案二 D1：滚动短窗 13 波段陆地统计栅格导出（GEE 像素直拉）。
+"""方案二 D1：滚动短窗 14 波段陆地统计栅格导出（GEE 像素直拉）。
 
 与 ``scripts/gee/code_editor_yantai_bundle.js`` 的 ``exportLandRaster`` 同口径：
   alarm_scenes / span_days / r_bsi / d_ndvi / BSI / NDVI / MNDWI / NDTI /
-  IRON / valid_dates_count / baseline_ndvi / hist_bare_years / first_bare_year
+  IRON / valid_dates_count / baseline_ndvi / hist_bare_years / first_bare_year /
+  base_water_frac（v4 新增：JRC + 2022–2024 基线水体频率掩膜，供本地审计）
 
 目标期 = ``--as-of`` 往前 ``window_days`` 天（60/90，默认读
 config_land_thresholds.json）；基线 = 2022-01-01~2024-12-31 同期中值。
@@ -35,20 +36,23 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.gee import gee_common  # noqa: E402
+from scripts.gee import water_masks  # noqa: E402
 
 SCALE = 0.0001
 BANDS = [
     "alarm_scenes", "span_days", "r_bsi", "d_ndvi", "BSI", "NDVI",
     "MNDWI", "NDTI", "IRON", "valid_dates_count", "baseline_ndvi",
-    "hist_bare_years", "first_bare_year",
+    "hist_bare_years", "first_bare_year", "base_water_frac",
+    "target_scene_count",
 ]
 PIXEL_M = 20
 GRID_CRS = "EPSG:32651"
 
 
 def _land_aois(cfg: dict) -> list[dict]:
-    """与 GEE 包 LAND_AOIS 完全一致的 6 个陆地 AOI。"""
-    wanted = ["zhaoyuan", "laizhou", "longkou", "penglai", "qixia"]
+    """与 GEE 包 LAND_AOIS 一致的陆地 AOI（含 mining_belt / wulonghe_hills）。"""
+    wanted = ["zhaoyuan", "laizhou", "mining_belt", "wulonghe_hills",
+              "longkou", "penglai", "qixia"]
     out = []
     for key, spec in (cfg.get("aois") or {}).items():
         if key not in wanted:
@@ -171,8 +175,13 @@ def _history_bare(ee, aoi, years: list[int], bsi_min: float):
 
 
 def _land_stats(ee, aoi, start: str, end: str, baseline: tuple[str, str]):
+    baseline_collection = _s2_collection(ee, aoi, baseline[0], baseline[1])
+    base_water = water_masks.baseline_water_frac(ee, baseline_collection)
+    not_water = (water_masks.hist_water_mask(ee).Not()
+                 .And(base_water.lt(
+                     gee_common.THRESHOLDS["baseline_water_frac_max"])))
     indexed = _s2_collection(ee, aoi, baseline[0], end).map(
-        lambda img: _add_indices(ee, _mask_land(ee, img)))
+        lambda img: _add_indices(ee, _mask_land(ee, img)).updateMask(not_water))
     start_month = int(ee.Date(start).get("month").getInfo())
     end_month = int(ee.Date(end).get("month").getInfo())
     base = indexed.filterDate(baseline[0], baseline[1])
@@ -205,6 +214,10 @@ def _land_stats(ee, aoi, start: str, end: str, baseline: tuple[str, str]):
                     .rename(["BSI", "NDVI", "MNDWI", "NDTI", "IRON"]))
     history = _history_bare(ee, aoi, gee_common.LAND_THRESHOLDS["history_years"],
                             gee_common.LAND_THRESHOLDS["history_bsi_min"])
+    # B6：目标景总数作为 valid_frac 的分母（区域内有效观测 / 全部目标观测）。
+    # 常量波段不复制影像，仅记录窗口内参与合成的景数，供本地矢量化换算。
+    scene_count = ee.Image.constant(target.size()).rename(
+        "target_scene_count").toFloat()
     return ee.Image.cat([
         cond_count,
         span,
@@ -214,6 +227,8 @@ def _land_stats(ee, aoi, start: str, end: str, baseline: tuple[str, str]):
         valid_count,
         base_ndvi.rename("baseline_ndvi"),
         history,
+        base_water,
+        scene_count,
     ]).toFloat()
 
 

@@ -1,0 +1,78 @@
+{
+  "snapshot_date": "2026-12-12",
+  "labels_sha256": "9F2EBB5A10B566CC0F644B35C9AC64AE051373DBB6AC4427A92206A7ECDA9F17",
+  "features_sha256": "4A262D5AA20FD2CE1D4A44BFDE7ACE89024AEB44CC58B8DA655CA9BA244CCF77",
+  "stage": "M1",
+  "counts": {
+    "total": 37,
+    "positives": 14,
+    "negatives": 23,
+    "field_verified": 0,
+    "independent_positives": 0,
+    "known_site_positives": 14,
+    "provenance_unknown_positives": 0,
+    "window_change_unknown": 0,
+    "blind_test_passed": false,
+    "holdout_reported": false,
+    "independent_positive_ratio": 0.0
+  },
+  "m2_gate": {
+    "eligible": false,
+    "conditions": {
+      "total_ge_100": false,
+      "field_verified_ge_30": false,
+      "positives_ge_10": true,
+      "negatives_ge_10": true,
+      "independent_positive_ratio_ge_30pct": false,
+      "blind_test_passed": false,
+      "independent_holdout_reported": false
+    },
+    "blocking_reasons": [
+      "total_ge_100",
+      "field_verified_ge_30",
+      "independent_positive_ratio_ge_30pct",
+      "blind_test_passed",
+      "independent_holdout_reported"
+    ],
+    "independent_positive_ratio": 0.0,
+    "independent_positives": 0,
+    "known_site_positives": 14,
+    "note": "缺任一条件（含 60 点位盲测与独立时空留出报告）自动锁在 M1。"
+  },
+  "baseline": [
+    {
+      "model": "centroid",
+      "cv": "stratified",
+      "folds": 4,
+      "n_scored": 37,
+      "all_samples_retrospective_ap": 0.8534448268940751,
+      "p_at_5": 1.0,
+      "p_at_20": 0.6,
+      "r_at_20": 0.8571428571428571,
+      "known_site_indicator_ap": 0.9333333333333333,
+      "out_of_known_sites": {
+        "ap": null,
+        "n": 22,
+        "n_positives": 0,
+        "note": "子集不含正负两类，无法评估"
+      }
+    },
+    {
+      "model": "logistic",
+      "cv": "stratified",
+      "folds": 4,
+      "n_scored": 37,
+      "all_samples_retrospective_ap": 0.7941838860223376,
+      "p_at_5": 0.8,
+      "p_at_20": 0.6,
+      "r_at_20": 0.8571428571428571,
+      "known_site_indicator_ap": 0.9333333333333333,
+      "out_of_known_sites": {
+        "ap": null,
+        "n": 22,
+        "n_positives": 0,
+        "note": "子集不含正负两类，无法评估"
+      }
+    }
+  ]
+}

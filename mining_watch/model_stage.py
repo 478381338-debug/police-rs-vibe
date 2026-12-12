@@ -271,6 +271,7 @@ class FeatureTable:
     suspect_features: list[str] = field(default_factory=list)
     target_key: str = "window_change"
     notes: list[str] = field(default_factory=list)
+    unknown_excluded: int = 0
 
 
 def load_feature_table(path: str | Path, *, label_key: str = "label",
@@ -346,7 +347,7 @@ def load_feature_table(path: str | Path, *, label_key: str = "label",
         dropped_non_numeric=dropped_non_numeric,
         excluded_metadata=excluded_metadata,
         suspect_features=suspect_features(feature_cols), target_key=target_key,
-        notes=notes,
+        notes=notes, unknown_excluded=len(rows) - len(valid),
     )
 
 
