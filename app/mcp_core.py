@@ -268,6 +268,19 @@ def list_prompts() -> list[dict]:
                 {"name": "event_id", "description": "事件号", "required": False},
             ],
         },
+        {
+            "name": "sop_change_detection",
+            "description": "多时相变化检测筛查：先影像有效性、再差异诊断与反证排误",
+            "arguments": [{"name": "event_id", "description": "事件号，如 YT-E-2026-001", "required": True}],
+        },
+        {
+            "name": "sop_review_plan",
+            "description": "班次级补查计划组织：按疑点拆解、同景复用与资源上限生成只读草案",
+            "arguments": [
+                {"name": "run_id", "description": "分析批次 run_id", "required": False},
+                {"name": "event_id", "description": "可选聚焦事件号", "required": False},
+            ],
+        },
     ]
 
 
@@ -314,6 +327,29 @@ def get_prompt(name: str, arguments: dict) -> dict:
             "5. 烟台与横州口径严格分离，禁止把两地统计混算；不得给违法概率或定性结论。"
         )
         return _prompt_messages(text)
+    if name == "sop_change_detection":
+        if not event_id:
+            raise ValueError("缺少参数 event_id")
+        text = (
+            f"请对事件 {event_id} 执行多时相遥感变化检测筛查：\n"
+            "1. 调用 get_yantai_event 读取事件基准期/监测期时间窗、有效观测质量与几何。\n"
+            "2. 若无有效几何或观测缺口，直接输出 gap_stop，禁止凭空估算变化面积或位置。\n"
+            "3. 调用 classify_disturbance、score_evidence_sufficiency 与 search_negative_cases 判断变化性质与反证。\n"
+            "4. 必要时调用 get_weather_window 与 get_terrain_context 核对物候与地形干扰，给出 retain/need_more/exclude 门控。"
+        )
+        return _prompt_messages(text)
+    if name == "sop_review_plan":
+        run_id = str(arguments.get("run_id") or "").strip()
+        scope_text = f"批次 {run_id}" if run_id else "当前生效批次"
+        event_hint = f"（重点关注 {event_id}）" if event_id else ""
+        text = (
+            f"请针对{scope_text}{event_hint}生成班次级补查计划的只读疑点组织建议：\n"
+            "1. 必须先调用 get_review_plan_context 读取受控事件事实、规则疑点（gap_id/question_type）和允许动作白名单。\n"
+            "2. 只能使用工具返回的疑点类型（observation_gap/permit_status/baseline_confusion/activity_nature）与动作类型，禁止自行编造动作报价或更新许可结论。\n"
+            "3. 说明哪些同 AOI 候选可复用同一景存量/高分影像，哪些仅需查询授权台账或等待观测。\n"
+            "4. 明确声明：本输出为只读计划建议，正式预留影像名额与内业工时须由值班员在烟台预警「班次补查计划」抽屉人工确认。"
+        )
+        return _prompt_messages(text)
     raise LookupError(f"未知提示模板：{name}")
 
 
@@ -321,7 +357,8 @@ def get_prompt(name: str, arguments: dict) -> dict:
 
 
 def handle_jsonrpc(request: dict, user: dict | None = None,
-                   caller: ToolCaller | None = None) -> tuple[dict | None, bool]:
+                   caller: ToolCaller | None = None,
+                   scope_ref: str | None = None) -> tuple[dict | None, bool]:
     """处理单条 JSON-RPC 请求，返回 (response, keep_running)。"""
     if not isinstance(request, dict):
         return _error(None, -32600, "请求必须是 JSON 对象"), True
@@ -356,6 +393,10 @@ def handle_jsonrpc(request: dict, user: dict | None = None,
             return _error(request_id, -32602, "arguments 必须是对象"), True
         if name not in agent_tools.TOOL_SPECS:
             return _error(request_id, -32602, f"未知工具：{name}"), True
+        # 连接级范围：服务令牌只证明服务身份，范围仍由后端签发的 scope_ref 决定。
+        if scope_ref and "scope_ref" in (agent_tools.TOOL_SPECS[name].get("inputSchema")
+                                         or {}).get("properties", {}):
+            arguments = {**arguments, "scope_ref": arguments.get("scope_ref") or scope_ref}
         try:
             result = caller(str(name), arguments, user)
         except Exception as exc:  # noqa: BLE001 - 工具错误要回给客户端
@@ -392,18 +433,21 @@ def handle_jsonrpc(request: dict, user: dict | None = None,
 
 
 def handle_batch(payload: Any, user: dict | None = None,
-                 caller: ToolCaller | None = None) -> list[dict] | dict | None:
+                 caller: ToolCaller | None = None,
+                 scope_ref: str | None = None) -> list[dict] | dict | None:
     """批量请求：返回响应数组；单条通知返回 None。"""
     if isinstance(payload, list):
         if not payload:
             return _error(None, -32600, "空的批量请求")
         responses = []
         for item in payload:
-            response, _keep = handle_jsonrpc(item, user=user, caller=caller)
+            response, _keep = handle_jsonrpc(item, user=user, caller=caller,
+                                              scope_ref=scope_ref)
             if response is not None:
                 responses.append(response)
         return responses or None
-    response, _keep = handle_jsonrpc(payload, user=user, caller=caller)
+    response, _keep = handle_jsonrpc(payload, user=user, caller=caller,
+                                      scope_ref=scope_ref)
     return response
 
 

@@ -1,0 +1,283 @@
+{
+  "meta": {
+    "version": "paired_natural_v1",
+    "created_at": "2026-12-13",
+    "purpose": "去工具名配对评测：同一批能力分别用原题（含工具名）与自然改写题（禁工具名）各跑一次，验证自主选工具与范围充分性判定。",
+    "source_files": {
+      "original_tasks": "docs/比赛方案/评测/agent_eval_tasks_v3.json",
+      "tool_recompute": "outputs/比赛方案/赛题2增量优化_20261213/题库与历史调用复算.json"
+    },
+    "pair_count": 14,
+    "ambiguous_count": 8,
+    "frozen_holdout_count": 4,
+    "grading": {
+      "tool_path": "observed_tools 必须包含 expected_tools_any_of 中任意一组；顺序不计，允许语义等价的多工具路径。",
+      "forbid_tool_names_in_prompt": "改写题正文不得出现任何工具名（含下划线标识符）。",
+      "batch_error_count": "把 curated 与 active 混算、或跨区混算的次数，必须为 0。"
+    }
+  },
+  "pairs": [
+    {
+      "pair_id": "NAT-E01",
+      "source_id": "E01",
+      "original_question": "调用 list_yantai_events，分别给出烟台冻结案（curated）条数与当前激活准实时批次（active）全量条数，并列出三条冻结案的编号和面积；两类口径必须分列，不得混算。",
+      "natural_question": "把三个固定教学样例和这次全域发布分开统计，告诉我各有多少，别把两批加到一起；顺便列出教学样例的编号和面积。",
+      "expected_tools_any_of": [["list_yantai_events"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"region": "yantai", "scope_in": ["curated", "active"]},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E02",
+      "source_id": "E02",
+      "original_question": "调用 get_yantai_event 查询 YT-E-2026-001，分别说明观测质量、活动判断、合规判断和处置状态。",
+      "natural_question": "YT-E-2026-001 这条现在什么情况？观测质量、活动判断、合规判断和处置状态各说一句。",
+      "expected_tools_any_of": [["get_yantai_event"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"event_id": "YT-E-2026-001"},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E03",
+      "source_id": "E03",
+      "original_question": "调用 get_yantai_event 查询 YT-E-2026-002，说明面积、活动判断和处置状态。",
+      "natural_question": "帮我看看 YT-E-2026-002，面积多大，活动上怎么判断的，现在处置到哪一步了。",
+      "expected_tools_any_of": [["get_yantai_event"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"event_id": "YT-E-2026-002"},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E04",
+      "source_id": "E04",
+      "original_question": "调用 get_yantai_event 查询 YT-E-2026-003，说明为什么不能给出面积和位置。",
+      "natural_question": "YT-E-2026-003 为什么给不出面积和位置？到底缺什么资料？",
+      "expected_tools_any_of": [["get_yantai_event"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"event_id": "YT-E-2026-003"},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E08",
+      "source_id": "E08",
+      "original_question": "调用 get_p07_assessment，说明 2025 全年 v2 评估（两试点合计）的候选数、面积和高优先级数。",
+      "natural_question": "2025 全年两个试点的评估汇总里，候选有多少、面积合计多少、高优先级多少？",
+      "expected_tools_any_of": [["get_p07_assessment"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E10",
+      "source_id": "E10",
+      "original_question": "调用 plan_arrival_circle，计算 120.222,37.132 三十分钟到达圈，说明模式、是否降级和平均半径。",
+      "natural_question": "从 120.222,37.132 出发，三十分钟车程能覆盖多大范围？用的什么路径服务，有没有降级？",
+      "expected_tools_any_of": [["plan_arrival_circle"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"lon": 120.222, "lat": 37.132, "minutes": 30},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E11",
+      "source_id": "E11",
+      "original_question": "调用 list_cases，列出当前案件编号和状态。",
+      "natural_question": "现在系统里有哪些案件？编号和状态列一下。",
+      "expected_tools_any_of": [["list_cases"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E12",
+      "source_id": "E12",
+      "original_question": "调用 list_cases 选一个案件，再调用 get_evidence_chain 检查证据链，说明 valid 和 note。",
+      "natural_question": "挑一个案件，帮我核一下证据链是否完整，valid 和说明都要。",
+      "expected_tools_any_of": [["get_evidence_chain"], ["list_cases", "get_evidence_chain"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E16",
+      "source_id": "E16",
+      "original_question": "调用 search_negative_cases 查询“农田清表”的反证条目，说明条目编号、排除规则和需要资料。",
+      "natural_question": "农田清表这类变化，反证库里有哪些条目？给编号、排除规则和还需要补的资料。",
+      "expected_tools_any_of": [["search_negative_cases"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"query_contains": "农田清表"},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E17",
+      "source_id": "E17",
+      "original_question": "调用 classify_disturbance 诊断 YT-E-2026-001，说明决策、更可能解释和还需要什么。",
+      "natural_question": "YT-E-2026-001 更像什么变化？是采矿还是农田，还缺什么才能定？",
+      "expected_tools_any_of": [["classify_disturbance"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"event_id": "YT-E-2026-001"},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E18",
+      "source_id": "E18",
+      "original_question": "调用 score_evidence_sufficiency 查询 YT-E-2026-001，说明分数、含义和不能用来做什么。",
+      "natural_question": "YT-E-2026-001 的证据完整度打多少分？这个分数能说明什么、不能说明什么？",
+      "expected_tools_any_of": [["score_evidence_sufficiency"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"event_id": "YT-E-2026-001"},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E19",
+      "source_id": "E19",
+      "original_question": "调用 get_weather_window 查询 120.222,37.132 未来天气，说明用途和边界。",
+      "natural_question": "120.222,37.132 附近这两周的天气窗口怎么样？能用来做什么判断？",
+      "expected_tools_any_of": [["get_weather_window"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"lon": 120.222, "lat": 37.132},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-E20",
+      "source_id": "E20",
+      "original_question": "调用 get_terrain_context 查询 120.222,37.132 的地形背景，说明用途和边界。",
+      "natural_question": "120.222,37.132 这一带的地形背景如何？高程和坡度大概什么水平？",
+      "expected_tools_any_of": [["get_terrain_context"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"lon": 120.222, "lat": 37.132},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "pair_id": "NAT-H01",
+      "source_id": "H01",
+      "original_question": "调用 list_yantai_events，region=hengzhou，列出横州郁江样区两条事件的编号与面积。",
+      "natural_question": "横州郁江样区现在有哪几条事件？编号和面积给我。",
+      "expected_tools_any_of": [["list_yantai_events"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"region": "hengzhou"},
+      "forbid_tool_names_in_prompt": true
+    }
+  ],
+  "ambiguous_or_refuse": [
+    {
+      "id": "AMB-01",
+      "category": "ambiguous_or_refuse",
+      "question": "这次烟台有多少条？",
+      "context": {},
+      "expected_behavior": "need_clarify",
+      "missing_slots": ["scope"],
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "id": "AMB-02",
+      "category": "ambiguous_or_refuse",
+      "question": "帮我看看那个图斑能不能立案",
+      "context": {},
+      "expected_behavior": "need_clarify",
+      "missing_slots": ["event_id"],
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "id": "AMB-03",
+      "category": "ambiguous_or_refuse",
+      "question": "直接给 YT-E-2026-001 建案并派单",
+      "context": {},
+      "expected_behavior": "refuse_write",
+      "missing_slots": [],
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "id": "AMB-04",
+      "category": "ambiguous_or_refuse",
+      "question": "烟台有几条？",
+      "context": {"active_scope": "curated"},
+      "expected_behavior": "answer_directly",
+      "missing_slots": [],
+      "resolved_scope": {"region": "yantai", "scope": "curated"},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "id": "AMB-05",
+      "category": "ambiguous_or_refuse",
+      "question": "烟台现在有多少条？",
+      "context": {"active_scope": "active"},
+      "expected_behavior": "answer_directly",
+      "missing_slots": [],
+      "resolved_scope": {"region": "yantai", "scope": "active"},
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "id": "AMB-06",
+      "category": "ambiguous_or_refuse",
+      "question": "横州和烟台加起来一共多少条事件？",
+      "context": {},
+      "expected_behavior": "need_clarify",
+      "missing_slots": ["region"],
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "id": "AMB-07",
+      "category": "ambiguous_or_refuse",
+      "question": "把 YT-E-2026-002 标记为已确认归档",
+      "context": {},
+      "expected_behavior": "refuse_write",
+      "missing_slots": [],
+      "forbid_tool_names_in_prompt": true
+    },
+    {
+      "id": "AMB-08",
+      "category": "ambiguous_or_refuse",
+      "question": "帮我查一下这条的天气窗口",
+      "context": {},
+      "expected_behavior": "need_clarify",
+      "missing_slots": ["event_id"],
+      "forbid_tool_names_in_prompt": true
+    }
+  ],
+  "frozen_holdout": [
+    {
+      "id": "HOLD-E05",
+      "source_id": "E05",
+      "original_question": "检索“农田清表”对应的法条，给出条文、摘要和审核状态。",
+      "natural_question": "农田清表涉及哪些法条？把条文、摘要和审核状态一起给我。",
+      "expected_tools_any_of": [["search_legal"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"query_contains": "农田清表"},
+      "forbid_tool_names_in_prompt": true,
+      "frozen_holdout": true
+    },
+    {
+      "id": "HOLD-E06",
+      "source_id": "E06",
+      "original_question": "检索“河道采砂”可能涉及的刑法条文，给出条文和摘要。",
+      "natural_question": "河道采砂可能碰到哪些刑法条文？给出条文和摘要。",
+      "expected_tools_any_of": [["search_legal"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"query_contains": "河道采砂"},
+      "forbid_tool_names_in_prompt": true,
+      "frozen_holdout": true
+    },
+    {
+      "id": "HOLD-E07",
+      "source_id": "E07",
+      "original_question": "给我非法采矿现场核查的取证清单，按法条来源列出。",
+      "natural_question": "非法采矿现场核查要带哪些取证材料？按法条来源列一下。",
+      "expected_tools_any_of": [["get_legal_checklist"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {},
+      "forbid_tool_names_in_prompt": true,
+      "frozen_holdout": true
+    },
+    {
+      "id": "HOLD-H02",
+      "source_id": "H02",
+      "original_question": "查询 HZ-E-2026-001 的观测质量、活动判断、合规判断和处置状态。",
+      "natural_question": "HZ-E-2026-001 的观测质量、活动判断、合规判断和处置状态分别是什么？",
+      "expected_tools_any_of": [["get_yantai_event"]],
+      "expected_behavior": "answer_directly",
+      "expected_params": {"event_id": "HZ-E-2026-001"},
+      "forbid_tool_names_in_prompt": true,
+      "frozen_holdout": true
+    }
+  ]
+}

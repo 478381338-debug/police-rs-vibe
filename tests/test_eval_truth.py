@@ -208,3 +208,31 @@ def test_environment_split_never_mixes() -> None:
     assert [row["id"] for row in grouped["agentarts_studio_preview"]] == ["A", "B"]
     assert [row["id"] for row in grouped["agentarts_runtime"]] == ["C"]
     assert [row["id"] for row in grouped["local_multi"]] == ["D"]
+
+# ------------------------------------------------- R5 环境汇总（2026-12-13）
+def test_reconcile_environment_uses_answer_runtime():
+    from scripts.reconcile_eval_env import reconcile
+
+    document = {
+        "rows": [
+            {"id": "A1", "pass": True, "environment": "agentarts_runtime"},
+            {"id": "B1", "pass": True, "environment": "agentarts_runtime"},
+            {"id": "C1", "pass": True, "environment": "agentarts_runtime"},
+            {"id": "D1", "pass": False, "environment": "agentarts_runtime"},
+        ],
+        "answers": {
+            "A1": {"runtime": "agentarts_remote", "execution_env": "agentarts_runtime"},
+            "B1": {"runtime": "local_multi", "execution_env": "local_multi"},
+            "C1": {"runtime": "local_fallback", "execution_env": "local_multi"},
+            "D1": {"runtime": "", "execution_env": ""},
+        },
+    }
+    report = reconcile(document)
+    assert report["by_environment"] == {
+        "agentarts_runtime": {"total": 1, "passed": 1},
+        "local_multi": {"total": 1, "passed": 1},
+        "fallback": {"total": 1, "passed": 1},
+        "unknown": {"total": 1, "passed": 0},
+    }
+    assert {c["id"] for c in report["conflicts"]} == {"B1", "C1"}
+    assert report["unknown"] == ["D1"]

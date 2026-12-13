@@ -65,11 +65,11 @@ class HengzhouRegionTest(unittest.TestCase):
         with self.assertRaises(agent_tools.ToolError):
             agent_tools.list_yantai_events(region="none")
 
-    def test_openapi_27_tools_descriptions_and_hz_pattern(self):
+    def test_openapi_33_tools_descriptions_and_hz_pattern(self):
         spec = self.client.get("/api/agent/openapi.json").json()
         self.assertTrue(spec["info"].get("description"))
         paths = spec["paths"]
-        self.assertEqual(len(paths), 27)
+        self.assertEqual(len(paths), 33)
         checked_patterns = 0
         for path, item in paths.items():
             post = item["post"]

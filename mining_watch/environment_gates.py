@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -27,15 +28,50 @@ def _find_daily_csv(aoi_key: str) -> Path | None:
     return None
 
 
-def climate_index(aoi_key: str) -> dict[str, dict[str, Any]]:
-    """读取离线 climate pipeline 落盘的 daily.csv；没有数据返回空字典。"""
-    path = _find_daily_csv(aoi_key)
-    if path is None:
-        return {}
+def _find_open_meteo(aoi_key: str) -> Path | None:
+    """B6：已有 `open_meteo.json` 日值缓存也要接入，不能只认 daily.csv。
+
+    旧实现只找 daily.csv，导致 2026-12 的河道批次明明有县域 Open-Meteo
+    缓存却全部报“无日值缓存”。这里读取同一 provider 的原始响应，用
+    `climate.build_daily_features` 生成同样的日值特征。缓存未覆盖的日期
+    仍返回明确原因（“无可用气象日值”），不补 0。
+    """
+    for base in (CLIMATE_ROOT, CACHE_ROOT):
+        for name in ("open_meteo.json", "daily.json"):
+            candidate = base / aoi_key / name
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _index_from_json(path: Path) -> dict[str, dict[str, Any]]:
     try:
-        return climate.daily_index(climate.load_daily_csv(path))
-    except Exception:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return {}
+    if not isinstance(doc, dict):
+        return {}
+    if "daily" in doc and "meta" in doc:
+        rows = climate.build_daily_features(doc)
+    elif isinstance(doc.get("rows"), list):
+        rows = doc["rows"]
+    else:
+        return {}
+    return climate.daily_index(rows)
+
+
+def climate_index(aoi_key: str) -> dict[str, dict[str, Any]]:
+    """读取离线 climate pipeline 落盘的日值；没有数据返回空字典。"""
+    path = _find_daily_csv(aoi_key)
+    if path is not None:
+        try:
+            return climate.daily_index(climate.load_daily_csv(path))
+        except Exception:
+            pass
+    path = _find_open_meteo(aoi_key)
+    if path is not None:
+        return _index_from_json(path)
+    return {}
 
 
 def gates(aoi_key: str, day: Any, *,
@@ -43,10 +79,26 @@ def gates(aoi_key: str, day: Any, *,
     """返回光学/SAR/河道三个模态的环境门控；缺数据时返回 available=False。"""
     index = climate_index(aoi_key)
     if not index:
-        return {"available": False, "reason": "无 Open-Meteo 日值缓存"}
+        from . import hydrology
+
+        water = hydrology.river_hydrology(aoi_key, day)
+        return {"available": False,
+                "reason": f"{aoi_key} 无 Open-Meteo 日值缓存（已查 "
+                          "data/yantai_climate、data/climate）",
+                "river": {"rain_7d_mm": None, "wind_ms": None,
+                          "rain_gate": None, "oil_window_valid": None,
+                          "discharge": water},
+                "hydrology": water}
     weather = climate.weather_on(index, day)
     if not weather:
-        return {"available": False, "reason": f"{day} 无可用气象日值"}
+        from . import hydrology
+
+        water = hydrology.river_hydrology(aoi_key, day)
+        return {"available": False, "reason": f"{day} 无可用气象日值",
+                "river": {"rain_7d_mm": None, "wind_ms": None,
+                          "rain_gate": None, "oil_window_valid": None,
+                          "discharge": water},
+                "hydrology": water}
     precip_3d = climate._f(weather.get("precip_3d"))
     precip_7d = climate._f(weather.get("precip_7d"))
     soil = climate._f(weather.get("soil_moisture"))
@@ -64,9 +116,13 @@ def gates(aoi_key: str, day: Any, *,
     elif soil >= 0.35:
         optical_flag = "wet_soil_albedo_bias"
 
+    from . import hydrology
+
+    water = hydrology.river_hydrology(aoi_key, day)
     return {
         "available": True,
         "date": str(weather.get("date") or day)[:10],
+        "hydrology": water,
         "optical": {
             "cloud_cover": cloud if cloud == cloud else None,
             "snow_depth_cm": snow if snow == snow else None,
@@ -89,6 +145,7 @@ def gates(aoi_key: str, day: Any, *,
             "wind_ms": round(wind, 2) if wind == wind else None,
             "rain_gate": bool(precip_7d == precip_7d and precip_7d >= 30.0),
             "oil_window_valid": bool(wind == wind and 3.0 <= wind <= 10.0),
+            "discharge": water,
             "note": ("暴雨后全河浑浊，抬升 C2 阈值" if precip_7d == precip_7d and precip_7d >= 30.0
                      else ("风速不在 3–10 m/s，油膜暗斑不可判" if not (wind == wind and 3.0 <= wind <= 10.0)
                            else "河道气象门控正常")),
@@ -97,13 +154,19 @@ def gates(aoi_key: str, day: Any, *,
 
 
 def river_weather(aoi_key: str, day: Any) -> dict[str, float | None]:
-    """河道流水线自动气象输入：rain_7d_mm 与 wind_ms。"""
+    """河道流水线自动气象输入：rain_7d_mm、wind_ms 与流量参照。"""
     g = gates(aoi_key, day)
-    if not g.get("available"):
-        return {"rain_7d_mm": None, "wind_ms": None}
     river = g.get("river") or {}
+    if not g.get("available"):
+        return {"rain_7d_mm": None, "wind_ms": None,
+                "discharge_m3s": (river.get("discharge") or {}).get("discharge_m3s"),
+                "water_level_m": None,
+                "reason": g.get("reason")}
     return {"rain_7d_mm": river.get("rain_7d_mm"),
-            "wind_ms": river.get("wind_ms")}
+            "wind_ms": river.get("wind_ms"),
+            "discharge_m3s": (river.get("discharge") or {}).get("discharge_m3s"),
+            "water_level_m": None,
+            "water_level_reason": "项目未接入水位站日值"}
 
 
 __all__ = ["climate_index", "gates", "river_weather"]

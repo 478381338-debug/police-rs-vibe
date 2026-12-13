@@ -1,0 +1,392 @@
+{
+  "run_id": null,
+  "states": [
+    "not_run",
+    "in_progress",
+    "passed",
+    "failed",
+    "blocked",
+    "not_applicable"
+  ],
+  "tasks": [
+    {
+      "id": "R00",
+      "name": "冻结输入与隔离",
+      "original": [
+        "C00"
+      ],
+      "depends": [],
+      "required": [
+        "R00/manifest.json",
+        "R00/isolation.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R01",
+      "name": "MCP 兼容与范围",
+      "original": [
+        "C01",
+        "C03"
+      ],
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "R01/target.log",
+        "R01/scope_matrix.json",
+        "R01/mcp_contract.json"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R02",
+      "name": "历史、并发与恢复",
+      "original": [
+        "C02"
+      ],
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "R02/impact_actual.json",
+        "R02/impact_diff.json",
+        "R02/history.json",
+        "R02/concurrency.json"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R03",
+      "name": "对话、知识、复核与事件",
+      "original": [
+        "C04",
+        "C05",
+        "C06",
+        "C07"
+      ],
+      "depends": [
+        "R01",
+        "R02"
+      ],
+      "required": [
+        "R03/C04/dialog_trace.jsonl",
+        "R03/C04/dialog_oracle.json",
+        "R03/C05/kb_hits.jsonl",
+        "R03/C05/kb_summary.json",
+        "R03/C06/role_compare.json",
+        "R03/C07/event_delivery.jsonl",
+        "R03/C07/event_delivery_summary.json"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R04",
+      "name": "工作台实测",
+      "original": [
+        "C08"
+      ],
+      "depends": [
+        "R01",
+        "R02"
+      ],
+      "required": [
+        "R04/ui_checks.md",
+        "R04/browser.log"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R05",
+      "name": "冻结配对评测并复跑",
+      "original": [
+        "C09"
+      ],
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "R05/protocol.json",
+        "R05/baseline/paired_results.jsonl",
+        "R05/baseline/metrics.json",
+        "R05/baseline/failures.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R06",
+      "name": "修复并复验业务表现",
+      "original": [
+        "C09"
+      ],
+      "depends": [
+        "R03",
+        "R05"
+      ],
+      "required": [
+        "R06/candidate/paired_results.jsonl",
+        "R06/candidate/metrics.json",
+        "R06/candidate/failures.md",
+        "R06/comparison.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R07",
+      "name": "隔离全量回归与回滚",
+      "original": [
+        "C08",
+        "C10"
+      ],
+      "depends": [
+        "R03",
+        "R04",
+        "R06"
+      ],
+      "required": [
+        "R07/target.log",
+        "R07/regression.log",
+        "R07/exclusions.md",
+        "R07/rollback_drill.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R08",
+      "name": "云端准备与授权核对",
+      "original": [
+        "C00",
+        "C03",
+        "C04",
+        "C05",
+        "C06",
+        "C08"
+      ],
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "R08/inventory.json",
+        "R08/workflow_spec.json",
+        "R08/sanitized_requests.jsonl"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R09",
+      "name": "隔离实例真实联调",
+      "original": [
+        "C04",
+        "C05",
+        "C06",
+        "C08"
+      ],
+      "depends": [
+        "R07",
+        "R08"
+      ],
+      "required": [
+        "R09/deploy_manifest.json",
+        "R09/smoke_trace.jsonl",
+        "R09/trace_check.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R10",
+      "name": "可选事件联调",
+      "original": [
+        "C07"
+      ],
+      "depends": [
+        "R03",
+        "R08"
+      ],
+      "required": [
+        "R10/event_delivery.jsonl",
+        "R10/reconciliation.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R11",
+      "name": "云评测、异地和人工试点",
+      "original": [
+        "C09",
+        "C10"
+      ],
+      "depends": [
+        "R09"
+      ],
+      "required": [
+        "R11/paired_results.jsonl",
+        "R11/metrics.json",
+        "R11/failures.md",
+        "R11/region.md",
+        "R11/pilot.md",
+        "R11/load.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "R12",
+      "name": "汇总及交付",
+      "original": [
+        "C00-C10"
+      ],
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "R12/acceptance.md",
+        "R12/deployment_diff.md",
+        "R12/competition.md",
+        "R12/evidence_index.json"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "snapshot": null,
+      "commands": [],
+      "evidence": [],
+      "excluded": [],
+      "blocked_by": [],
+      "next": null
+    }
+  ]
+}

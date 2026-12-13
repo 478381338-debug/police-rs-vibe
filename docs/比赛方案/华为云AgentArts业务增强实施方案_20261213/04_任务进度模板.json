@@ -1,0 +1,245 @@
+{
+  "schema": "cloud-progress-v1",
+  "instructions": "只更新本次输出副本。依赖按同一层检查，云端或人工被阻塞不妨碍离线测试。C07 可独立暂缓。未做的层级需明确 not_run 或 blocked，不适用须写理由。",
+  "allowed_states": [
+    "not_run",
+    "in_progress",
+    "passed",
+    "failed",
+    "blocked",
+    "not_applicable"
+  ],
+  "tasks": [
+    {
+      "id": "C00",
+      "name": "盘点与隔离",
+      "depends": [],
+      "deliverables": [
+        "inventory.json"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "C01",
+      "name": "范围与请求契约",
+      "depends": [
+        "C00"
+      ],
+      "deliverables": [
+        "scope_matrix.json"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "C02",
+      "name": "资料影响计算",
+      "depends": [
+        "C00"
+      ],
+      "deliverables": [
+        "impact_actual.json",
+        "impact_diff.json"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "C03",
+      "name": "只读工具",
+      "depends": [
+        "C01",
+        "C02"
+      ],
+      "deliverables": [
+        "mcp_contract.json"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "C04",
+      "name": "澄清与工作流",
+      "depends": [
+        "C03"
+      ],
+      "deliverables": [
+        "dialog_trace.jsonl"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "C05",
+      "name": "知识库版本",
+      "depends": [
+        "C00"
+      ],
+      "deliverables": [
+        "kb_hits.jsonl"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "C06",
+      "name": "争议复核",
+      "depends": [
+        "C04",
+        "C05"
+      ],
+      "deliverables": [
+        "role_compare.json"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "C07",
+      "name": "更正事件触发",
+      "depends": [
+        "C02",
+        "C03"
+      ],
+      "deliverables": [
+        "event_delivery.jsonl"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "C08",
+      "name": "运行时与工作台",
+      "depends": [
+        "C04",
+        "C05",
+        "C06"
+      ],
+      "deliverables": [
+        "deploy_manifest.json",
+        "smoke_trace.jsonl",
+        "ui_checks.md"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "C09",
+      "name": "对照评估",
+      "depends": [
+        "C08"
+      ],
+      "deliverables": [
+        "paired_results.jsonl",
+        "metrics.json",
+        "failures.md"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    },
+    {
+      "id": "C10",
+      "name": "试点与交付",
+      "depends": [
+        "C09"
+      ],
+      "deliverables": [
+        "acceptance.md",
+        "deployment_diff.md",
+        "competition.md",
+        "rollback_drill.md"
+      ],
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "revision": null,
+      "input_sha256": null,
+      "evidence": [],
+      "blocked_by": [],
+      "next": null
+    }
+  ]
+}

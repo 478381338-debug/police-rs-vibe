@@ -368,6 +368,12 @@ def _init_warning_store() -> None:
         warning_store.migrate_legacy_reviews()
     except Exception as exc:  # 不阻断案件主库启动，但要显式打印
         print(f"[warning] 预警数据表初始化失败：{exc}", flush=True)
+    try:
+        from app import river_event_grouping
+
+        river_event_grouping.init_db()
+    except Exception as exc:  # 会商单表失败不阻断主库
+        print(f"[river-joint] 联合会商表初始化失败：{exc}", flush=True)
 
 
 def _ensure_schema_columns(conn: db.Connection) -> None:
@@ -644,8 +650,8 @@ def audit(
         "INSERT INTO audit_logs(at, actor_id, actor_name, action, object_type, object_id, detail) VALUES(?,?,?,?,?,?,?)",
         (
             now_iso(),
-            actor["id"] if actor else None,
-            actor["display_name"] if actor else "匿名",
+            actor.get("id") if actor else None,
+            (actor.get("display_name") or actor.get("username") or "匿名") if actor else "匿名",
             action,
             object_type,
             object_id,

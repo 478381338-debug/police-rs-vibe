@@ -1,0 +1,26 @@
+{
+  "region_code": "hengzhou",
+  "display_name": "横州（适配验证区）",
+  "deployment_maturity": "adaptation_verified_sample_only",
+  "event_id_prefix": "HZ-E-",
+  "crs": "EPSG:4326",
+  "bbox": [108.8, 22.4, 109.6, 23.1],
+  "available_layers": [
+    "sentinel2_sample"
+  ],
+  "missing_layers": [
+    "mining_permit",
+    "ecological_redline"
+  ],
+  "missing_layer_policy": "explicit_unavailable_no_guess",
+  "data_freshness": "historical_sample",
+  "kb_version": "HZ-KB-ISO-v1",
+  "enabled_tools": [
+    "list_yantai_events",
+    "get_yantai_event",
+    "classify_disturbance",
+    "score_evidence_sufficiency",
+    "check_knowledge_version_applicability",
+    "get_region_pack_info"
+  ]
+}

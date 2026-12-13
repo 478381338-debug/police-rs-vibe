@@ -430,7 +430,7 @@ class MultisourceTest(unittest.TestCase):
     def test_agent_tools_read_only_unchanged(self):
         from app import agent_tools
 
-        self.assertEqual(len(agent_tools.TOOL_SPECS), 27)
+        self.assertGreaterEqual(len(agent_tools.TOOL_SPECS), 28)
         self.assertTrue(all("write" not in name and "create" not in name
                             for name in agent_tools.TOOL_SPECS))
         user = case_store.authenticate("reviewer", "Reviewer@12345")

@@ -1,0 +1,29 @@
+{
+  "region_code": "yantai",
+  "display_name": "烟台（试点区）",
+  "deployment_maturity": "production_pilot",
+  "event_id_prefix": "YT-E-",
+  "crs": "EPSG:4326",
+  "bbox": [120.0, 36.8, 121.9, 37.9],
+  "available_layers": [
+    "sentinel2_l2a",
+    "landsat",
+    "p07_2025",
+    "multi_source_l1_l8"
+  ],
+  "missing_layers": [
+    "mining_permit",
+    "ecological_redline"
+  ],
+  "missing_layer_policy": "explicit_unavailable_no_guess",
+  "data_freshness": "active_release",
+  "kb_version": "YT-KB-2026",
+  "enabled_tools": [
+    "list_yantai_events",
+    "get_yantai_event",
+    "classify_disturbance",
+    "score_evidence_sufficiency",
+    "check_knowledge_version_applicability",
+    "get_region_pack_info"
+  ]
+}
