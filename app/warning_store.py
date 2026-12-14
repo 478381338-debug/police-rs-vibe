@@ -12,7 +12,7 @@ import csv
 import hashlib
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +89,10 @@ CREATE TABLE IF NOT EXISTS warning_events (
 
 CREATE INDEX IF NOT EXISTS idx_warning_events_run ON warning_events(run_id);
 CREATE INDEX IF NOT EXISTS idx_warning_events_status ON warning_events(disposition_status);
+CREATE INDEX IF NOT EXISTS idx_warning_events_run_priority
+    ON warning_events(run_id, priority);
+CREATE INDEX IF NOT EXISTS idx_warning_events_status_priority
+    ON warning_events(disposition_status, priority);
 
 CREATE TABLE IF NOT EXISTS warning_reviews (
     id TEXT PRIMARY KEY,
@@ -99,6 +103,8 @@ CREATE TABLE IF NOT EXISTS warning_reviews (
     basis TEXT,
     reviewer_id INTEGER,
     reviewer_name TEXT,
+    idempotency_key TEXT,
+    snapshot_digest TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -124,6 +130,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
 
 CREATE INDEX IF NOT EXISTS idx_agent_runs_event ON agent_runs(event_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_case ON agent_runs(case_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_session ON agent_runs(session_id, created_at);
 
 CREATE TABLE IF NOT EXISTS agent_tool_calls (
     id TEXT PRIMARY KEY,
@@ -196,6 +203,77 @@ CREATE TABLE IF NOT EXISTS agent_episodic_memory (
 
 CREATE INDEX IF NOT EXISTS idx_episodic_memory_active
     ON agent_episodic_memory(active, region, verdict);
+
+CREATE TABLE IF NOT EXISTS review_plans (
+    plan_id TEXT PRIMARY KEY,
+    release_id TEXT,
+    run_id TEXT,
+    snapshot_digest TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    policy_version TEXT NOT NULL,
+    workflow_version TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'draft',
+    budget_json TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    idempotency_key TEXT,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_review_plans_run ON review_plans(run_id, created_at);
+
+CREATE TABLE IF NOT EXISTS review_plan_versions (
+    plan_id TEXT NOT NULL REFERENCES review_plans(plan_id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (plan_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS material_review_acks (
+    ack_id TEXT PRIMARY KEY,
+    change_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    note TEXT,
+    version INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    actor_id TEXT,
+    actor_name TEXT,
+    expected_version INTEGER,
+    request_digest TEXT,
+    region TEXT,
+    run_id TEXT,
+    execution_id TEXT,
+    snapshot_digest TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_material_acks_target
+    ON material_review_acks(change_id, event_id, version);
+
+CREATE TABLE IF NOT EXISTS review_receipts (
+    receipt_id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL REFERENCES review_plans(plan_id) ON DELETE CASCADE,
+    action_id TEXT NOT NULL,
+    evidence_version TEXT NOT NULL,
+    source_class TEXT NOT NULL,
+    captured_at TEXT,
+    provider_date TEXT,
+    outcomes_json TEXT NOT NULL,
+    actual_resources_json TEXT NOT NULL,
+    actor_id TEXT,
+    actor_name TEXT,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(plan_id, action_id, evidence_version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_review_receipts_plan ON review_receipts(plan_id, created_at);
 """
 # 注意：cases.warning_event_id 的唯一索引在 _ensure_case_columns 之后创建，
 # 不能放进上面的 SCHEMA，否则旧库还没有该列时会先失败。
@@ -210,6 +288,16 @@ def _invalidate_agent_cache() -> None:
                     "agent:yantai:events:all", "agent:yantai:overview",
                     "agent:yantai:assessment"):
             cache.delete(key)
+    except Exception:
+        pass
+
+
+def _bump_events_version() -> None:
+    """递增事件版本号；所有 worker 的 overview/events 派生缓存立即失效。"""
+    try:
+        from app import cache
+
+        cache.bump_version("yantai:events")
     except Exception:
         pass
 
@@ -248,15 +336,115 @@ def _ensure_agent_columns(conn: db.Connection) -> None:
         conn.execute("ALTER TABLE agent_tool_calls ADD COLUMN role TEXT")
 
 
+def _ensure_material_ack_schema(conn) -> None:
+    """06：存量库增量迁移。加列、查重、建唯一约束；不完整或有重复时停止。"""
+    if db.is_postgres():
+        return
+    info = conn.execute("PRAGMA table_info(material_review_acks)").fetchall()
+    columns = {str(row[1]) for row in info}
+    if not columns:
+        return
+    required = {"request_digest": "TEXT", "region": "TEXT", "run_id": "TEXT",
+                "expected_version": "INTEGER", "execution_id": "TEXT",
+                "snapshot_digest": "TEXT"}
+    for name, kind in required.items():
+        if name not in columns:
+            conn.execute(f"ALTER TABLE material_review_acks ADD COLUMN {name} {kind}")
+    duplicates = conn.execute(
+        "SELECT change_id, event_id, COALESCE(region,'') AS region, "
+        "COALESCE(run_id,'') AS run_id, version, COUNT(*) AS n "
+        "FROM material_review_acks "
+        "GROUP BY change_id, event_id, COALESCE(region,''), "
+        "COALESCE(run_id,''), version HAVING n > 1").fetchall()
+    if duplicates:
+        detail = [dict(zip(("change_id", "event_id", "region", "run_id",
+                            "version", "n"), row)) for row in duplicates]
+        raise RuntimeError("material_review_acks 存在同版本重复记录，需人工处理："
+                           + json.dumps(detail, ensure_ascii=False))
+    conn.execute("DROP INDEX IF EXISTS uq_material_acks_version")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_material_acks_version "
+        "ON material_review_acks(change_id, event_id, COALESCE(region,''), "
+        "COALESCE(run_id,''), version)")
+
+
+def _ensure_warning_review_schema(conn) -> None:
+    """单事件研判的幂等键与快照列；旧库增量补列。"""
+    if db.is_postgres():
+        return
+    info = conn.execute("PRAGMA table_info(warning_reviews)").fetchall()
+    columns = {str(row[1]) for row in info}
+    if not columns:
+        return
+    for name, kind in (("idempotency_key", "TEXT"), ("snapshot_digest", "TEXT")):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE warning_reviews ADD COLUMN {name} {kind}")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_warning_reviews_idem "
+        "ON warning_reviews(event_id, idempotency_key) "
+        "WHERE idempotency_key IS NOT NULL")
+
+
 def init_db() -> None:
     """建表 + 幂等迁移；在 case_store.init_db() 之后调用。"""
     with case_store.write_conn(lock_key=db.PG_LOCK_KEY + 2) as conn:
         conn.executescript(db.postgres_schema(SCHEMA) if db.is_postgres() else SCHEMA)
         _ensure_case_columns(conn)
         _ensure_agent_columns(conn)
+        _ensure_material_ack_schema(conn)
+        _ensure_warning_review_schema(conn)
+        _ensure_release_sync_schema(conn)
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_cases_warning_event ON cases(warning_event_id)"
         )
+
+
+def _ensure_release_sync_schema(conn) -> None:
+    """发布事务与数据库写入的绑定标记：恢复时据此确认库内阶段。
+
+    标记必须与事件行在同一个事务里提交，否则“库已写、日志未写”无法判定。
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS release_sync_marks ("
+        "txn_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, slot TEXT, "
+        "event_ids TEXT NOT NULL, written_at TEXT NOT NULL, created_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_release_sync_marks_run "
+        "ON release_sync_marks(run_id)"
+    )
+
+
+def get_release_sync_mark(txn_id: str) -> dict | None:
+    if not txn_id:
+        return None
+    with case_store.read_conn() as conn:
+        row = conn.execute("SELECT * FROM release_sync_marks WHERE txn_id=?",
+                           (str(txn_id),)).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    try:
+        item["event_ids"] = json.loads(item.get("event_ids") or "[]")
+    except ValueError:
+        item["event_ids"] = []
+    return item
+
+
+def count_release_rows(run_id: str) -> dict:
+    """本批次在库内的写入量：运行行 1 条 + 事件行若干。"""
+    if not run_id:
+        return {"run": 0, "events": 0}
+    with case_store.read_conn() as conn:
+        run = conn.execute("SELECT 1 FROM warning_runs WHERE run_id=? LIMIT 1",
+                           (str(run_id),)).fetchone()
+        events = conn.execute("SELECT COUNT(*) AS n FROM warning_events WHERE run_id=?",
+                              (str(run_id),)).fetchone()
+    count = 0
+    if events is not None:
+        count = int(dict(events).get("n") or 0) if isinstance(events, dict) \
+            else int(events[0] or 0)
+    return {"run": 1 if run else 0, "events": count}
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -304,50 +492,77 @@ def upsert_warning_run(
     error_message: str | None = None,
 ) -> dict:
     created = now_iso()
-    payload = json.dumps(input_manifest or {}, ensure_ascii=False)
     with case_store.write_conn() as conn:
-        row = conn.execute("SELECT id FROM warning_runs WHERE run_id=?", (run_id,)).fetchone()
-        if row:
-            conn.execute(
-                "UPDATE warning_runs SET product=?, region=?, source_as_of=?, model_version=?, "
-                "input_manifest=?, status=?, candidate_count=?, finished_at=?, error_message=? "
-                "WHERE run_id=?",
-                (
-                    product,
-                    region,
-                    source_as_of,
-                    model_version,
-                    payload,
-                    status,
-                    int(candidate_count),
-                    finished_at or created,
-                    error_message,
-                    run_id,
-                ),
-            )
-        else:
-            conn.execute(
-                "INSERT INTO warning_runs(id, run_id, product, region, source_as_of, model_version, "
-                "input_manifest, status, candidate_count, started_at, finished_at, error_message, created_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    "WRUN-" + uuid.uuid4().hex[:12].upper(),
-                    run_id,
-                    product,
-                    region,
-                    source_as_of,
-                    model_version,
-                    payload,
-                    status,
-                    int(candidate_count),
-                    started_at or created,
-                    finished_at or created,
-                    error_message,
-                    created,
-                ),
-            )
-        row = conn.execute("SELECT * FROM warning_runs WHERE run_id=?", (run_id,)).fetchone()
+        row = _upsert_warning_run_conn(
+            conn, run_id=run_id, product=product, region=region,
+            source_as_of=source_as_of, model_version=model_version,
+            input_manifest=input_manifest, status=status,
+            candidate_count=candidate_count, started_at=started_at,
+            finished_at=finished_at, error_message=error_message,
+            created=created)
     return dict(row)
+
+
+def _upsert_warning_run_conn(
+    conn,
+    *,
+    run_id: str,
+    product: str,
+    region: str | None = None,
+    source_as_of: str | None = None,
+    model_version: str | None = None,
+    input_manifest: dict | None = None,
+    status: str = "succeeded",
+    candidate_count: int = 0,
+    started_at: str | None = None,
+    finished_at: str | None = None,
+    error_message: str | None = None,
+    created: str | None = None,
+):
+    """运行行 upsert 的连接内版本：与事件行、事务标记同事务提交。"""
+    created = created or now_iso()
+    payload = json.dumps(input_manifest or {}, ensure_ascii=False)
+    row = conn.execute("SELECT id FROM warning_runs WHERE run_id=?", (run_id,)).fetchone()
+    if row:
+        conn.execute(
+            "UPDATE warning_runs SET product=?, region=?, source_as_of=?, model_version=?, "
+            "input_manifest=?, status=?, candidate_count=?, finished_at=?, error_message=? "
+            "WHERE run_id=?",
+            (
+                product,
+                region,
+                source_as_of,
+                model_version,
+                payload,
+                status,
+                int(candidate_count),
+                finished_at or created,
+                error_message,
+                run_id,
+            ),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO warning_runs(id, run_id, product, region, source_as_of, model_version, "
+            "input_manifest, status, candidate_count, started_at, finished_at, error_message, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "WRUN-" + uuid.uuid4().hex[:12].upper(),
+                run_id,
+                product,
+                region,
+                source_as_of,
+                model_version,
+                payload,
+                status,
+                int(candidate_count),
+                started_at or created,
+                finished_at or created,
+                error_message,
+                created,
+            ),
+        )
+    return conn.execute("SELECT * FROM warning_runs WHERE run_id=?", (run_id,)).fetchone()
 
 
 def get_warning_run(run_id: str) -> dict | None:
@@ -434,6 +649,81 @@ def _review_rows(conn: db.Connection, event_id: str) -> list[dict]:
     return items
 
 
+def snapshot_warning_rows(event_ids: list[str], run_id: str) -> dict:
+    """T4：发布前冻结受影响事件行与运行行，供失败回滚精确恢复。
+
+    row_versions 记录快照时的 updated_at，补偿前用它核对行是否被后续改动。
+    """
+    ids = [str(item) for item in event_ids if item]
+    with case_store.read_conn() as conn:
+        events = {}
+        for event_id in ids:
+            row = conn.execute(
+                "SELECT * FROM warning_events WHERE event_id=?", (event_id,)
+            ).fetchone()
+            if row:
+                events[event_id] = dict(row)
+        run = conn.execute(
+            "SELECT * FROM warning_runs WHERE run_id=?", (run_id,)
+        ).fetchone()
+    return {"events": events, "run": dict(run) if run else None,
+            "event_ids": ids, "run_id": run_id,
+            "row_versions": {key: str(value.get("updated_at") or "")
+                             for key, value in events.items()}}
+
+
+def restore_warning_rows(snapshot: dict, *, expect: dict | None = None,
+                         txn_id: str | None = None) -> None:
+    """按快照恢复：已有事件还原原行，本次新增事件删除并清理运行行。
+
+    expect 给出本事务写入时的 updated_at；实际行已被后续人工写入或新批次
+    改动时抛 RecoveryConflict，绝不覆盖新回执。
+    """
+    if not isinstance(snapshot, dict):
+        return
+    ids = [str(item) for item in snapshot.get("event_ids") or [] if item]
+    run_id = str(snapshot.get("run_id") or "")
+    rows = snapshot.get("events") or {}
+    expect = {str(key): str(value) for key, value in (expect or {}).items() if value}
+    with case_store.write_conn() as conn:
+        for event_id in ids:
+            row = rows.get(event_id)
+            current = conn.execute(
+                "SELECT * FROM warning_events WHERE event_id=?", (event_id,)
+            ).fetchone()
+            if current is not None and expect.get(event_id):
+                current_map = dict(current)
+                if str(current_map.get("updated_at") or "") != expect[event_id]:
+                    raise RecoveryConflict(
+                        f"事件 {event_id} 已被后续写入修改，拒绝覆盖")
+            if row:
+                cols = list(row.keys())
+                if current is not None and dict(current) == {key: row[key] for key in cols}:
+                    continue
+                # 逐行按主键回写：先删同 event_id 行再插原行，保留其余批次行。
+                conn.execute("DELETE FROM warning_events WHERE event_id=?",
+                             (event_id,))
+                conn.execute(
+                    "INSERT INTO warning_events(" + ",".join(cols) + ") VALUES("
+                    + ",".join("?" for _ in cols) + ")",
+                    [row[col] for col in cols],
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM warning_events WHERE event_id=? AND run_id=?",
+                    (event_id, run_id),
+                )
+        if snapshot.get("run") is None and run_id:
+            conn.execute("DELETE FROM warning_runs WHERE run_id=?", (run_id,))
+        if txn_id:
+            conn.execute("DELETE FROM release_sync_marks WHERE txn_id=?",
+                         (str(txn_id),))
+
+
+class RecoveryConflict(RuntimeError):
+    """恢复冲突：现场已变化，必须人工处理，不得覆盖。"""
+
+
 def sync_events(
     events: list[dict],
     run_id: str = "yt-events-2026-11-15",
@@ -442,32 +732,42 @@ def sync_events(
     product: str = "yantai_curated_events",
     region: str = "烟台 P07 试点",
     input_manifest: dict | None = None,
+    *,
+    txn_id: str | None = None,
+    slot: str | None = None,
 ) -> dict:
     """把分析侧事件快照写入 warning_runs / warning_events。
 
     已有研判的事件保留人工结论（activity_status/disposition_status），
     分析字段（几何、质量、面积、分数）每次同步刷新。
+
+    传 txn_id 时运行行、事件行与完成标记在同一个 SQLite 事务提交：
+    恢复时可用标记确认“库已写、日志未写”，不会重复扣账。
     """
-    upsert_warning_run(
-        run_id=run_id,
-        product=product,
-        region=region,
-        source_as_of=source_as_of,
-        model_version=model_version,
-        input_manifest=input_manifest or {
-            "events": [e.get("id") for e in events],
-            "source": "app/yantai_api.py::_base_events",
-        },
-        status="succeeded",
-        candidate_count=len(events),
-    )
-    written = 0
     created = now_iso()
+    event_ids: list[str] = []
+    written = 0
     with case_store.write_conn() as conn:
+        _upsert_warning_run_conn(
+            conn,
+            run_id=run_id,
+            product=product,
+            region=region,
+            source_as_of=source_as_of,
+            model_version=model_version,
+            input_manifest=input_manifest or {
+                "events": [e.get("id") for e in events],
+                "source": "app/yantai_api.py::_base_events",
+            },
+            status="succeeded",
+            candidate_count=len(events),
+            created=created,
+        )
         for event in events:
             event_id = event.get("id")
             if not event_id:
                 continue
+            event_ids.append(str(event_id))
             lon, lat = _center(event)
             snapshot = dict(event)
             snapshot.pop("review", None)
@@ -567,22 +867,87 @@ def sync_events(
                     ),
                 )
             written += 1
+        if txn_id:
+            conn.execute(
+                "INSERT INTO release_sync_marks(txn_id, run_id, slot, event_ids, "
+                "written_at, created_at) VALUES(?,?,?,?,?,?)",
+                (str(txn_id), run_id, slot, json.dumps(event_ids, ensure_ascii=False),
+                 created, created),
+            )
     _invalidate_agent_cache()
-    return {"run_id": run_id, "events": written}
+    _bump_events_version()
+    return {"run_id": run_id, "events": written, "event_ids": event_ids,
+            "written_at": created}
 
 
-def list_warning_events() -> list[dict]:
+def supersede_stale_events(
+    keep_run_id: str,
+    *,
+    source_types: tuple[str, ...] = ("yantai_nrt", "yantai_multisource"),
+) -> dict:
+    """把旧批次的未研判 P1–P3 事件标记为已归档，保留人工研判记录。
+
+    新批次重跑后，旧 run 的待研判记录不再进入当前 P1–P3 队列；已有人工
+    研判/建案的事件一律跳过，只改自动生成且未研判的记录。
+    """
+    if not keep_run_id:
+        return {"scanned": 0, "superseded": 0, "skipped_reviewed": 0}
+    placeholders = ",".join("?" for _ in source_types)
+    scanned = superseded = skipped = 0
+    created = now_iso()
+    with case_store.write_conn() as conn:
+        rows = conn.execute(
+            "SELECT event_id, priority, disposition_status, snapshot_json "
+            "FROM warning_events WHERE run_id<>? AND priority IN ('P1','P2','P3') "
+            f"AND source_type IN ({placeholders})",
+            (keep_run_id, *source_types),
+        ).fetchall()
+        for row in rows:
+            event_id = row["event_id"]
+            scanned += 1
+            review = conn.execute(
+                "SELECT 1 FROM warning_reviews WHERE event_id=? LIMIT 1",
+                (event_id,)).fetchone()
+            if review:
+                skipped += 1
+                continue
+            try:
+                snapshot = json.loads(row["snapshot_json"] or "{}")
+            except ValueError:
+                snapshot = {}
+            snapshot.setdefault("superseded_priority", row["priority"])
+            snapshot["superseded_by_run"] = keep_run_id
+            snapshot["superseded_at"] = created
+            conn.execute(
+                "UPDATE warning_events SET priority='Q', "
+                "disposition_status='已归档（新批次替代）', snapshot_json=?, "
+                "updated_at=? WHERE event_id=?",
+                (json.dumps(snapshot, ensure_ascii=False, default=str),
+                 created, event_id),
+            )
+            superseded += 1
+    if superseded:
+        _invalidate_agent_cache()
+        _bump_events_version()
+    return {"scanned": scanned, "superseded": superseded,
+            "skipped_reviewed": skipped, "run_id": keep_run_id}
+
+
+def list_warning_events(include_geometry: bool = True) -> list[dict]:
     with case_store.read_conn() as conn:
         rows = conn.execute("SELECT * FROM warning_events ORDER BY event_id").fetchall()
-    return [_event_from_row(row) for row in rows]
+    return [_event_from_row(row, include_geometry=include_geometry) for row in rows]
 
 
-def _event_from_row(row: db.Row) -> dict:
+def _event_from_row(row: db.Row, include_geometry: bool = True) -> dict:
     try:
         data = json.loads(row["snapshot_json"] or "{}")
     except ValueError:
         data = {}
     data = dict(data)
+    if not include_geometry:
+        # 列表/计数路径不返回大体积多边形，只保留中心点与 bbox。
+        data.pop("geometry", None)
     data["id"] = row["event_id"]
     data["observation_status"] = row["observation_status"]
     data["activity_status"] = row["activity_status"]
@@ -621,6 +986,10 @@ def record_warning_review(
     decision: str,
     note: str | None = None,
     basis: str | None = None,
+    *,
+    idempotency_key: str | None = None,
+    snapshot_digest: str | None = None,
+    expected_version: int | None = None,
 ) -> dict:
     if decision not in DECISIONS:
         raise ValueError("研判结论只能是：" + "、".join(DECISIONS))
@@ -629,16 +998,43 @@ def record_warning_review(
     lifecycle = DECISION_LIFECYCLE[decision]
     created = now_iso()
     review_id = "WREV-" + uuid.uuid4().hex[:10].upper()
+    current_version = 0
     with case_store.write_conn() as conn:
         row = conn.execute("SELECT * FROM warning_events WHERE event_id=?", (event_id,)).fetchone()
         if not row:
             raise LookupError(f"预警事件不存在：{event_id}")
+        # 幂等：同一操作者同一键同内容返回原回执；同键异内容/异人拒绝。
+        if idempotency_key:
+            existing = conn.execute(
+                "SELECT * FROM warning_reviews WHERE event_id=? AND idempotency_key=?",
+                (event_id, idempotency_key)).fetchone()
+            if existing:
+                item = dict(existing)
+                if str(item.get("reviewer_id")) != str(actor.get("id")):
+                    raise PermissionError("幂等键属于其他操作者，拒绝读取")
+                if (item.get("decision") != decision
+                        or (item.get("note") or None) != ((note or "").strip() or None)
+                        or (item.get("basis") or None) != ((basis or "").strip() or None)):
+                    raise ValueError("幂等键已用于不同内容，拒绝覆盖")
+                item["reviewer"] = item.get("reviewer_name")
+                item["reviewed_at"] = item.get("created_at")
+                item["lifecycle"] = DECISION_LIFECYCLE.get(item.get("decision"))
+                item["created"] = False
+                return item
+        count_row = conn.execute(
+            "SELECT COUNT(*) AS n FROM warning_reviews WHERE event_id=?",
+            (event_id,)).fetchone()
+        current_version = int((dict(count_row) if count_row else {}).get("n") or 0)
+        if expected_version is not None and int(expected_version) != current_version:
+            raise ValueError(
+                f"版本冲突：当前已有 {current_version} 条研判，提交前置版本 {expected_version}")
         case_row = conn.execute(
             "SELECT id FROM cases WHERE warning_event_id=?", (event_id,)
         ).fetchone()
         conn.execute(
             "INSERT INTO warning_reviews(id, event_id, case_id, decision, note, basis, "
-            "reviewer_id, reviewer_name, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            "reviewer_id, reviewer_name, idempotency_key, snapshot_digest, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (
                 review_id,
                 event_id,
@@ -648,6 +1044,8 @@ def record_warning_review(
                 (basis or "")[:2000],
                 actor.get("id"),
                 actor.get("display_name") or actor.get("username") or "未知用户",
+                idempotency_key,
+                snapshot_digest,
                 created,
             ),
         )
@@ -665,10 +1063,13 @@ def record_warning_review(
         )
         row = conn.execute("SELECT * FROM warning_reviews WHERE id=?", (review_id,)).fetchone()
     _invalidate_agent_cache()
+    _bump_events_version()
     item = dict(row)
     item["reviewer"] = item.get("reviewer_name")
     item["reviewed_at"] = item.get("created_at")
     item["lifecycle"] = lifecycle
+    item["version"] = current_version + 1
+    item["created"] = True
     return item
 
 
@@ -752,6 +1153,85 @@ def get_case_by_warning_event(event_id: str) -> dict | None:
         if not row:
             return None
         return _case_brief(conn, row["id"])
+
+
+def list_case_refs_by_warning_events(
+    event_ids: list[str] | None = None,
+) -> dict[str, dict]:
+    """单条 SQL 批量返回事件→案件摘要，替代逐条 N+1 查询。
+
+    返回 {warning_event_id: case_brief}；event_ids 为空时返回全部已关联案件。
+    """
+    sql = (
+        "SELECT c.id, c.case_no, c.title, c.status, c.assignee_name, "
+        "c.created_at, c.updated_at, c.warning_event_id, "
+        "(SELECT COUNT(*) FROM tasks t WHERE t.case_id=c.id) AS task_count, "
+        "(SELECT COUNT(*) FROM evidence e WHERE e.case_id=c.id) AS evidence_count, "
+        "(SELECT COUNT(*) FROM reviews r WHERE r.case_id=c.id) AS review_count, "
+        "v.verdict, v.verified_at "
+        "FROM cases c LEFT JOIN verifications v ON v.case_id=c.id "
+        "WHERE c.warning_event_id IS NOT NULL"
+    )
+    params: tuple = ()
+    if event_ids is not None:
+        if not event_ids:
+            return {}
+        marks = ",".join("?" for _ in event_ids)
+        sql += f" AND c.warning_event_id IN ({marks})"
+        params = tuple(event_ids)
+    with case_store.read_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    result: dict[str, dict] = {}
+    for row in rows:
+        item = dict(row)
+        result[item.pop("warning_event_id")] = item
+    return result
+
+
+def _attach_highres_evidence(case_id: str, event_id: str, actor: dict,
+                             event: dict) -> int:
+    """建案时把已入 L7 的高分切片挂入证据链（SHA-256 由 add_evidence 记录）。"""
+    try:
+        from app import storage, yantai_layers
+
+        entry = yantai_layers.active_entry("L7_highres_verify")
+        if not entry:
+            return 0
+        base = Path(entry["directory"]) / "patches" / event_id
+        if not base.is_dir():
+            return 0
+        meta = json.loads((base / "meta.json").read_text(encoding="utf-8"))
+        patches = meta.get("patches") or {}
+        center = meta.get("center_lonlat") or event.get("center_lonlat") or []
+        lon, lat = (center[0], center[1]) if len(center) == 2 else (None, None)
+        files = (
+            ("before_hr.png", "before", "高分复核·变化前"),
+            ("after_hr.png", "after", "高分复核·变化后"),
+            ("side_by_side.png", None, "高分复核·前后并排"),
+            ("preannotated.png", None, "机器预标注·仅作复核参考"),
+        )
+        attached = 0
+        for name, role, note in files:
+            path = base / name
+            if not path.is_file():
+                continue
+            content = path.read_bytes()
+            digest = hashlib.sha256(content).hexdigest()
+            tmp = storage.new_temp()
+            tmp.write_bytes(content)
+            stored = storage.put_temp(case_id, f"highres_{event_id}_{name}",
+                                      tmp, digest)
+            captured = ((patches.get(role) or {}).get("capture_date")
+                        if role else None) or event.get("observed_at")
+            case_store.add_evidence(
+                actor, case_id, None, f"highres_{event_id}_{name}", stored,
+                digest, len(content), "image/png", captured, lon, lat,
+                f"{note}；传感器/分辨率/拍摄日期烙印见图角",
+            )
+            attached += 1
+        return attached
+    except Exception:  # noqa: BLE001 - 证据附件失败不回滚建案
+        return 0
 
 
 def create_case_from_warning_event(
@@ -860,6 +1340,9 @@ def create_case_from_warning_event(
                 "snapshot_digest": creation_snapshot["snapshot_digest"],
             },
         )
+    _attach_highres_evidence(case_id, event_id, actor, event)
+    _invalidate_agent_cache()
+    _bump_events_version()
     return case_store.get_case(case_id, actor)
 
 
@@ -983,6 +1466,118 @@ def get_agent_run_trace(run_id: str | None = None, event_id: str | None = None,
         "count": len(runs),
         "runs": runs,
         "note": "只记录平台本地 Agent 运行；AgentArts 平台侧轨迹需在控制台导出后另行归档。",
+    }
+
+
+def list_agent_sessions(user: dict | None = None, limit: int = 20) -> list[dict]:
+    """按 session_id 汇总最近对话会话，遵循案件可见性权限。"""
+    limit = max(1, min(int(limit or 20), 50))
+    fetch_limit = limit * 6
+    with case_store.read_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, platform, status, session_id, event_id, case_id, input_summary, "
+            "output_summary, elapsed_ms, created_at FROM agent_runs "
+            "ORDER BY created_at DESC LIMIT ?",
+            (fetch_limit,),
+        ).fetchall()
+    sessions: dict[str, dict] = {}
+    for row in rows:
+        item = dict(row)
+        if user is not None and item.get("case_id"):
+            try:
+                case_store.get_case(item["case_id"], user)
+            except (LookupError, PermissionError):
+                continue
+        sid = str(item.get("session_id") or "").strip() or item["id"]
+        entry = sessions.get(sid)
+        if entry is None:
+            entry = {
+                "session_id": sid,
+                "latest_run_id": item["id"],
+                "title": (item.get("input_summary") or "未命名会话")[:60],
+                "event_id": item.get("event_id"),
+                "case_id": item.get("case_id"),
+                "platform": item.get("platform"),
+                "status": item.get("status"),
+                "turn_count": 0,
+                "updated_at": item.get("created_at"),
+            }
+            sessions[sid] = entry
+        entry["turn_count"] += 1
+        if not entry["event_id"] and item.get("event_id"):
+            entry["event_id"] = item.get("event_id")
+        if not entry["case_id"] and item.get("case_id"):
+            entry["case_id"] = item.get("case_id")
+        if item.get("input_summary"):
+            entry["title"] = item["input_summary"][:60]
+    ordered = sorted(sessions.values(), key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+    return ordered[:limit]
+
+
+def get_agent_session_history(session_id: str, user: dict | None = None, limit: int = 20) -> dict:
+    """读取单会话的运行历史与工具轨迹（按时间正序）。"""
+    sid = (session_id or "").strip()
+    if not sid:
+        return {"session_id": "", "count": 0, "turns": []}
+    limit = max(1, min(int(limit or 20), 40))
+    with case_store.read_conn() as conn:
+        raw_runs = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM agent_runs WHERE session_id=? ORDER BY created_at ASC LIMIT ?",
+                (sid, limit * 2),
+            ).fetchall()
+        ]
+        turns: list[dict] = []
+        for run in raw_runs:
+            if user is not None and run.get("case_id"):
+                try:
+                    case_store.get_case(run["case_id"], user)
+                except (LookupError, PermissionError):
+                    continue
+            calls = conn.execute(
+                "SELECT sequence_no, tool_name, role, arguments_redacted, result_summary, "
+                "ok, error_code, elapsed_ms, created_at FROM agent_tool_calls "
+                "WHERE agent_run_id=? ORDER BY sequence_no",
+                (run["id"],),
+            ).fetchall()
+            run["tool_calls"] = [dict(call) for call in calls]
+            turns.append(run)
+            if len(turns) >= limit:
+                break
+    return {"session_id": sid, "count": len(turns), "turns": turns}
+
+
+def get_session_context(session_id: str | None, user: dict | None = None, limit: int = 6) -> dict:
+    """提取最近若干轮的对象与摘要，供多轮指代消解使用。"""
+    sid = (session_id or "").strip()
+    if not sid:
+        return {"session_id": None, "turn_count": 0, "last_event_id": None, "last_case_id": None, "recent": []}
+    history = get_agent_session_history(sid, user=user, limit=limit)
+    turns = history.get("turns") or []
+    last_event_id = None
+    last_case_id = None
+    recent = []
+    for turn in turns[-limit:]:
+        if turn.get("event_id"):
+            last_event_id = turn["event_id"]
+        if turn.get("case_id"):
+            last_case_id = turn["case_id"]
+        recent.append({
+            "run_id": turn.get("id"),
+            "event_id": turn.get("event_id"),
+            "case_id": turn.get("case_id"),
+            "input": (turn.get("input_summary") or "")[:160],
+            "output": (turn.get("output_summary") or "")[:200],
+            "status": turn.get("status"),
+            "created_at": turn.get("created_at"),
+        })
+    return {
+        "session_id": sid,
+        "turn_count": len(turns),
+        "last_event_id": last_event_id,
+        "last_case_id": last_case_id,
+        "recent": recent,
     }
 
 
@@ -1115,6 +1710,28 @@ def list_review_feedback(event_id: str | None = None, case_id: str | None = None
             except ValueError:
                 row[key] = []
     return rows
+
+
+def export_review_feedback(since: str | None = None, until: str | None = None,
+                           limit: int = 500) -> list[dict]:
+    """导出需纠正/无法判定反馈（脱敏）：不含复核人姓名、附件与个人信息。"""
+    sql = ("SELECT f.id AS feedback_id, f.event_id, f.verdict, f.reason_code, f.note, "
+           "f.reviewed_at, e.run_id AS source_run_id, r.assist_run_id, r.assessment "
+           "FROM review_feedback f "
+           "LEFT JOIN warning_events e ON e.event_id=f.event_id "
+           "LEFT JOIN feedback_assist_refs r ON r.feedback_id=f.id "
+           "WHERE (r.assessment='needs_correction' OR f.verdict='inconclusive')")
+    args: list[Any] = []
+    if since:
+        sql += " AND f.reviewed_at>=?"
+        args.append(since)
+    if until:
+        sql += " AND f.reviewed_at<=?"
+        args.append(until)
+    sql += " ORDER BY f.reviewed_at DESC LIMIT ?"
+    args.append(max(1, min(int(limit or 500), 2000)))
+    with case_store.read_conn() as conn:
+        return [dict(row) for row in conn.execute(sql, args).fetchall()]
 
 
 def feedback_stats() -> dict:
@@ -1507,3 +2124,420 @@ def learning_metrics() -> dict:
         "last_curated_at": last,
         "activation_rule": "仅 confirmed/excluded 的人工复核反馈可晋升；整版可回滚；不训练模型权重。",
     }
+
+
+def _percentile(values: list[int], q: float) -> int | None:
+    vals = sorted(int(v) for v in values if v is not None)
+    if not vals:
+        return None
+    pos = (len(vals) - 1) * q
+    lo = int(pos)
+    hi = min(lo + 1, len(vals) - 1)
+    return int(round(vals[lo] + (vals[hi] - vals[lo]) * (pos - lo)))
+
+
+def runtime_stats(days: int = 7) -> dict:
+    """近 N 天智能体运行实况：只读聚合，不返回提问正文、会话号或凭据。"""
+    days = max(1, min(int(days or 7), 30))
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    with case_store.read_conn() as conn:
+        rows = [dict(row) for row in conn.execute(
+            "SELECT platform, status, elapsed_ms FROM agent_runs WHERE created_at>=?",
+            (since,),
+        ).fetchall()]
+        tool_row = conn.execute(
+            "SELECT COUNT(*) AS n FROM agent_tool_calls c "
+            "JOIN agent_runs r ON r.id=c.agent_run_id WHERE r.created_at>=?",
+            (since,),
+        ).fetchone()
+        tool_count = int(dict(tool_row)["n"] or 0) if tool_row else 0
+    by_platform: dict[str, dict] = {}
+    for row in rows:
+        key = str(row.get("platform") or "unknown")
+        item = by_platform.setdefault(key, {"runs": 0, "blocked": 0, "degraded": 0, "failed": 0})
+        item["runs"] += 1
+        status = row.get("status")
+        if status in ("blocked", "degraded", "failed"):
+            item[status] += 1
+    latencies = [row.get("elapsed_ms") for row in rows]
+    return {
+        "window_days": days,
+        "since": since,
+        "total_runs": len(rows),
+        "cloud_runs": sum(1 for r in rows if str(r.get("platform") or "").startswith("agentarts")),
+        "local_runs": sum(1 for r in rows if r.get("platform") == "platform-local-workflow"),
+        "blocked": sum(1 for r in rows if r.get("status") == "blocked"),
+        "degraded": sum(1 for r in rows if r.get("status") == "degraded"),
+        "failed": sum(1 for r in rows if r.get("status") == "failed"),
+        "tool_calls": tool_count,
+        "latency_ms": {"p50": _percentile(latencies, 0.5), "p95": _percentile(latencies, 0.95)},
+        "by_platform": by_platform,
+        "note": "仅统计本平台落库的智能体运行；云端控制台轨迹需另行导出归档。",
+    }
+
+
+
+# ------------------------------------------------------------ review plans
+class PlanVersionConflict(ValueError):
+    """确认时计划版本已过期。"""
+
+
+class PlanStateError(ValueError):
+    """计划当前状态不允许该操作。"""
+
+
+def _actor_label(user: dict | None) -> str:
+    if not user:
+        return "system"
+    return str(user.get("display_name") or user.get("username") or user.get("id") or "unknown")
+
+
+def record_material_ack(*, change_id: str, event_id: str, decision: str,
+                        note: str | None, expected_version: int,
+                        idempotency_key: str, actor: dict | None,
+                        region: str | None = None,
+                        run_id: str | None = None,
+                        execution_id: str | None = None,
+                        snapshot_digest: str | None = None) -> dict:
+    """人工更正影响确认：乐观版本 + 幂等键 + 请求摘要 + 操作者绑定。
+
+    同一键同内容返回原 ack（不增版本）；同键异内容冲突；不同操作者
+    不得读取他人记录。版本作用域在提供 region/run_id 时纳入。
+    """
+    now = now_iso()
+    actor_id = str((actor or {}).get("id") or "")
+    normalized = {
+        "change_id": str(change_id), "event_id": str(event_id),
+        "decision": str(decision), "note": (note or "").strip() or None,
+        # expected_version 是本次请求的前置条件，参与请求摘要：
+        # 原样重试（同版本）幂等返回原回执；同键改版本视为不同内容并拒绝。
+        "expected_version": int(expected_version),
+        "region": str(region or ""), "run_id": str(run_id or ""),
+        "execution_id": str(execution_id or ""),
+        "snapshot_digest": str(snapshot_digest or ""),
+    }
+    digest = hashlib.sha256(json.dumps(normalized, sort_keys=True,
+                                       ensure_ascii=False).encode()).hexdigest()
+    with case_store.write_conn() as conn:
+        existing = conn.execute(
+            "SELECT * FROM material_review_acks WHERE idempotency_key=?",
+            (idempotency_key,)).fetchone()
+        if existing:
+            row = dict(existing)
+            if str(row.get("actor_id") or "") != actor_id:
+                raise ValueError("幂等键属于其他操作者，拒绝读取")
+            if row.get("request_digest") and row["request_digest"] != digest:
+                raise ValueError("幂等键已用于不同内容，拒绝覆盖")
+            return {"ack": row, "created": False}
+        where = "change_id=? AND event_id=?"
+        params: list = [change_id, event_id]
+        if region:
+            where += " AND (region IS NULL OR region=?)"
+            params.append(str(region))
+        if run_id:
+            where += " AND (run_id IS NULL OR run_id=?)"
+            params.append(str(run_id))
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) AS current FROM material_review_acks "
+            "WHERE " + where, tuple(params)).fetchone()
+        current = int((dict(row) if row else {}).get("current") or 0)
+        # 同一操作者对同一对象提交相同结论（含空备注）时，不新增版本：
+        # 页面刷新后再次点击与双击都属于重复提交，只保留一条有效回执。
+        latest = conn.execute(
+            "SELECT * FROM material_review_acks WHERE " + where +
+            " ORDER BY version DESC LIMIT 1", tuple(params)).fetchone()
+        if latest:
+            last = dict(latest)
+            if (str(last.get("actor_id") or "") == actor_id
+                    and str(last.get("decision")) == str(decision)
+                    and (last.get("note") or None) == normalized["note"]):
+                return {"ack": last, "created": False}
+        if int(expected_version) != current:
+            raise ValueError(f"版本冲突：当前版本 {current}，提交版本 {expected_version}")
+        ack = {
+            "ack_id": uuid.uuid4().hex,
+            "change_id": change_id,
+            "event_id": event_id,
+            "decision": decision,
+            "note": normalized["note"],
+            "version": current + 1,
+            "idempotency_key": idempotency_key,
+            "actor_id": actor_id,
+            "actor_name": _actor_label(actor),
+            "expected_version": int(expected_version),
+            "request_digest": digest,
+            "region": str(region or "") or None,
+            "run_id": str(run_id or "") or None,
+            "execution_id": str(execution_id or "") or None,
+            "snapshot_digest": str(snapshot_digest or "") or None,
+            "created_at": now,
+        }
+        columns = ", ".join(ack)
+        marks = ", ".join("?" for _ in ack)
+        try:
+            conn.execute(
+                f"INSERT INTO material_review_acks ({columns}) VALUES ({marks})",
+                tuple(ack.values()))
+        except Exception as exc:  # noqa: BLE001 - 并发同版本只允许一次
+            if "UNIQUE" in str(exc).upper():
+                raise ValueError("版本冲突：并发提交同一前置版本") from exc
+            raise
+    return {"ack": ack, "created": True}
+
+
+def list_material_acks(change_id: str | None = None,
+                       event_id: str | None = None) -> list[dict]:
+    sql = "SELECT * FROM material_review_acks"
+    clauses = []
+    params: list = []
+    if change_id:
+        clauses.append("change_id=?")
+        params.append(change_id)
+    if event_id:
+        clauses.append("event_id=?")
+        params.append(event_id)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY created_at"
+    with case_store.read_conn() as conn:
+        rows = conn.execute(sql, tuple(params)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _plan_row(conn: db.Connection, plan_id: str) -> Any:
+    return conn.execute(
+        "SELECT * FROM review_plans WHERE plan_id=?", (plan_id,)
+    ).fetchone()
+
+
+def create_review_plan(plan: dict, snapshot: dict, actor: dict | None) -> dict:
+    """写入草案与第 1 版；快照不可变，后续版本只改 plan_json。"""
+    now = now_iso()
+    plan = dict(plan)
+    plan.setdefault("created_at", now)
+    plan["created_by"] = _actor_label(actor)
+    text = json.dumps(plan, ensure_ascii=False)
+    snap = json.dumps(snapshot, ensure_ascii=False)
+    with case_store.write_conn(lock_key=db.PG_LOCK_KEY + 5) as conn:
+        conn.execute(
+            "INSERT INTO review_plans (plan_id, release_id, run_id, snapshot_digest,"
+            " snapshot_json, policy_version, workflow_version, version, status,"
+            " budget_json, plan_json, idempotency_key, created_by, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                plan["plan_id"], plan.get("release_id"), plan.get("run_id"),
+                plan["snapshot_digest"], snap, plan["policy_version"],
+                plan["workflow_version"], int(plan.get("version") or 1),
+                plan.get("status") or "draft",
+                json.dumps(plan.get("budget") or {}, ensure_ascii=False),
+                text, None, _actor_label(actor), now, now,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO review_plan_versions (plan_id, version, status, plan_json,"
+            " created_by, created_at) VALUES (?,?,?,?,?,?)",
+            (plan["plan_id"], int(plan.get("version") or 1),
+             plan.get("status") or "draft", text, _actor_label(actor), now),
+        )
+    return get_review_plan(plan["plan_id"], include_snapshot=True)
+
+
+def get_review_plan(plan_id: str, version: int | None = None,
+                    *, include_snapshot: bool = False) -> dict:
+    with case_store.read_conn() as conn:
+        row = _plan_row(conn, plan_id)
+        if not row:
+            raise LookupError("补查计划不存在")
+        record = dict(row)
+        plan = json.loads(record["plan_json"])
+        if version is not None and int(version) != int(record["version"]):
+            vrow = conn.execute(
+                "SELECT * FROM review_plan_versions WHERE plan_id=? AND version=?",
+                (plan_id, int(version)),
+            ).fetchone()
+            if not vrow:
+                raise LookupError("该计划版本不存在")
+            plan = json.loads(dict(vrow)["plan_json"])
+        versions = [dict(r) for r in conn.execute(
+            "SELECT version, status, created_by, created_at FROM review_plan_versions"
+            " WHERE plan_id=? ORDER BY version", (plan_id,),
+        ).fetchall()]
+        receipts = [dict(r) for r in conn.execute(
+            "SELECT * FROM review_receipts WHERE plan_id=? ORDER BY created_at",
+            (plan_id,),
+        ).fetchall()]
+    plan = dict(plan)
+    plan["versions"] = [
+        {"version": int(item["version"]), "status": item["status"],
+         "created_by": item.get("created_by"), "created_at": item["created_at"]}
+        for item in versions
+    ]
+    plan["receipts"] = [
+        {
+            "receipt_id": item["receipt_id"],
+            "action_id": item["action_id"],
+            "evidence_version": item["evidence_version"],
+            "source_class": item["source_class"],
+            "captured_at": item.get("captured_at"),
+            "provider_date": item.get("provider_date"),
+            "outcomes_by_gap": json.loads(item["outcomes_json"] or "{}"),
+            "actual_resources": json.loads(item["actual_resources_json"] or "{}"),
+            "actor": item.get("actor_name"),
+            "note": item.get("note"),
+            "created_at": item["created_at"],
+        }
+        for item in receipts
+    ]
+    plan["current_version"] = int(record["version"])
+    plan["current_status"] = record["status"]
+    if include_snapshot:
+        plan["snapshot"] = json.loads(record["snapshot_json"])
+    return plan
+
+
+def list_review_plans(run_id: str | None = None, limit: int = 20) -> list[dict]:
+    limit = max(1, min(int(limit or 20), 100))
+    sql = ("SELECT plan_id, run_id, release_id, snapshot_digest, policy_version,"
+           " workflow_version, version, status, budget_json, created_by, created_at,"
+           " updated_at FROM review_plans")
+    params: tuple = ()
+    if run_id:
+        sql += " WHERE run_id=?"
+        params = (run_id,)
+    sql += " ORDER BY created_at DESC LIMIT ?"
+    with case_store.read_conn() as conn:
+        rows = [dict(r) for r in conn.execute(sql, params + (limit,)).fetchall()]
+    for item in rows:
+        item["budget"] = json.loads(item.pop("budget_json") or "{}")
+    return rows
+
+
+def confirm_review_plan(plan_id: str, version: int, idempotency_key: str,
+                        actor: dict | None, note: str | None = None) -> tuple[dict, bool]:
+    """按版本确认并预留预算；同一幂等键重复请求返回原结果。"""
+    key = str(idempotency_key or "").strip()
+    if not key:
+        raise ValueError("确认必须带 idempotency_key")
+    now = now_iso()
+    with case_store.write_conn(lock_key=db.PG_LOCK_KEY + 5) as conn:
+        row = _plan_row(conn, plan_id)
+        if not row:
+            raise LookupError("补查计划不存在")
+        record = dict(row)
+        plan = json.loads(record["plan_json"])
+        confirmed = plan.get("confirmed") or {}
+        if confirmed.get("idempotency_key") == key:
+            return plan, False
+        if int(version) != int(record["version"]):
+            raise PlanVersionConflict("草案已换版，请重新读取最新版本后再确认")
+        if record["status"] != "draft":
+            raise PlanStateError("计划当前状态不允许确认")
+        plan["status"] = "confirmed"
+        plan["confirmed"] = {
+            "by": _actor_label(actor),
+            "at": now,
+            "idempotency_key": key,
+            "version": int(version),
+            "note": (note or "")[:500],
+            "ledger_reserved": plan.get("ledger", {}).get("reserved"),
+        }
+        text = json.dumps(plan, ensure_ascii=False)
+        conn.execute(
+            "UPDATE review_plans SET status='confirmed', plan_json=?,"
+            " idempotency_key=?, updated_at=? WHERE plan_id=?",
+            (text, key, now, plan_id),
+        )
+        conn.execute(
+            "UPDATE review_plan_versions SET status='confirmed'"
+            " WHERE plan_id=? AND version=?",
+            (plan_id, int(version)),
+        )
+    return plan, True
+
+
+def add_review_receipt(plan_id: str, receipt: dict,
+                       new_plan: dict | None = None,
+                       actor: dict | None = None) -> tuple[dict, dict | None, bool]:
+    """幂等追加回执；有新版本时同事务写入版本行。"""
+    now = now_iso()
+    receipt_id = f"RC-{uuid.uuid4().hex[:16]}"
+    with case_store.write_conn(lock_key=db.PG_LOCK_KEY + 5) as conn:
+        row = _plan_row(conn, plan_id)
+        if not row:
+            raise LookupError("补查计划不存在")
+        try:
+            conn.execute(
+                "INSERT INTO review_receipts (receipt_id, plan_id, action_id,"
+                " evidence_version, source_class, captured_at, provider_date,"
+                " outcomes_json, actual_resources_json, actor_id, actor_name, note,"
+                " created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    receipt_id, plan_id, receipt["action_id"],
+                    receipt["evidence_version"], receipt["source_class"],
+                    receipt.get("captured_at"), receipt.get("provider_date"),
+                    json.dumps(receipt.get("outcomes_by_gap") or {}, ensure_ascii=False),
+                    json.dumps(receipt.get("actual_resources") or {}, ensure_ascii=False),
+                    str((actor or {}).get("id") or ""), _actor_label(actor),
+                    receipt.get("note"), now,
+                ),
+            )
+        except db.IntegrityError:
+            existing = conn.execute(
+                "SELECT * FROM review_receipts WHERE plan_id=? AND action_id=?"
+                " AND evidence_version=?",
+                (plan_id, receipt["action_id"], receipt["evidence_version"]),
+            ).fetchone()
+            plan = json.loads(dict(row)["plan_json"])
+            return plan, dict(existing) if existing else None, False
+        if new_plan is not None:
+            version = int(new_plan.get("version") or 0)
+            current = int(dict(row)["version"])
+            if version <= current:
+                raise PlanVersionConflict("新版本号必须大于当前版本")
+            text = json.dumps(new_plan, ensure_ascii=False)
+            conn.execute(
+                "UPDATE review_plans SET version=?, status=?, plan_json=?,"
+                " budget_json=?, updated_at=? WHERE plan_id=?",
+                (version, new_plan.get("status") or "draft", text,
+                 json.dumps(new_plan.get("budget") or {}, ensure_ascii=False),
+                 now, plan_id),
+            )
+            conn.execute(
+                "INSERT INTO review_plan_versions (plan_id, version, status, plan_json,"
+                " created_by, created_at) VALUES (?,?,?,?,?,?)",
+                (plan_id, version, new_plan.get("status") or "draft", text,
+                 _actor_label(actor), now),
+            )
+        head = json.loads(dict(_plan_row(conn, plan_id))["plan_json"])
+        stored = conn.execute(
+            "SELECT * FROM review_receipts WHERE receipt_id=?", (receipt_id,),
+        ).fetchone()
+    return head, dict(stored) if stored else None, True
+
+
+def cancel_review_plan(plan_id: str, version: int, actor: dict | None,
+                       note: str | None = None) -> dict:
+    now = now_iso()
+    with case_store.write_conn(lock_key=db.PG_LOCK_KEY + 5) as conn:
+        row = _plan_row(conn, plan_id)
+        if not row:
+            raise LookupError("补查计划不存在")
+        record = dict(row)
+        if int(version) != int(record["version"]):
+            raise PlanVersionConflict("草案已换版，请重新读取最新版本")
+        if record["status"] in ("closed", "cancelled"):
+            raise PlanStateError("计划已结束，不能取消")
+        plan = json.loads(record["plan_json"])
+        plan["status"] = "cancelled"
+        plan["cancelled"] = {"by": _actor_label(actor), "at": now,
+                             "note": (note or "")[:500]}
+        text = json.dumps(plan, ensure_ascii=False)
+        conn.execute(
+            "UPDATE review_plans SET status='cancelled', plan_json=?, updated_at=?"
+            " WHERE plan_id=?", (text, now, plan_id),
+        )
+        conn.execute(
+            "UPDATE review_plan_versions SET status='cancelled'"
+            " WHERE plan_id=? AND version=?", (plan_id, int(version)),
+        )
+    return plan

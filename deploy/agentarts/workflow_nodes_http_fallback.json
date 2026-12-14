@@ -1,0 +1,83 @@
+{
+  "schema": "agentarts-workflow-nodes.v1",
+  "workflow_name": "review_material_correction_http_fallback",
+  "workflow_version": "fallback-http-v1",
+  "console_status": "ready_for_console_import",
+  "note": "绕过 AgentArts MCP 节点运行时丢参数缺陷的 HTTP 请求节点等效包；直调同一受限 /api/mcp/review 端点。",
+  "start_node": {
+    "id": "N0",
+    "type": "start",
+    "inputs": [
+      "query",
+      "context_ref",
+      "request_ref",
+      "scope_ref",
+      "scope_state",
+      "region_alias",
+      "business_run_id",
+      "release_id",
+      "change_ref",
+      "as_of"
+    ],
+    "guard": "context_ref/request_ref/change_ref/scope_state 任一为空立即结束，不调用工具"
+  },
+  "nodes": [
+    {
+      "id": "N1",
+      "type": "intent",
+      "name": "意图识别",
+      "branches": ["revision_impact", "single_case", "other"],
+      "failure": "未命中先追问；不得扩大授权范围"
+    },
+    {
+      "id": "N2",
+      "type": "http_request",
+      "name": "受限MCP直调（HTTP节点绕过MCP节点传参缺陷）",
+      "method": "POST",
+      "url": "https://<public-domain>/review/api/mcp/review",
+      "headers": {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "Authorization": "Bearer ${ENV.POLICE_REVIEW_MCP_TOKEN}"
+      },
+      "body_template": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "review_revision_facts",
+          "arguments": {
+            "context_ref": "${N0.context_ref}",
+            "request_ref": "${N0.request_ref}"
+          }
+        }
+      },
+      "tool_by_branch": {"revision_impact": "review_revision_facts"},
+      "args": {
+        "context_ref": "${N0.context_ref}",
+        "request_ref": "${N0.request_ref}"
+      },
+      "checks": ["ok", "receipt_id", "change_id", "snapshot_digest", "decisions", "coverage"],
+      "failure": "HTTP 非 200、isError=true、空回执或快照冲突转失败出口；不得改写成 0 条受影响"
+    },
+    {
+      "id": "N3",
+      "type": "llm",
+      "name": "解释回执",
+      "inputs": ["query", "change_ref", "as_of", "fact_whitelist", "allowed_actions"],
+      "outputs": ["summary", "support_refs", "counter_refs", "missing", "suggested_action"],
+      "forbidden": ["编造编号", "编造格数", "违法定性", "已签收声明"]
+    },
+    {
+      "id": "N4",
+      "type": "end",
+      "name": "结束",
+      "bind_from_flow": [
+        "request_ref", "change_ref", "scope", "snapshot_digest",
+        "receipt_id", "decisions", "coverage"
+      ],
+      "bind_from_model": ["summary", "support_refs", "counter_refs", "missing", "suggested_action"],
+      "failure": "结构不完整返回待核；工具未执行不得显示成功"
+    }
+  ]
+}

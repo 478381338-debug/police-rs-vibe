@@ -3,11 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>案件工作台 · 警务遥感</title>
+  <title>案件办理 · 警务遥感</title>
   <link rel="icon" type="image/png" href="/assets/police-badge-160.png">
-  <link rel="stylesheet" href="/static/workspace.css?v=20261110p5">
+  <link rel="stylesheet" href="/static/workspace.css?v=20261209ux8">
+  <link rel="stylesheet" href="/static/site-assist.css?v=20261214rv1">
+<link rel="stylesheet" href="/static/site-entity-link.css?v=20261209ux8">
+<link rel="stylesheet" href="/static/agent-thinking.css?v=20261209ux8">
+<link rel="stylesheet" href="/static/site-nav.css?v=20261207nav1">
   <link rel="stylesheet" href="/static/light-theme.css?v=20261111light1">
   <script src="/vendor/echarts.min.js"></script>
+  <script src="/static/site-nav.js?v=20261207nav1" defer></script>
 </head>
 <body>
   <div id="boot-screen" role="status" aria-label="正在进入案件工作台">
@@ -17,33 +22,15 @@
     </div>
   </div>
 
-  <div id="login-view" class="login-view">
+  <div id="entry-error" class="login-view" hidden>
     <div class="login-bg" aria-hidden="true"></div>
     <section class="login-card">
       <div class="login-brand">
         <img src="/assets/police-badge-learning.png" alt="中国人民警察警徽">
         <div>
-          <p class="eyebrow">POLICE REMOTE SENSING · CASE WORKBENCH</p>
-          <h1>案件工作台</h1>
-          <p class="login-sub">把卫星发现变成可派单、可取证、可复核、可归档的核查案件。</p>
+          <h1>案件办理</h1>
+          <p class="login-sub" id="entry-error-text">正在通过入口口令建立会话…</p>
         </div>
-      </div>
-      <form id="login-form" class="login-form" autocomplete="on">
-        <label>账号<input id="login-username" name="username" type="text" autocomplete="username" required placeholder="请输入账号"></label>
-        <label>密码<input id="login-password" name="password" type="password" autocomplete="current-password" required placeholder="请输入密码"></label>
-        <label id="login-totp-wrap" hidden>TOTP 动态码（MFA）<input id="login-totp" name="totp_code" type="text" inputmode="numeric" maxlength="12" autocomplete="one-time-code" placeholder="输入 6 位动态验证码"></label>
-        <p id="login-error" class="form-error" role="alert"></p>
-        <button type="submit" class="btn btn-primary btn-block">进入工作台</button>
-      </form>
-      <div class="demo-box" id="workspace-demo-box" hidden>
-        <div class="demo-head"><b>演示账号</b><span>仅用于功能验证，生产环境必须关闭</span></div>
-        <div class="demo-grid">
-          <button type="button" class="demo-chip" data-user="commander"><b>指挥员</b><span>commander</span></button>
-          <button type="button" class="demo-chip" data-user="officer"><b>民警</b><span>officer</span></button>
-          <button type="button" class="demo-chip" data-user="reviewer"><b>复核员</b><span>reviewer</span></button>
-          <button type="button" class="demo-chip" data-user="admin"><b>管理员</b><span>admin</span></button>
-        </div>
-        <p class="demo-note">当前系统没有接入真实警务数据；案件、证据和审计均写入本机 SQLite，仅用于演示。</p>
       </div>
     </section>
   </div>
@@ -53,25 +40,16 @@
       <div class="app-brand">
         <img src="/assets/police-badge-learning.png" alt="警徽">
         <div>
-          <h1>警务遥感</h1>
-          <p>生态警务线索处置平台</p>
+          <h1>案件办理</h1>
+          <p>建案 · 派单 · 现场核查 · 证据校验 · 归档</p>
         </div>
       </div>
       <div class="app-header-right">
-        <nav class="app-nav" aria-label="主导航">
-          <a href="/">遥感地图</a>
-          <a href="/aircase">空中办案</a>
-          <a href="/operations">多场景研判</a>
-          <a href="/yantai">烟台试点</a>
-          <a class="active" href="/workspace" aria-current="page">案件办理</a>
-          <a href="/agent">智能体</a>
-        </nav>
+        <nav class="app-nav" aria-label="主导航"><span data-site-nav></span></nav>
         <button id="imagery-btn" class="btn btn-ghost" type="button" title="查看研究区最新 Sentinel-2 影像">
           新影像 <span id="imagery-badge" class="count-badge" hidden>0</span>
         </button>
         <span id="user-chip" class="user-chip">--</span>
-        <button id="mfa-btn" class="btn btn-ghost" type="button" title="TOTP 双因素认证安全设置">MFA安全</button>
-        <button id="logout-btn" class="btn btn-ghost" type="button">退出</button>
         <a class="btn btn-ghost" href="/__gate/logout" data-gate-exit style="display:none" title="退出演示访问口令">退出访问</a>
       </div>
     </header>
@@ -79,7 +57,7 @@
     <div class="app-body">
       <aside class="case-sidebar">
         <div class="side-head">
-          <div><p class="eyebrow">CASE QUEUE</p><h2>案件队列</h2></div>
+          <div><h2>案件队列</h2></div>
           <button id="new-case-btn" class="btn btn-primary btn-sm" type="button">+ 建案</button>
         </div>
         <div id="case-stats" class="case-stats"></div>
@@ -115,7 +93,7 @@
   <div id="modal-backdrop" class="modal-backdrop" hidden></div>
   <section id="case-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="case-modal-title" hidden>
     <header class="modal-head">
-      <div><p class="eyebrow">NEW CASE</p><h2 id="case-modal-title">从真实线索建案</h2></div>
+      <div><h2 id="case-modal-title">从真实线索建案</h2></div>
       <button id="case-modal-close" class="icon-btn" type="button" aria-label="关闭">×</button>
     </header>
     <form id="case-form" class="modal-body">
@@ -149,7 +127,7 @@
 
   <section id="imagery-modal" class="modal imagery-modal" role="dialog" aria-modal="true" aria-labelledby="imagery-title" hidden>
     <header class="modal-head">
-      <div><p class="eyebrow">SENTINEL-2 WATCH</p><h2 id="imagery-title">研究区新影像到访</h2></div>
+      <div><h2 id="imagery-title">研究区新影像到访</h2></div>
       <button id="imagery-close" class="icon-btn" type="button" aria-label="关闭">×</button>
     </header>
     <div class="modal-body">
@@ -157,7 +135,7 @@
         <button id="imagery-refresh" class="btn btn-primary btn-sm" type="button">检查最新 Sentinel-2</button>
         <span id="imagery-meta">尚未检查</span>
       </div>
-      <div id="imagery-status" class="imagery-status">登录后可检查研究区最新影像。</div>
+      <div id="imagery-status" class="imagery-status">进入后可检查研究区最新影像。</div>
       <div id="imagery-list" class="imagery-list"></div>
       <p id="imagery-disclaimer" class="form-note">
         这里只报告“有新卫星影像到访”，不表示影像里一定存在异常，也不是火情/灾情预警。是否形成线索，必须由民警打开影像、对照历史底图并现场核查。
@@ -165,34 +143,12 @@
     </div>
   </section>
 
-  <section id="mfa-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="mfa-modal-title" hidden>
-    <header class="modal-head">
-      <div><p class="eyebrow">MFA / TOTP</p><h2 id="mfa-modal-title">双因素认证与辖区属性</h2></div>
-      <button id="mfa-close" class="icon-btn" type="button" aria-label="关闭">×</button>
-    </header>
-    <div class="modal-body">
-      <div id="mfa-status" class="source-preview">正在读取账号安全状态…</div>
-      <div id="mfa-enroll-box" hidden style="margin-top:10px">
-        <div id="mfa-qr-wrap" style="text-align:center;margin-bottom:8px"></div>
-        <p class="form-note mono" id="mfa-secret-line"></p>
-        <form id="mfa-confirm-form" class="inline-form two" style="margin-top:8px">
-          <input id="mfa-confirm-code" type="text" inputmode="numeric" maxlength="12" placeholder="输入认证器 6 位动态码" required>
-          <button class="btn btn-primary btn-sm" type="submit">确认启用 MFA</button>
-        </form>
-      </div>
-      <form id="mfa-disable-form" class="inline-form" hidden style="margin-top:10px">
-        <input id="mfa-disable-password" type="password" placeholder="当前密码" required>
-        <input id="mfa-disable-code" type="text" inputmode="numeric" maxlength="12" placeholder="当前 6 位动态码" required>
-        <button class="btn btn-ghost btn-sm" type="submit">停用 TOTP MFA</button>
-      </form>
-      <div class="modal-actions" style="margin-top:12px">
-        <button type="button" id="mfa-start-btn" class="btn btn-primary btn-sm">生成 TOTP 绑定二维码</button>
-      </div>
-    </div>
-  </section>
-
   <div id="toast" class="toast" hidden></div>
-  <script src="/static/workspace.js?v=20261207assist1"></script>
+  <script src="/static/workspace.js?v=20261209ux8"></script>
   <script src="/static/gate-exit.js?v=20261111gate1"></script>
+<script src="/static/site-glossary.js?v=20261209ux8"></script>
+<script src="/static/site-entity-link.js?v=20261209ux8"></script>
+<script src="/static/agent-thinking.js?v=20261209ux8"></script>
+<script src="/static/site-assist.js?v=20261214rv1"></script>
 </body>
 </html>

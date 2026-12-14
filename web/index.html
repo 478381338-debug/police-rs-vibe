@@ -3,12 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>警务遥感 · 生态安全与灾害风险遥感地图</title>
+  <title>全域态势 · 警务遥感</title>
   <link rel="icon" type="image/png" href="/assets/police-badge-160.png">
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/vendor/leaflet/MarkerCluster.css">
   <link rel="stylesheet" href="/vendor/leaflet/MarkerCluster.Default.css">
-  <link rel="stylesheet" href="/static/style.css?v=20261111topbar2">
+  <link rel="stylesheet" href="/static/style.css?v=20261207integ1">
+  <link rel="stylesheet" href="/static/site-assist.css?v=20261214rv1">
+<link rel="stylesheet" href="/static/site-entity-link.css?v=20261209ux8">
+<link rel="stylesheet" href="/static/agent-thinking.css?v=20261209ux8">
+<link rel="stylesheet" href="/static/site-nav.css?v=20261207nav1">
   <link rel="stylesheet" href="/static/scenario.css?v=20261108sim3">
   <link rel="stylesheet" href="/static/police.css?v=20261107current5">
   <link rel="stylesheet" href="/vendor/maplibre/maplibre-gl.css">
@@ -28,8 +32,8 @@
     <div class="brand">
       <div class="brand-mark"><img src="/assets/police-badge-learning.png" alt="中国人民警察警徽"></div>
       <div class="brand-text">
-        <h1>警务遥感</h1>
-        <p>内蒙古大青山 + 济南章丘 · 遥感地图联合态势 <span class="dot">·</span> 卫星发现 → 警务核查</p>
+        <h1>全域态势</h1>
+        <p>真实瓦片全域巡查 · 风险推演 · 专项勤务</p>
       </div>
     </div>
     <div class="top-actions">
@@ -43,21 +47,10 @@
         <span id="last-update">--</span>
         <a class="gate-exit" href="/__gate/logout" data-gate-exit style="display:none" title="退出演示访问口令">退出访问</a>
       </div>
-      <a class="scenario-btn sixg-btn" href="/aircase" title="天枢·空中办案：卫星初筛 → 无人机同机位精查 → 变化测量意见 → 可信证据">
-        <span class="scenario-btn-icon">✧</span>
-        <span>空中办案</span>
-      </a>
-      <a class="scenario-btn" href="/operations" title="生态警务、灾害应急、活动安保、线性巡护、部门协同">
-        <span class="scenario-btn-icon">◈</span>
-        <span>多场景研判</span>
-      </a>
-      <a class="scenario-btn" href="/agent" title="线索处置智能体：对话 + 工具轨迹 + 地图/案件/法条，只读工具可审计">
-        <span class="scenario-btn-icon">◇</span>
-        <span>智能体</span>
-      </a>
-      <button id="scenario-btn" class="scenario-btn" title="输入自然条件，生成危险系数与未来 14 天时空动画">
+      <nav class="app-nav" aria-label="主导航" style="display:flex;align-items:center"><span data-site-nav></span></nav>
+      <button id="scenario-btn" class="scenario-btn" title="输入自然条件，推演未来 14 天风险态势">
         <span class="scenario-btn-icon">◎</span>
-        <span>自然条件推演</span>
+        <span>风险推演</span>
       </button>
       <button id="refresh-btn" class="refresh-btn" title="重新抓取最新 Sentinel-2/Landsat/MODIS 与最新气象，并重算核查优先级">
         <span class="refresh-icon">⟳</span>
@@ -67,9 +60,7 @@
         <span>⋯ 更多</span>
       </button>
       <div id="mobile-more-menu" class="mobile-more-menu" hidden>
-        <a href="/operations">多场景研判</a>
-        <a href="/agent">智能体</a>
-        <button type="button" id="mobile-scenario-btn">自然条件推演</button>
+        <button type="button" id="mobile-scenario-btn">风险推演</button>
       </div>
     </div>
   </header>
@@ -93,7 +84,7 @@
       <section class="panel">
         <div class="panel-head">
           <h2>态势总览</h2>
-          <span class="panel-tag">LIVE</span>
+
         </div>
         <div class="kpi-grid">
           <div class="kpi"><span class="kpi-label">历史异常</span><strong id="kpi-incidents">--</strong><em>图斑</em></div>
@@ -114,7 +105,7 @@
       </section>
 
       <section class="panel">
-        <div class="panel-head"><h2>核查优先级</h2><span class="panel-tag">PRIORITY</span></div>
+        <div class="panel-head"><h2>核查优先级</h2></div>
         <div class="level-legend">
           <div class="level-row"><i class="level-dot red"></i><span>一级核查</span><b>优先安排</b></div>
           <div class="level-row"><i class="level-dot orange"></i><span>二级核查</span><b>近期安排</b></div>
@@ -138,10 +129,10 @@
       </section>
 
       <section class="panel">
-        <div class="panel-head"><h2>图层与数据</h2><span class="panel-tag">LAYERS</span></div>
+        <div class="panel-head"><h2>图层管理</h2><span class="panel-tag">真实瓦片与矢量</span></div>
         <div class="layer-list">
-          <label class="switch"><input type="checkbox" id="chk-arcgis-base" checked><span>ArcGIS 底图（天地图影像）</span></label>
-          <label class="switch"><input type="checkbox" id="chk-china" checked><span>中国省界（真实边界）</span></label>
+          <label class="switch"><input type="checkbox" id="chk-arcgis-base" checked><span>实时卫星底图</span></label>
+          <label class="switch"><input type="checkbox" id="chk-china" checked><span>中国省界（真实矢量）</span></label>
           <label class="switch"><input type="checkbox" id="chk-s2"><span>最新卫星影像（MPC）</span></label>
           <label class="switch"><input type="checkbox" id="chk-incidents" checked><span>历史异常（53 图斑）</span></label>
           <label class="switch"><input type="checkbox" id="chk-hotspots" checked><span>高发点与核查优先级</span></label>
@@ -150,20 +141,14 @@
           <label class="switch"><input type="checkbox" id="chk-samples"><span>核查样本（53 历史 + 30 背景）</span></label>
           <label class="switch"><input type="checkbox" id="chk-weather"><span>气象采样点</span></label>
           <label class="switch"><input type="checkbox" id="chk-heat"><span>异常热力</span></label>
-          <label class="switch"><input type="checkbox" id="chk-police" checked><span>警务设施（OSM 真实公开）</span></label>
-          <label class="switch"><input type="checkbox" id="chk-routes" checked><span>道路通行（OSM 真实公开）</span></label>
+          <label class="switch"><input type="checkbox" id="chk-police" checked><span>警务设施</span></label>
+          <label class="switch"><input type="checkbox" id="chk-routes" checked><span>道路通行</span></label>
           <label class="switch"><input type="checkbox" id="chk-aoi" checked><span>内蒙古研究区边界</span></label>
           <label class="switch"><input type="checkbox" id="chk-zq" checked><span>章丘专题（边界/430格网/设施）</span></label>
           <label class="switch"><input type="checkbox" id="chk-places"><span>乡镇/地名</span></label>
         </div>
-        <div class="field-row">
-          <label class="field-label" for="natural-select">自然数据叠加</label>
-          <select id="natural-select"><option value="">不叠加</option></select>
-        </div>
-      </section>
+        <details class="od-sub"><summary>开放数据叠加</summary>
 
-      <section class="panel open-data-panel">
-        <div class="panel-head"><h2>多源开放数据</h2><span class="panel-tag">OPEN DATA</span></div>
         <div id="od-stats" class="od-stats">
           <div><b>--</b><span>人口</span></div>
           <div><b>--</b><span>设施</span></div>
@@ -173,17 +158,47 @@
         <div class="od-grid">
           <label class="switch"><input type="checkbox" id="od-pop"><span>人口暴露 · WorldPop</span></label>
           <label class="switch"><input type="checkbox" id="od-poi"><span>警务/医疗/学校/消防</span></label>
-          <label class="switch"><input type="checkbox" id="od-roads"><span>OSM 主干道路</span></label>
+          <label class="switch"><input type="checkbox" id="od-roads"><span>主干道路</span></label>
           <label class="switch"><input type="checkbox" id="od-buildings"><span>建筑样例（≥12m）</span></label>
           <label class="switch"><input type="checkbox" id="od-hillshade"><span>DEM 山体阴影</span></label>
           <label class="switch"><input type="checkbox" id="od-sentinel1"><span>Sentinel-1 雷达影像</span></label>
           <label class="switch"><input type="checkbox" id="od-lulc"><span>2023 土地覆盖</span></label>
         </div>
-        <div class="od-actions">
-          <button id="od-gallery-btn" class="od-btn">专题图 / 中国 2D·3D</button>
-          <a class="od-link" href="/api/open-data" target="_blank" rel="noopener">数据与许可</a>
+                <p class="hint" id="od-note">正在读取开放数据清单…</p>
+              </details>
+        <div class="field-row">
+          <label class="field-label" for="natural-select">自然数据叠加</label>
+          <select id="natural-select"><option value="">不叠加</option></select>
         </div>
-        <p class="hint" id="od-note">正在读取开放数据清单…</p>
+      </section>
+
+
+
+      <section class="panel" id="special-panel">
+        <div class="panel-head"><h2>专项勤务</h2><span class="panel-tag">活动安保 · 线性巡护</span></div>
+        <div class="special-forms">
+          <form id="special-event-form" class="special-form">
+            <b>活动安保</b>
+            <label>活动名称<input name="name" value="大型活动" maxlength="80"></label>
+            <div class="special-row"><label>经度<input name="lon" type="number" step="0.0001" value="121.39"></label>
+              <label>纬度<input name="lat" type="number" step="0.0001" value="37.54"></label></div>
+            <div class="special-row"><label>人数<input name="people" type="number" min="0" value="5000"></label>
+              <label>等级<select name="level"><option>三级</option><option>二级</option><option>一级</option></select></label></div>
+            <button type="submit">生成安保态势</button>
+          </form>
+          <form id="special-linear-form" class="special-form">
+            <b>线性巡护</b>
+            <label>走廊名称<input name="title" value="线性巡护" maxlength="80"></label>
+            <div class="special-row"><label>起点经度<input name="start_lon" type="number" step="0.0001" value="120.20"></label>
+              <label>起点纬度<input name="start_lat" type="number" step="0.0001" value="37.10"></label></div>
+            <div class="special-row"><label>终点经度<input name="end_lon" type="number" step="0.0001" value="120.35"></label>
+              <label>终点纬度<input name="end_lat" type="number" step="0.0001" value="37.20"></label></div>
+            <div class="special-row"><label>缓冲 km<input name="buffer_km" type="number" step="0.1" value="1"></label>
+              <label>采样 km<input name="sample_km" type="number" step="0.5" value="2"></label></div>
+            <button type="submit">生成巡护态势</button>
+          </form>
+        </div>
+        <div id="special-result" class="special-result"><p class="hint">按真实路网与风险格网计算；结果用于勤务研判，不替代现场指挥。</p></div>
       </section>
 
       <section class="panel">
@@ -192,13 +207,6 @@
           <option value="all">全部（核查优先级）</option>
         </select>
         <p class="hint">5 个已验证类别 + 12 个扩展筛查/风险类别。切换类型会改变风险格网与列表。</p>
-      </section>
-
-
-
-      <section class="panel">
-        <div class="panel-head"><h2>扩展筛查目录</h2><span class="panel-tag">目录</span></div>
-        <div id="catalog-list" class="catalog-list"></div>
       </section>
     </aside>
 
@@ -216,7 +224,6 @@
         <div id="terrain3d-map"></div>
         <div id="china3d-chart"></div>
         <div class="china3d-head">
-          <span class="china3d-kicker">CHINA · 3D</span>
           <b>内蒙古大青山 + 济南章丘 · 联合态势</b>
           <em>拖拽旋转 / 滚轮缩放 · 地形起伏 + 风险柱 + 建筑体块</em>
         </div>
@@ -234,22 +241,18 @@
         <i class="level-dot yellow"></i>三级
         <i class="level-dot blue"></i>常态
         <span class="legend-sep"></span>
-        <span id="legend-note">历史线索排序，不是灾害预报</span>
+        <span id="legend-note">历史线索排序</span>
       </div>
       <div id="scenario-map-badge" class="scenario-map-badge hidden">
         <span id="scenario-map-date">--</span>
         <b id="scenario-map-score">--</b>
       </div>
-      <div id="map-corner" class="map-corner">
-        <span>底图：ArcGIS Pro · 天地图影像 / Esri</span>
-        <span>影像：Microsoft Planetary Computer</span>
-        <span>气象：Open-Meteo</span>
-      </div>
+
       <div id="refresh-overlay" class="refresh-overlay hidden">
         <div class="refresh-card">
           <div class="spinner"></div>
           <h3>正在刷新最新地理数据</h3>
-          <p id="refresh-step">连接 Microsoft Planetary Computer…</p>
+          <p id="refresh-step">正在读取最新卫星观测…</p>
           <div class="progress"><i id="refresh-bar"></i></div>
           <p class="hint">重新抓取最新 Sentinel-2 / Landsat / MODIS 场景与最新气象，并重算核查优先级。</p>
         </div>
@@ -259,7 +262,7 @@
 
     <aside id="right-panel">
       <section class="panel detail-panel" id="detail-panel">
-        <div class="panel-head"><h2>核查点详情</h2><span class="panel-tag">DETAIL</span></div>
+        <div class="panel-head"><h2>核查点详情</h2></div>
         <div id="detail-body" class="detail-body">
           <div class="empty-state">
             <div class="empty-icon">◎</div>
@@ -270,7 +273,7 @@
       </section>
 
       <section class="panel">
-        <div class="panel-head"><h2>最新自然数据</h2><span class="panel-tag">MPC</span></div>
+        <div class="panel-head"><h2>最新自然数据</h2></div>
         <div id="natural-list" class="natural-list"><div class="empty">加载中…</div></div>
       </section>
 
@@ -280,7 +283,7 @@
       </section>
 
       <section class="panel">
-        <div class="panel-head"><h2>核查模型 · AHP + 自然风险</h2><span class="panel-tag">MODEL</span></div>
+        <div class="panel-head"><h2>核查模型 · AHP + 自然风险</h2></div>
         <div id="model-panel" class="model-panel">
           <div class="empty">加载中…</div>
         </div>
@@ -292,30 +295,24 @@
       </section>
 
       <section class="panel" id="quality-panel">
-        <div class="panel-head"><h2>数据质量 · 核查样本</h2><span class="panel-tag">VALIDATION</span></div>
+        <div class="panel-head"><h2>数据质量 · 核查样本</h2></div>
         <div id="ndvi-meta" class="quality-row"><span>NDVI</span><b>加载中…</b></div>
         <div id="sample-meta" class="quality-row"><span>样本</span><b>加载中…</b></div>
         <p class="hint" id="quality-note">NDVI 为 MODIS MCD43A4 每日 NBAR（16 天滚动反演窗口）；历史异常样本未经现场核实，不能当作预报精度。</p>
         <a class="od-link" href="/api/verification-samples" target="_blank" rel="noopener">查看核查样本清单</a>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head"><h2>核查建议（平台生成）</h2><span class="panel-tag" id="task-count">0</span></div>
-        <ul id="task-list" class="task-list"><li class="empty">暂无任务</li></ul>
       </section>
     </aside>
   </div>
 
 
   <div id="scenario-backdrop" class="scenario-backdrop hidden"></div>
-  <aside id="scenario-drawer" class="scenario-drawer hidden" aria-label="自然条件推演">
+  <aside id="scenario-drawer" class="scenario-drawer hidden" aria-label="风险推演">
     <div class="scenario-aurora"></div>
     <header class="scenario-head">
       <div class="scenario-head-main">
         <img class="scenario-badge" src="/assets/police-badge-learning.png" alt="警务遥感徽章">
         <div>
-          <div class="scenario-kicker">POLICE REMOTE SENSING · SPATIOTEMPORAL SIMULATION</div>
-          <h2>警务遥感 · 自然条件推演</h2>
+          <h2>风险推演</h2>
           <p>输入当前自然因素和未来变化，比较真实气象基线，推演“条件改变后何时、哪里可能进入高风险”，并给出模型敏感性触发条件。</p>
         </div>
       </div>
@@ -364,11 +361,11 @@
           <button id="sc-assess" class="primary-btn">计算当前危险系数</button>
           <button id="sc-run" class="accent-btn">开始情景推演</button>
         </div>
-        <p class="scenario-note">基线使用 Open-Meteo 真实预报；变化值是你设定的“如果”情景。情景分数是自然因子灾害分数，不含人口暴露，不能直接与左侧“综合筛查指数”比较；结果不是官方预警，也不代表灾害一定发生。</p>
+        <p class="scenario-note">基线使用真实气象预报；变化值是设定的“如果”情景。情景分数是自然因子灾害分数，不含人口暴露，与左侧综合筛查指数分列。</p>
       </section>
 
       <section class="scenario-section result-section">
-        <div class="section-head"><span>02 危险系数</span><span id="sc-result-tag" class="panel-tag">READY</span></div>
+        <div class="section-head"><span>02 危险系数</span><span id="sc-result-tag" class="panel-tag">就绪</span></div>
         <div class="gauge-wrap">
           <div id="sc-gauge" class="gauge" style="--p:0;--c:#0a84ff">
             <div class="gauge-inner"><strong id="sc-score">--</strong><span id="sc-level">等待计算</span></div>
@@ -384,7 +381,7 @@
       </section>
 
       <section class="scenario-section">
-        <div class="section-head"><span>03 未来时间轴</span><span class="panel-tag">14 DAYS</span></div>
+        <div class="section-head"><span>03 未来时间轴</span></div>
         <div class="scenario-chart-legend"><span><i class="line baseline"></i>真实预报基线</span><span><i class="line scenario"></i>设定情景</span></div>
         <div class="timeline-wrap"><canvas id="sc-chart" width="620" height="200"></canvas></div>
         <div class="anim-controls">
@@ -399,48 +396,15 @@
       <section class="scenario-section model-note">
         <details>
           <summary>模型说明与开源参考</summary>
-          <p>物理经验隶属度 + AHP 权重：高温、低湿、大风、累计降雨、土壤湿度、坡度、高程、NDVI、道路可达性映射到 0~100 危险系数。未来 14 天气象来自 Open-Meteo，研究区 180 个格网按高程订正、坡度、历史异常密度逐日重算。</p>
-          <p>方法来源：Open-Meteo 预报、cffdrs（FWI 火险因子）、滑坡/泥石流降雨强度-历时阈值、SPI/SPEI 干旱思想、中国气象局暴雨量级对照。详见 docs/SCENARIO.md；所有结果均为情景分析，不是官方预警。</p>
+          <p>物理经验隶属度 + AHP 权重：高温、低湿、大风、累计降雨、土壤湿度、坡度、高程、NDVI、道路可达性映射到 0~100 危险系数。未来 14 天气象按研究区 180 个格网的高程、坡度与历史异常密度逐日订正重算。</p>
+          <p>物理经验隶属度、FWI 火险因子、滑坡/泥石流降雨强度-历时阈值与 SPI/SPEI 干旱思想共同构成情景推演；结果用于研判参考。</p>
         </details>
       </section>
     </div>
   </aside>
 
-  <footer id="footer">
-    <span>数据源：Microsoft Planetary Computer · Open-Meteo · 青山卫士任务二检测结果</span>
-    <span>专题图：ArcGIS Pro 3.5 · 风险模型：MATLAB R2025b</span>
-    <span>开放数据：© OpenStreetMap contributors (ODbL) · WorldPop (CC BY 4.0) · AWS Terrain</span>
-    <span class="warn">数据说明：警务设施与道路来自 OpenStreetMap 公开数据（ODbL），不是内部警力部署；扩展风险为筛查结果，需人工核查。</span>
-  </footer>
 
-  <div id="od-modal" class="od-modal hidden" aria-hidden="true">
-    <div class="od-modal-card" role="dialog" aria-modal="true" aria-label="多源开放数据成果">
-      <div class="od-modal-head">
-        <div><span class="od-kicker">ARCGIS / TERRAIN</span><h3>多源开放数据 · 专题成果</h3></div>
-        <button id="od-close" class="od-close" aria-label="关闭">×</button>
-      </div>
-      <div class="od-tabs">
-        <button class="od-tab active" data-od-view="map">ArcGIS 专题图</button>
-        <button class="od-tab" data-od-view="terrain">三维地形态势</button>
-        <button class="od-tab" data-od-view="gmt2d">GMT 中国 2D</button>
-        <button class="od-tab" data-od-view="gmt3d">GMT 中国 3D</button>
-      </div>
-      <div class="od-modal-body">
-        <img id="od-modal-img" alt="开放数据专题成果" src="/assets/arcgis_open_data_map.png">
-        <div class="od-modal-side">
-          <p id="od-modal-desc">WorldPop 人口暴露、OSM 基础设施、道路与建筑样例叠加在 ArcGIS Pro 底图上。</p>
-          <div id="od-modal-meta" class="od-meta"></div>
-          <div id="gmt-controls" class="gmt-controls hidden">
-            <label>方位 <input id="gmt-az" type="range" min="0" max="359" value="150" step="1"><b id="gmt-az-v">150°</b></label>
-            <label>俯角 <input id="gmt-el" type="range" min="8" max="60" value="30" step="1"><b id="gmt-el-v">30°</b></label>
-            <button id="gmt-render-btn" class="mini-btn primary" type="button">按视角重新渲染</button>
-            <span id="gmt-status" class="gmt-status">GMT 服务端生成</span>
-          </div>
-          <a id="od-modal-open" class="od-download" href="/assets/arcgis_open_data_map.png" target="_blank" rel="noopener">打开原图 ↗</a>
-        </div>
-      </div>
-    </div>
-  </div>
+
 
 
   <nav id="mobile-nav" aria-label="页面导航">
@@ -450,14 +414,20 @@
   </nav>
 
   <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/static/site-nav.js?v=20261207nav1" defer></script>
   <script src="/vendor/leaflet/leaflet-heat.js"></script>
   <script src="/vendor/leaflet/leaflet.markercluster.js"></script>
   <script src="/vendor/echarts.min.js?v=20261107c"></script>
   <script src="/vendor/echarts-gl.min.js?v=20261107gl1"></script>
   <script src="/vendor/maplibre/maplibre-gl.js"></script>
-  <script src="/static/app.js?v=20261119task6"></script>
+  <script src="/static/app.js?v=20261207integ1"></script>
   <script src="/static/gate-exit.js?v=20261111gate1"></script>
   <script src="/static/scenario.js?v=20261108sim3"></script>
-  <script src="/static/open_data.js?v=20261107drag2"></script>
+  <script src="/static/open_data.js?v=20261207integ1"></script>
+  <script src="/static/special-duty.js?v=20261207integ1"></script>
+<script src="/static/site-glossary.js?v=20261209ux8"></script>
+<script src="/static/site-entity-link.js?v=20261209ux8"></script>
+<script src="/static/agent-thinking.js?v=20261209ux8"></script>
+<script src="/static/site-assist.js?v=20261214rv1"></script>
 </body>
 </html>

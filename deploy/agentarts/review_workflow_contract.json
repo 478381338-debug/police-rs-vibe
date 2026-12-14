@@ -1,0 +1,36 @@
+{
+  "schema": "agentarts-review-workflow-contract.v1",
+  "workflow_name": "review_material_correction",
+  "contract": "inputs",
+  "start_inputs": [
+    "query",
+    "context_ref",
+    "request_ref",
+    "scope_ref",
+    "scope_state",
+    "region_alias",
+    "business_run_id",
+    "release_id",
+    "change_ref",
+    "as_of"
+  ],
+  "required_non_empty": ["context_ref", "request_ref", "change_ref", "scope_state"],
+  "max_length": 80,
+  "tool_node": {
+    "name": "review_revision_facts",
+    "args": {
+      "context_ref": "${N0.context_ref}",
+      "request_ref": "${N0.request_ref}"
+    }
+  },
+  "end_fields": [
+    "request_ref",
+    "change_ref",
+    "scope",
+    "items",
+    "missing",
+    "citations",
+    "verification"
+  ],
+  "note": "业务端发送前与导入控制台前都用本契约核对；任一必填字段为空或未绑定即失败，不用示例引用补齐。"
+}

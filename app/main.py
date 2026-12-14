@@ -27,6 +27,8 @@ import requests
 from pydantic import BaseModel
 
 from app import agent_api
+from app import agent_runtime
+from app import agent_tools
 from app import aircase_api
 from app import arrival_api
 from app import cache
@@ -35,9 +37,12 @@ from app import case_store
 from app import config
 from app import db
 from app import drone_api
+from app import entity_api
+from app import evidence_precheck_api
 from app import imagery_watch
 from app import legal_api
 from app import mcp_http
+from app import missed_alert_audit
 from app import mobile_api
 from app import operations_api
 from app import risk as risk_model
@@ -46,7 +51,7 @@ from app import scenario
 from app import security
 from app import sixg_api
 from app import storage
-from app import yantai_api
+from app import yantai_api, yantai_imagery
 
 ROOT = config.ROOT
 DATA = config.DATA
@@ -225,7 +230,7 @@ button:hover{filter:brightness(1.08)}
     <div><b>警务遥感</b><span>POLICE REMOTE SENSING</span></div>
   </div>
   <h1>访问口令</h1>
-  <p class="lead">这是授权演示入口。请输入访问账号与口令后进入；案件工作台仍需单独登录。</p>
+  <p class="lead">这是授权入口。输入访问账号与口令后进入，平台内各页面不再单独登录。</p>
   <form method="post" action="/__gate">
     <input type="hidden" name="next" value="__NEXT__">
     <label for="gate-user">账号</label>
@@ -331,9 +336,17 @@ async def _access_gate(request: Request, call_next):
         return await call_next(request)
     if path in ("/api/health", "/api/health/ready"):
         return await call_next(request)
+    # 外业手机只持有到场码：/m 及其静态资源、移动接口和瓦片不能被站点口令二次拦截。
+    # 移动接口仍由 X-Arrival-Token 鉴权；这里只放行路径，不降低数据接口自身的权限校验。
+    mobile_paths = {"/m", "/mobile.webmanifest", "/sw.js"}
+    mobile_prefixes = ("/api/mobile/", "/api/tile/tdt/", "/static/mobile", "/static/icon-",
+                       "/static/assets/tile-fallback", "/vendor/leaflet/")
+    if path in mobile_paths or any(path.startswith(prefix) for prefix in mobile_prefixes):
+        return await call_next(request)
     # AgentArts/MCP 用服务令牌访问；这里放行给 agent_api.agent_auth / mcp 鉴权
     # 中间件校验，不能让它被站点口令页拦掉。
-    if path.startswith("/api/agent/") or path.startswith("/api/mcp"):
+    if (path.startswith("/api/agent/") or path.startswith("/api/entity/")
+            or path.startswith("/api/mcp")):
         return await call_next(request)
     if _gate_ok(request):
         return await call_next(request)
@@ -440,6 +453,16 @@ def data_china_outline():
 
 @app.get("/")
 def index():
+    """默认首页：烟台预警（真实数据分析 → 误报抑制 → 分级预警 → 处置闭环）。"""
+    return FileResponse(
+        WEB / "yantai.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+
+@app.get("/overview")
+def overview_page():
+    """全域态势：原多源遥感地图首页，瘦身后仅保留真实瓦片与矢量。"""
     return FileResponse(
         WEB / "index.html",
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
@@ -465,25 +488,20 @@ def agent_page():
 
 @app.get("/operations")
 def operations_page():
-    return FileResponse(
-        WEB / "operations.html",
-        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
-    )
+    """多场景研判已拆解：活动安保与线性巡护并入全域态势的专项勤务。"""
+    return RedirectResponse("/overview?view=special", status_code=307)
 
 
 @app.get("/sixg-lab")
 def sixg_lab_page():
-    """旧完整推演页入口兼容：统一到完整 6G 大屏。"""
-    return RedirectResponse("/sixg", status_code=307)
+    """旧完整推演页入口兼容：并入空地协同的链路辅助视图。"""
+    return RedirectResponse("/aircase?view=link", status_code=307)
 
 
 @app.get("/sixg")
 def sixg_page():
-    """完整 6G 空天地一体推演大屏；从空中办案页的 6G 链路进入。"""
-    return FileResponse(
-        WEB / "sixg.html",
-        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
-    )
+    """6G 空天地推演已并入空地协同的「链路推演」辅助视图。"""
+    return RedirectResponse("/aircase?view=link", status_code=307)
 
 
 @app.get("/yantai")
@@ -491,6 +509,24 @@ def yantai_page():
     """烟台非法采矿与河道采砂试点工作区。"""
     return FileResponse(
         WEB / "yantai.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+
+@app.get("/yantai/review")
+def yantai_review_page():
+    """影像更正复核视图：范围签发、澄清、执行与人工回执。"""
+    return FileResponse(
+        WEB / "yantai-review.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+
+@app.get("/yantai/audit")
+def yantai_audit_page():
+    """遥感预警主动查漏：固定抽样框、盲审队列与规则反哺台账。"""
+    return FileResponse(
+        WEB / "yantai-audit.html",
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
     )
 
@@ -504,13 +540,19 @@ def yantai_p07_page():
     )
 
 
-@app.get("/yantai/p07/real")
-def yantai_p07_real_page():
-    """P07 实景三维沙盘：Blender 生成的真实建筑 GLB，旋绕查看村落与采石场。"""
+@app.get("/river-joint")
+def river_joint_page():
+    """跨河段水色异常联合会商 Demo（方案4）。"""
     return FileResponse(
-        WEB / "p07-real.html",
+        WEB / "river-joint.html",
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
     )
+
+
+@app.get("/yantai/p07/real")
+def yantai_p07_real_page():
+    """P07 实景三维已并入统一「三维沙盘」双模视图。"""
+    return RedirectResponse("/yantai/p07?view=real", status_code=307)
 
 
 @app.get("/aircase")
@@ -565,6 +607,7 @@ async def imagery_watch_refresh(request: Request, days: int = 14, cloud_max: flo
 
 app.include_router(case_api.router)
 app.include_router(agent_api.router)
+app.include_router(entity_api.router)
 app.include_router(mcp_http.router)
 app.include_router(mobile_api.router)
 app.include_router(arrival_api.router)
@@ -573,8 +616,12 @@ app.include_router(legal_api.router)
 app.include_router(operations_api.router)
 app.include_router(sixg_api.router)
 app.include_router(yantai_api.router)
+app.include_router(yantai_imagery.router)
+app.include_router(missed_alert_audit.router)
 app.include_router(river_api.router)
 app.include_router(aircase_api.router)
+app.include_router(evidence_precheck_api.mobile_router)
+app.include_router(evidence_precheck_api.review_router)
 
 
 @app.get("/zhangqiu")
@@ -860,6 +907,19 @@ def _read_json(name: str, default=None):
         return default
 
 
+def _release_health_snapshot() -> dict:
+    """就绪检查里的版本健康：恢复未完成的实例一律 503，存活检查仍可用。"""
+    try:
+        from app import yantai_release
+
+        payload = yantai_release.release_health()
+        payload["probe"] = "/api/health/ready"
+        return payload
+    except Exception as exc:  # noqa: BLE001 - 未知状态不能当作健康
+        return {"ok": False, "blocked_count": None,
+                "reason": f"release_health_unavailable:{type(exc).__name__}"}
+
+
 @app.get("/api/health")
 def health():
     db_state = db.health()
@@ -868,7 +928,10 @@ def health():
     db_ok = bool(db_state.get("ok"))
     evidence_ok = bool(storage_state.get("ok"))
     key_ok = case_store.EVIDENCE_KEY_PATH.exists()
-    status = "ok" if db_ok and evidence_ok and cache_state.get("ok") else "degraded"
+    release_state = _release_health_snapshot()
+    release_ok = bool(release_state.get("ok"))
+    status = "ok" if (db_ok and evidence_ok and cache_state.get("ok")
+                      and release_ok) else "degraded"
     return {
         "status": status,
         "version": APP_VERSION,
@@ -880,9 +943,14 @@ def health():
         "db_detail": db_state.get("detail", ""),
         "storage": storage_state,
         "cache": cache_state,
+        "release": release_state,
         "evidence_dir": "ok" if evidence_ok else "unwritable",
         "evidence_key": "present" if key_ok else "missing",
         "demo_mode": os.getenv("POLICE_DEMO_MODE", "1").strip().lower() not in {"0", "false", "no", "off"},
+        "runtime": agent_runtime.runtime_health_summary(),
+        "assist_budget": yantai_api.assist_budget_snapshot(),
+        "mcp_readonly_tools": len(agent_tools.TOOL_SPECS),
+        "lts_audit": {"enabled": True, "sink": "stdout-jsonl", "note": "LTS/ICAgent 采集结构化审计单行 JSON"},
         "refresh": cache.get_json("refresh:state") or _LAST_REFRESH,
     }
 
@@ -1237,6 +1305,21 @@ def data_status():
                              "active_run_id": None, "as_of": None,
                              "age_hours": None, "error": str(exc)}
 
+    # 增量同步：只读账本摘要，不触发生成或下载
+    try:
+        from app import yantai_sync
+
+        if not yantai_sync.ENABLED:
+            sync_status = {"status": "disabled"}
+        else:
+            summary = yantai_sync.latest()
+            sync_status = {"status": "ok", **{k: summary.get(k) for k in
+                                              ("channel", "stream_epoch", "seq",
+                                               "run_id", "published_at",
+                                               "source_as_of")}}
+    except Exception as exc:  # noqa: BLE001
+        sync_status = {"status": "unavailable", "error": str(exc)}
+
     # 数据保留：只读最近一次清理摘要，不在此触发删除
     try:
         from app import yantai_retention
@@ -1264,6 +1347,7 @@ def data_status():
         "weather": weather_status,
         "model": model_status,
         "yantai_nrt": yantai_nrt_status,
+        "yantai_sync": sync_status,
         "retention": retention_summary,
         "thresholds": {
             "imagery_days": {"ok": 3, "warn": 14},
@@ -1794,4 +1878,31 @@ async def on_startup():
         case_store.init_db()
     except Exception as e:
         print(f"[startup] 案件库初始化失败: {e}", flush=True)
+    # T4：就绪前恢复未完成发布事务（目录/注册表/数据库/指针），再审计活动包。
+    release_ready = False
+    try:
+        from app import yantai_release
+
+        recovered = yantai_release.recover_incomplete_transactions()
+        if recovered:
+            print(f"[startup] 发布事务恢复: {recovered}", flush=True)
+        findings = yantai_release.audit_active_releases()
+        if findings:
+            print(f"[startup] 活动版本完整性审计: {findings}", flush=True)
+        health_state = yantai_release.release_health()
+        release_ready = bool(health_state.get("ok"))
+        if not release_ready:
+            print(f"[startup] 版本未恢复，暂停播种与预热: {health_state}", flush=True)
+    except Exception as e:
+        # 恢复或审计失败不能当作健康：就绪检查保持 503，等待人工处理。
+        print(f"[startup] 发布事务恢复失败: {e}", flush=True)
+    if release_ready:
+        # 基准事件播种移出请求热路径：启动时同步一次，请求内只做 60 秒低频兜底。
+        try:
+            from app import yantai_api
+
+            yantai_api.seed_event_store(force=True)
+            yantai_api.warm_query_caches()
+        except Exception as e:
+            print(f"[startup] 事件库播种失败: {e}", flush=True)
     threading.Thread(target=_ensure_data, daemon=True).start()

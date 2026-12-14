@@ -1,0 +1,307 @@
+{
+  "run_id": null,
+  "states": [
+    "not_run",
+    "in_progress",
+    "passed",
+    "failed",
+    "blocked",
+    "not_applicable"
+  ],
+  "tasks": [
+    {
+      "id": "R00",
+      "name": "快照、隔离与原始证据",
+      "depends": [],
+      "required": [
+        "R00/manifest.json",
+        "R00/isolation.md",
+        "R00/baseline.json"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "F01",
+      "name": "损坏包恢复与就绪检查",
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "F01/before.log",
+        "F01/after.log",
+        "F01/recovery_matrix.json",
+        "F01/readiness.json"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "F02",
+      "name": "D01澄清与超时",
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "F02/dialog.jsonl",
+        "F02/tests.log"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "F03",
+      "name": "更正影响工具及I01",
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "F03/impact_actual.json",
+        "F03/impact_diff.json",
+        "F03/lineage.json",
+        "F03/tests.log"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "F04",
+      "name": "评分口径与留出集",
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "F04/protocol.json",
+        "F04/historical.json",
+        "F04/local_scores.jsonl",
+        "F04/holdout_summary.json"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "F05",
+      "name": "统一候选回归",
+      "depends": [
+        "F01",
+        "F02",
+        "F03",
+        "F04"
+      ],
+      "required": [
+        "F05/candidate.json",
+        "F05/regression.log",
+        "F05/exclusions.md",
+        "F05/rollback.json",
+        "F05/browser.log"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "F06",
+      "name": "云资源与版本核对",
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "F06/resource_status.json",
+        "F06/version_matrix.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "F07",
+      "name": "授权后云端复验",
+      "depends": [
+        "F02",
+        "F03",
+        "F04",
+        "F05",
+        "F06"
+      ],
+      "required": [
+        "F07/trace.jsonl",
+        "F07/results.jsonl",
+        "F07/metrics.json",
+        "F07/failures.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "F08",
+      "name": "可选事件触发",
+      "depends": [
+        "F03"
+      ],
+      "required": [
+        "F08/local.jsonl",
+        "F08/cloud_status.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "F09",
+      "name": "人工对照与成本",
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "F09/pilot_protocol.md",
+        "F09/pilot_status.json",
+        "F09/costs.json"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "F10",
+      "name": "数据发布条件",
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "F10/data_gates.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    },
+    {
+      "id": "R12",
+      "name": "证据复核及分层结论",
+      "depends": [
+        "R00"
+      ],
+      "required": [
+        "R12/acceptance.md",
+        "R12/deployment_diff.md",
+        "R12/competition.md"
+      ],
+      "status": "not_run",
+      "code": "not_run",
+      "offline": "not_run",
+      "cloud": "not_run",
+      "human": "not_run",
+      "production": "not_run",
+      "reason": null,
+      "blocked_by": [],
+      "evidence": [],
+      "commands": [],
+      "revision": null,
+      "next": null
+    }
+  ]
+}

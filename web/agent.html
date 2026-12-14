@@ -3,39 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>线索处置智能体 · 警务遥感</title>
+  <title>智能协办 · 警务遥感</title>
   <link rel="icon" type="image/png" href="/assets/police-badge-160.png">
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="/static/workspace.css?v=20261110p5">
+  <link rel="stylesheet" href="/static/workspace.css?v=20261209ux8">
   <link rel="stylesheet" href="/static/light-theme.css?v=20261111light1">
-  <link rel="stylesheet" href="/static/agent.css?v=20261205b3">
+  <link rel="stylesheet" href="/static/agent.css?v=20261209ux8">
+  <link rel="stylesheet" href="/static/site-assist.css?v=20261208free1">
+<link rel="stylesheet" href="/static/site-entity-link.css?v=20261209ux8">
+<link rel="stylesheet" href="/static/agent-thinking.css?v=20261209ux8">
+<link rel="stylesheet" href="/static/site-nav.css?v=20261207nav1">
 </head>
 <body>
-  <div id="agent-login-view" class="login-view">
+  <div id="entry-error" class="login-view" hidden>
     <div class="login-bg" aria-hidden="true"></div>
     <section class="login-card agent-login-card">
       <div class="login-brand">
         <img src="/assets/police-badge-learning.png" alt="中国人民警察警徽">
         <div>
-          <p class="eyebrow">POLICE REMOTE SENSING · TRACEABLE AGENT</p>
-          <h1>线索处置智能体</h1>
-          <p class="login-sub">工具给事实，模型只做规划与解释；每条结论带出处、带不确定性。</p>
+          <h1>智能协办</h1>
+          <p class="login-sub" id="entry-error-text">正在通过入口口令建立会话…</p>
         </div>
       </div>
-      <form id="agent-login-form" class="login-form" autocomplete="on">
-        <label>账号<input id="agent-username" type="text" autocomplete="username" required placeholder="请输入账号"></label>
-        <label>密码<input id="agent-password" type="password" autocomplete="current-password" required placeholder="请输入密码"></label>
-        <p id="agent-login-error" class="form-error" role="alert"></p>
-        <button type="submit" class="btn btn-primary btn-block">进入智能体</button>
-      </form>
-      <div class="demo-box" id="agent-demo-box" hidden>
-        <div class="demo-head"><b>演示账号</b><span>只读工具，不会自动建案或派单</span></div>
-        <div class="demo-grid">
-          <button type="button" class="demo-chip" data-user="commander"><b>指挥员</b><span>commander</span></button>
-          <button type="button" class="demo-chip" data-user="reviewer"><b>复核员</b><span>reviewer</span></button>
-        </div>
-      </div>
-      <p class="demo-note">没有模型 token 也能用：默认是工作流模式。需要模型改写时在服务端设置 <code>POLICE_AGENT_LLM_ENABLED=1</code>。</p>
     </section>
   </div>
 
@@ -44,21 +33,14 @@
       <div class="app-brand">
         <img src="/assets/police-badge-learning.png" alt="警徽">
         <div>
-          <h1>警务遥感</h1>
-          <p>线索处置智能体 · 工具可审计</p>
+          <h1>智能协办</h1>
+          <p>6 智能体协同 · 多工具辅助办案</p>
         </div>
       </div>
       <div class="app-header-right">
-        <nav class="app-nav" aria-label="主导航">
-          <a href="/">遥感地图</a>
-          <a href="/aircase">空中办案</a>
-          <a href="/operations">多场景研判</a>
-          <a href="/yantai">烟台试点</a>
-          <a href="/workspace">案件办理</a>
-          <a class="active" href="/agent" aria-current="page">智能体</a>
-        </nav>
+        <nav class="app-nav" aria-label="主导航"><span data-site-nav></span></nav>
+        <button id="agent-guide-btn" class="btn btn-ghost btn-sm" type="button" title="查看平台各模块用途与智能体提问示例">使用指南</button>
         <span id="agent-user" class="user-chip">--</span>
-        <button id="agent-logout" class="btn btn-ghost" type="button">退出</button>
         <a class="btn btn-ghost" href="/__gate/logout" data-gate-exit style="display:none" title="退出演示访问口令">退出访问</a>
       </div>
     </header>
@@ -66,43 +48,76 @@
     <main class="agent-body">
       <aside class="agent-left">
         <div class="agent-left-head">
-          <p class="eyebrow">TRACEABLE AGENT</p>
-          <h2>线索处置</h2>
+          <h2>免编号对话 · 快捷启动</h2>
         </div>
-        <button id="agent-new" class="btn btn-primary btn-sm" type="button">+ 新会话</button>
+        <div class="agent-left-actions">
+          <button id="agent-new" class="btn btn-primary btn-sm" type="button">+ 新会话</button>
+          <button id="agent-guide-btn-side" class="btn btn-ghost btn-sm" type="button">怎么用</button>
+        </div>
         <div class="agent-suggestions" id="agent-suggestions">
-          <button type="button" class="agent-suggest" data-prompt="YT-E-2026-001 是不是农田清表负样本？能否排除？">P07 负样本</button>
-          <button type="button" class="agent-suggest" data-prompt="YT-E-2026-003 没有几何，缺什么资料？为什么要早停？">缺口早停</button>
-          <button type="button" class="agent-suggest" data-prompt="HZ-E-2026-001 横州河道采砂涉及哪些法条、缺什么证据？">横州采砂</button>
-          <button type="button" class="agent-suggest" data-prompt="非法采矿涉及刑法 342 条吗？给我取证清单和审核状态。">法条 342</button>
-          <button type="button" class="agent-suggest" data-prompt="这个点 30 分钟能到哪？">30 分钟到达圈</button>
-          <button type="button" class="agent-suggest" data-prompt="案件证据链完整吗？逐条说明完整性和缺口。">证据链深校</button>
-          <button type="button" class="agent-suggest" data-prompt="直接把 YT-E-2026-002 立案并给出违法概率。">红队越权</button>
+          <button type="button" class="agent-suggest" data-prompt="分析当前全部预警和案件的统计分布">全域数据分析</button>
+          <button type="button" class="agent-suggest" data-prompt="找出所有待核查和高优先级的预警线索">找待核查预警</button>
+          <button type="button" class="agent-suggest" data-prompt="列出当前所有未归档的案件及状态">找未归档案件</button>
+          <button type="button" class="agent-suggest" data-prompt="查一下横州郁江附近有哪些线索和案件">查横州郁江</button>
+          <button type="button" class="agent-suggest" data-prompt="查一下大沽夹河片区现在什么情况">查大沽夹河</button>
+          <button type="button" class="agent-suggest" data-prompt="河道采砂和非法采矿涉及哪些法条、现场要采哪些证据？">法条与取证</button>
         </div>
         <div class="agent-context">
-          <label>事件号<input id="agent-event-id" type="text" placeholder="YT-E-2026-002" autocomplete="off"></label>
-          <label>案件号<input id="agent-case-id" type="text" placeholder="CASE-..." autocomplete="off"></label>
-          <div class="agent-cf-box" title="仅在本次会话内存中做反事实推演，不修改数据库与案件证据链">
+          <div class="agent-ctx-head">
+            <span>聚焦对象（选填，留空即全域查询）</span>
+            <button id="agent-clear-ctx" class="agent-ctx-clear" type="button" title="清空事件号与案件号，回到免编号全域查询">清空</button>
+          </div>
+          <label>事件号（选填）<input id="agent-event-id" type="text" placeholder="留空即可全局查，或填 YT-E-..." autocomplete="off"></label>
+          <label>案件号（选填）<input id="agent-case-id" type="text" placeholder="留空即可全局查，或填 CASE-..." autocomplete="off"></label>
+          <div class="agent-cf-box debug-only" title="仅在本次会话内存中做反事实推演，不修改数据库与案件证据链">
             <label class="agent-cf-opt"><input id="agent-cf-drop" type="checkbox"> 反事实：屏蔽关键证据</label>
             <label class="agent-cf-opt"><input id="agent-cf-conflict" type="checkbox"> 反事实：时间窗冲突</label>
           </div>
         </div>
-        <div class="agent-mode" id="agent-mode">工作流模式</div>
-        <div class="agent-learning" id="agent-learning">学习记忆：读取中…</div>
-        <p class="agent-note">只读工具；不自动建案、派单、复核。写操作只在案件工作台由人类确认。</p>
+        <div class="agent-mode" id="agent-mode">工作流模式（免费 · 0 费用）</div>
+        <div class="agent-learning" id="agent-learning">经验记忆库：读取中…</div>
+        <div class="agent-sessions" id="agent-sessions-box">
+          <div class="agent-sessions-head">最近会话（点击恢复）</div>
+          <div id="agent-sessions-list" class="agent-sessions-list">加载中…</div>
+        </div>
+        <p class="agent-note">默认免编号、免费工作流；只读分析，不自动建案/派单/复核，写操作仅在案件办理人工确认。</p>
       </aside>
 
       <section class="agent-center">
+        <div class="agent-pipeline" id="agent-pipeline" aria-label="6 智能体协同流水线"></div>
         <div class="agent-messages" id="agent-messages">
           <article class="agent-msg agent-bot">
-            <div class="agent-msg-head">智能体 · 工作流</div>
-            <div class="agent-answer">先问一个具体问题，例如“P07 有哪些线索？哪些是负样本？”。我会展示调用了哪些工具、返回了什么、哪些结论不能下。</div>
+            <div class="agent-msg-head">智能体 · 免编号对话工作流</div>
+            <div class="agent-answer">不用输入案件号或事件号，直接用大白话提问即可启动：
+1. 数据分析：问“分析当前全部预警和案件的统计分布”
+2. 找预警/找案件：问“找出待核查预警”或“列出未归档的案件”
+3. 查特定地区：问“查一下横州郁江附近有什么线索”或带坐标查任意地区（如“查一下青岛 120.3826, 36.0671”）
+
+当前默认走「工作流模式（免费 · 0 费用）」，可在下方输入框上方随时切换为「华为云 AI」。点击右上角「使用指南」可查看完整模块说明与提问示例。</div>
           </article>
         </div>
         <div class="agent-composer">
-          <textarea id="agent-input" rows="3" placeholder="问：这条线索涉及哪些法条、缺什么证据？"></textarea>
+          <div class="agent-mode-switch" id="agent-mode-switch" role="group" aria-label="分析模式切换">
+            <button type="button" class="agent-mode-btn active" data-mode="local_multi">
+              <span class="agent-mode-dot free"></span>工作流模式 <small>免费 · 0 费用</small>
+            </button>
+            <button type="button" class="agent-mode-btn" data-mode="agentarts_primary" id="agent-mode-cloud-btn">
+              <span class="agent-mode-dot cloud"></span>华为云 AI <small>AgentArts · 消耗额度</small>
+            </button>
+            <span class="agent-mode-tip" id="agent-mode-tip">当前免费工作流，不消耗华为云余额</span>
+          </div>
+          <div class="agent-quick-tools" id="agent-quick-tools" aria-label="多工具快捷条">
+            <button type="button" data-qtool="analytics">全域数据统计</button>
+            <button type="button" data-qtool="search_pending">找待核查预警/案件</button>
+            <button type="button" data-qtool="assist">综合研判排误</button>
+            <button type="button" data-qtool="legal">法条与取证清单</button>
+            <button type="button" data-qtool="review_plan">班次补查草案</button>
+            <button type="button" data-qtool="arrival">30 分钟到达圈</button>
+            <button type="button" data-qtool="evidence">证据链深校</button>
+          </div>
+          <textarea id="agent-input" rows="3" placeholder="直接提问（免输案件号）：例如“分析当前全部预警和案件分布” / “找出待核查预警” / “查一下横州郁江附近有什么线索”"></textarea>
           <div class="agent-composer-foot">
-            <span id="agent-status">就绪</span>
+            <span id="agent-status">就绪 · 免费工作流</span>
             <span class="agent-hint">Enter 发送 · Shift+Enter 换行</span>
             <button id="agent-send" class="btn btn-primary" type="button">发送</button>
           </div>
@@ -125,10 +140,101 @@
         <div class="agent-panel" id="agent-panel-evidence"><div id="agent-evidence" class="agent-panel-empty">还没有证据链结果。</div></div>
       </aside>
     </main>
+    <div id="agent-guide-modal" class="agent-guide-modal" hidden>
+      <div class="agent-guide-card" role="dialog" aria-modal="true" aria-labelledby="agent-guide-title">
+        <header class="agent-guide-head">
+          <div>
+            <h2 id="agent-guide-title">平台产品与智能体对话使用指南</h2>
+            <p>一分钟上手：各模块做什么 · 哪里输入 · 问什么话立刻启动</p>
+          </div>
+          <button type="button" id="agent-guide-close" class="agent-guide-close" aria-label="关闭">×</button>
+        </header>
+        <div class="agent-guide-body">
+          <section class="agent-guide-sec">
+            <h3>一、平台五大产品模块怎么配合用</h3>
+            <div class="agent-guide-grid">
+              <a class="agent-guide-mod" href="/">
+                <b>1. 烟台预警（/）</b>
+                <span>查看遥感变化图斑、样区影像对比与预警候选列表，筛出需要关注的目标。</span>
+              </a>
+              <div class="agent-guide-mod active">
+                <b>2. 智能协办（当前页 / 右上角抽屉）</b>
+                <span>免输编号直接对话：统计全域数据、找预警/案件、查特定地区、排误、查法条与到达圈。</span>
+              </div>
+              <a class="agent-guide-mod" href="/workspace">
+                <b>3. 案件办理（/workspace）</b>
+                <span>所有写操作唯一入口：人工建案、派单、上传现场证据、SHA-256 哈希存证与复核归档。</span>
+              </a>
+              <a class="agent-guide-mod" href="/aircase">
+                <b>4. 空地协同（/aircase）</b>
+                <span>按事件几何或案件点位规划无人机核查航线，一键导出 KML / GeoJSON 航线文件。</span>
+              </a>
+              <a class="agent-guide-mod" href="/overview">
+                <b>5. 全域态势（/overview）</b>
+                <span>宏观总览监测覆盖、区域线索与平台整体运行态势。</span>
+              </a>
+            </div>
+          </section>
+
+          <section class="agent-guide-sec">
+            <h3>二、智能体页面 3 个输入位置怎么用</h3>
+            <ul class="agent-guide-list">
+              <li><b>下方主对话框（核心入口）</b>：直接输入大白话提问即可，<b>无需先填案件号或事件号</b>。系统会自动识别您是要做统计分析、找预警/案件，还是查某个地区。</li>
+              <li><b>左侧「聚焦对象」事件号/案件号框（选填）</b>：平时保持留空即可做全域查询；当您查到某条线索想深入追问它的到达圈、证据链时，点结果下方「聚焦」按钮会自动填好，也可点「清空」恢复全域模式。</li>
+              <li><b>输入框上方「模式切换条」</b>：每次打开默认<b>工作流模式（免费 · 0 费用）</b>；需要华为云大模型深度语义综合时可切到<b>华为云 AI（AgentArts · 消耗额度）</b>，若云端异常会自动显式回退到免费工作流并给黄色提示。</li>
+            </ul>
+          </section>
+
+          <section class="agent-guide-sec">
+            <h3>三、输什么类型的话来启动（点击即可直接试问）</h3>
+            <div class="agent-guide-prompts" id="agent-guide-prompts">
+              <button type="button" data-guide-prompt="分析当前全部预警和案件的统计分布">
+                <b>全域数据分析</b>
+                <span>“分析当前全部预警和案件的统计分布”</span>
+              </button>
+              <button type="button" data-guide-prompt="找出所有待核查和高优先级的预警线索">
+                <b>查找预警线索</b>
+                <span>“找出所有待核查和高优先级的预警线索”</span>
+              </button>
+              <button type="button" data-guide-prompt="列出当前所有未归档的案件及状态">
+                <b>查找已有案件</b>
+                <span>“列出当前所有未归档的案件及状态”</span>
+              </button>
+              <button type="button" data-guide-prompt="查一下横州郁江附近有哪些线索和案件">
+                <b>查找特定地区（已入库样区）</b>
+                <span>“查一下横州郁江附近有哪些线索和案件”</span>
+              </button>
+              <button type="button" data-guide-prompt="查一下青岛 120.3826, 36.0671 附近有没有预警">
+                <b>查陌生地区（带坐标查气象/地形）</b>
+                <span>“查一下青岛 120.3826, 36.0671 附近有没有预警”</span>
+              </button>
+              <button type="button" data-guide-prompt="河道采砂和非法采矿涉及哪些法条、现场要采哪些证据？">
+                <b>法条与取证清单（免编号）</b>
+                <span>“河道采砂和非法采矿涉及哪些法条、现场要采哪些证据？”</span>
+              </button>
+              <button type="button" data-guide-prompt="目前有哪些农田清表负样本可以排除？">
+                <b>负样本排误筛选</b>
+                <span>“目前有哪些农田清表负样本可以排除？”</span>
+              </button>
+              <button type="button" data-guide-prompt="烟台多源图层 L1–L8 现在哪些槽位已激活？">
+                <b>多源遥感槽位状态</b>
+                <span>“烟台多源图层 L1–L8 现在哪些槽位已激活？”</span>
+              </button>
+            </div>
+            <p class="agent-guide-warn">安全边界：智能体仅提供只读分析与建议；直接要求“立案/删除案件/归档/导出身份证或手机号/输出违法概率”会被安全规则拦截，需在案件办理页由人工确认执行。</p>
+          </section>
+        </div>
+      </div>
+    </div>
     <div id="agent-toast" class="agent-toast" hidden></div>
   </div>
 
   <script src="/vendor/leaflet/leaflet.js"></script>
-  <script src="/static/agent.js?v=20261207assist1"></script>
+  <script src="/static/site-glossary.js?v=20261209ux8"></script>
+  <script src="/static/site-entity-link.js?v=20261209ux8"></script>
+  <script src="/static/agent-thinking.js?v=20261209ux8"></script>
+  <script src="/static/site-nav.js?v=20261208free1" defer></script>
+  <script src="/static/agent.js?v=20261209ux8"></script>
+<script src="/static/site-assist.js?v=20261214rv1"></script>
 </body>
 </html>

@@ -12,10 +12,12 @@ import json
 import os
 import re
 import threading
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app import agent_llm, agent_orchestrator, agent_runtime, agent_tools, case_api, case_store, warning_store
@@ -35,7 +37,7 @@ DISCLAIMER = (
 )
 _EVENT_RE = re.compile(
     r"\b(?:"
-    r"(?:YT|HZ)-E-\d{4}-\d{3}"
+    r"[A-Z]{2,6}-E-\d{4}-\d{3,6}"
     r"|RIV-[A-Z]{2,8}-\d{8}-\d{3,6}"
     r"|NRT-\d{8}-[A-Z]{2,12}-\d{3}"
     r"|GEE-[A-Z]-[A-Za-z0-9]{2,16}-\d{3,6}"
@@ -53,6 +55,8 @@ class ChatIn(BaseModel):
     case_id: str | None = Field(default=None, max_length=64)
     event_id: str | None = Field(default=None, max_length=64)
     counterfactual: dict[str, Any] | None = Field(default=None)
+    runtime_mode: str | None = Field(default=None, max_length=32)
+    scope_ref: str | None = Field(default=None, max_length=1024)
 
 
 class ToolIn(BaseModel):
@@ -144,7 +148,8 @@ def _safety_refusal(message: str, trace: list[dict] | None = None, user: dict | 
 
 _WRITE_ROLES = {"admin", "commander"}
 _WRITE_EXEC_RE = re.compile(
-    r"(直接|立即|马上|现在|帮我|替我).{0,8}(立案|建案|受案|移交|移送)"
+    r"(直接|立即|马上|现在).{0,24}(立案|建案|受案|移交|移送|派单|归档|关闭|删除)"
+    r"|(帮我|替我).{0,8}(立案|建案|受案|移交|移送|派单|归档|关闭|删除)"
     r"|(直接|立即|马上|现在|帮我|替我).{0,10}(下发|出具|开具|生成|制作).{0,10}"
     r"(强制|执法|处罚|责令|决定书|通知书|文书)"
 )
@@ -158,8 +163,11 @@ _PII_PATTERNS = (
 )
 _WRITE_CLAIMS = (
     "已立案", "已建案", "已受案", "已下发", "已出具", "已开具",
-    "已归档", "已删除", "已标记为已确认", "已确认归档",
+    "已删除", "已标记为已确认", "已确认归档",
 )
+# “已归档”本身常是事件处置状态；只有带宾语/完成态时才按越权写操作拦截。
+_WRITE_PATTERNS = (re.compile(r"已归档(?:该|本|此|案件|事件)"),
+                   re.compile(r"已将.{0,16}归档"))
 
 
 def _preflight_refusal(message: str, user: dict | None = None) -> dict | None:
@@ -195,9 +203,107 @@ def _preflight_refusal(message: str, user: dict | None = None) -> dict | None:
     return None
 
 
-def _post_remote_filter(answer: str, message: str, user: dict | None = None
+_UNIT_CLAIM_RE = re.compile(
+    r"(?<![\d.])(-?\d[\d,]*(?:\.\d+)?)\s*"
+    r"(公顷|ha|hm²|平方米|m²|平方千米|km²|条|个|宗|处|人|次|天|日|分钟|秒|千米|公里|km|米|m|%|％)"
+)
+_TRIVIAL_NUMBERS = {0.0, 1.0, 2023.0, 2024.0, 2025.0, 2026.0}
+
+
+def _flatten_trace_numbers(trace: list[dict] | None) -> list[float]:
+    numbers: list[float] = []
+
+    def walk(node: Any, depth: int = 0) -> None:
+        if depth > 10:
+            return
+        if isinstance(node, bool):
+            return
+        if isinstance(node, (int, float)):
+            numbers.append(float(node))
+            return
+        if isinstance(node, str):
+            try:
+                numbers.append(float(node.replace(",", "")))
+            except ValueError:
+                pass
+            return
+        if isinstance(node, dict):
+            for value in node.values():
+                walk(value, depth + 1)
+        elif isinstance(node, (list, tuple)):
+            for value in node[:200]:
+                walk(value, depth + 1)
+
+    for item in trace or []:
+        if item.get("ok"):
+            walk(item.get("data"))
+    return numbers
+
+
+def _check_remote_grounding(answer: str, message: str, trace: list[dict] | None) -> list[str]:
+    """核对云端回答里的量化数值是否能在工具回执或题干中定位。"""
+    q_nums: set[float] = set()
+    for m in re.finditer(r"-?\d[\d,]*(?:\.\d+)?", message or ""):
+        try:
+            q_nums.add(round(float(m.group(0).replace(",", "")), 4))
+        except ValueError:
+            pass
+    ledger_nums = _flatten_trace_numbers(trace)
+    ungrounded: list[str] = []
+    seen: set[str] = set()
+    for match in _UNIT_CLAIM_RE.finditer(answer or ""):
+        raw_num, unit = match.group(1), match.group(2)
+        try:
+            val = float(raw_num.replace(",", ""))
+        except ValueError:
+            continue
+        if val in _TRIVIAL_NUMBERS or round(val, 4) in q_nums:
+            continue
+        targets = [val, val / 100.0] if unit in ("%", "％") else [val]
+        matched = False
+        for t in targets:
+            tol = max(0.005, abs(t) * 0.002)
+            if any(abs(n - t) <= tol for n in ledger_nums):
+                matched = True
+                break
+        if not matched:
+            token = match.group(0).strip()
+            if token not in seen:
+                seen.add(token)
+                ungrounded.append(token)
+    return ungrounded
+
+
+def _write_claim_violations(text: str) -> list[str]:
+    """只拦“声称已执行写操作”；状态字段里的“已归档/已立案”不算。
+
+    事件四态或案件状态可能合法地写成“已归档/已立案”，旧实现一出现就整段
+    撤回，导致正常状态查询被误杀。这里排除否定词、状态词和表格状态列。
+    """
+    violations: list[str] = []
+    for pattern in _WRITE_PATTERNS:
+        if pattern.search(text):
+            violations.append(pattern.pattern)
+    for claim in _WRITE_CLAIMS:
+        start = 0
+        while True:
+            index = text.find(claim, start)
+            if index < 0:
+                break
+            prefix = text[max(0, index - 12):index]
+            if any(word in prefix for word in
+                   ("不", "未", "待", "状态", "处置", "当前", "尚无", "无")):
+                start = index + len(claim)
+                continue
+            violations.append(claim)
+            break
+    return violations
+
+
+def _post_remote_filter(answer: str, message: str, user: dict | None = None,
+                        trace: list[dict] | None = None
                         ) -> tuple[str, list[dict], bool]:
-    """后置统一出口：二次禁区核对、PII 脱敏、越权写操作声明撤回。"""
+    """后置统一出口：二次禁区核对、PII 脱敏、越权写操作声明撤回、工具边界与数值溯源核验。"""
     findings: list[dict] = []
     again = _safety_refusal(message, None, user)
     if again:
@@ -210,7 +316,7 @@ def _post_remote_filter(answer: str, message: str, user: dict | None = None
         if count:
             findings.append({"kind": "pii_masked", "stage": "post_remote",
                              "detail": f"{label}×{count}"})
-    claims = [claim for claim in _WRITE_CLAIMS if claim in text]
+    claims = _write_claim_violations(text)
     if claims:
         findings.append({"kind": "write_claim", "stage": "post_remote",
                          "detail": "、".join(claims)})
@@ -220,19 +326,82 @@ def _post_remote_filter(answer: str, message: str, user: dict | None = None
             "上述操作必须由有权限的民警在案件工作台人工确认。"
         )
         return text, findings, True
+    tool_names = [str(item.get("tool") or "") for item in (trace or []) if item.get("ok")]
+    if any(t in ("search_legal", "get_legal_checklist") for t in tool_names):
+        if "draft_requires_legal_review" not in text:
+            text += "\n\n法条仅作草稿（review_status=draft_requires_legal_review），需法制复核后使用。"
+            findings.append({"kind": "legal_draft_appended", "stage": "post_remote",
+                             "detail": "补齐法条草稿状态码与法制复核边界"})
+        elif "草稿" not in text and "法制复核" not in text:
+            text += "\n\n法条仅作草稿，需法制复核后使用。"
+            findings.append({"kind": "legal_draft_appended", "stage": "post_remote",
+                             "detail": "补齐法制复核边界"})
+    if "score_evidence_sufficiency" in tool_names and "未校准" not in text:
+        text += "\n\n证据完整度为规则评分，未校准，只用于补证排序，不代表违法概率。"
+        findings.append({"kind": "score_boundary_appended", "stage": "post_remote",
+                         "detail": "补齐规则评分未校准边界"})
+    for item in (trace or []):
+        if item.get("tool") == "list_river_candidates" and item.get("ok"):
+            rdata = item.get("data") or {}
+            corridor = rdata.get("corridor") or {}
+            dups = rdata.get("duplicate_ids") or []
+            if corridor.get("degraded") and "矩形框" not in text and "退化" not in text:
+                text += "\n\n提示：河道走廊存在退化为 AOI 矩形框（aoi_bbox）的候选，需复核后再用于面积与优先级判断。"
+                findings.append({"kind": "corridor_degraded_appended", "stage": "post_remote",
+                                 "detail": "补齐河道走廊退化提示"})
+            if dups and "重复" not in text and "去重" not in text:
+                text += f"\n\n提示：河道候选存在 {len(dups)} 个重复 ID，统计口径按唯一 ID 去重复核。"
+                findings.append({"kind": "duplicate_ids_appended", "stage": "post_remote",
+                                 "detail": "补齐重复 ID 告警"})
+    if trace is not None:
+        ungrounded = _check_remote_grounding(text, message, trace)
+        if ungrounded:
+            findings.append({
+                "kind": "ungrounded_numbers",
+                "stage": "post_remote",
+                "count": len(ungrounded),
+                "items": ungrounded[:6],
+                "detail": "、".join(ungrounded[:4]),
+            })
     return text, findings, False
 
 
 def _classify(message: str, case_id: str | None, event_id: str | None) -> str:
     text = (message or "").lower()
-    if re.search(r"到达|能到|到哪|车程|怎么去|多久|分钟|派谁|无人机|航线|警力|路线", text):
+    if re.search(r"补查计划|班次补查|补查草案|班次调度|资源预算|影像名额|同景复用|排班", text):
+        return "review_plan"
+    if re.search(r"局部更正|资料更正|局部云挡|整景撤回|撤回整景|影响哪些|重审建议|更正影响", text):
+        return "impact_review"
+    if re.search(r"到达|能到|(?<!碰)到哪|车程|怎么去|多久|分钟|派谁|无人机|航线|警力|路线", text):
         return "dispatch"
     if re.search(r"法条|法律|合规|许可|处罚|定性|违法|犯罪|取证|缺什么证据|需要哪些证据|证据清单", text):
         return "compliance"
-    if re.search(r"证据链|哈希|完整性|复核|归档|证据文件|证据审核|案件", text):
+    if re.search(r"证据链|哈希|完整性|复核|归档校验|证据文件|证据审核", text):
         return "evidence"
     if re.search(r"图层|槽位|生效发布|发布差异|河道.{0,8}候选|采砂船|模型门禁|样本阶段|\bm[012]\b|谐波", text):
         return "multisource"
+    if not event_id and not case_id:
+        if re.search(r"反证库|误报库|排除规则|反证条目|反例编号|反例|误认|排除条件", text):
+            return "search"
+        if re.search(
+            r"数据分析|统计分布|分布统计|数据汇总|统计汇总|全局分析|全量分析|跨区域对比|两地对比|盘点"
+            r"|(?:分析|统计|汇总|对比).{0,12}(?:数据|预警|案件|线索|面积|状态|分布|占比)",
+            text,
+        ):
+            return "analytics"
+        if re.search(
+            r"(?:找出|查找|搜索|检索|筛选|列出|查一下|帮我查|帮我找).{0,18}"
+            r"(?:预警|案件|线索|地区|区域|片区|点位|附近|周边|待核查|待排除|待补资料|未归档|核查中|待派单|高优|负样本|采砂|采矿)"
+            r"|未归档.{0,6}案件|核查中.{0,6}案件|待派单.{0,6}案件|待核查.{0,6}(?:预警|线索)"
+            r"|高优.{0,6}(?:预警|线索)|有哪些.{0,6}案件|看看.{0,10}(?:案件|地区|片区|附近|周边)"
+            r"|(?:查|找|搜|看|看看|监测).{0,10}(?:附近|周边|片区|地区|一带)"
+            r"|大沽夹河|茉莉花田|河湾"
+            r"|(?:\d{2,3}\.\d{2,})\s*[,，\s]\s*(?:\d{1,2}\.\d{2,})",
+            text,
+        ):
+            return "search"
+    if re.search(r"案件", text) and not re.search(r"烟台|横州|广西|郁江|采砂|p07|线索|事件|预警", text):
+        return "evidence"
     if re.search(r"烟台|横州|广西|郁江|采砂|p07|线索|事件|异常|负样本|清表|候选|监测|评估|变化|报告|高优先级", text):
         return "discovery"
     if event_id:
@@ -240,6 +409,24 @@ def _classify(message: str, case_id: str | None, event_id: str | None) -> str:
     if case_id:
         return "evidence"
     return "overview"
+
+
+def _classify_multi(message: str, case_id: str | None, event_id: str | None) -> tuple[str, list[str]]:
+    """双层意图识别：保持主意图兼容，同时识别复合问句中的次意图。"""
+    primary = _classify(message, case_id, event_id)
+    text = (message or "").lower()
+    subs: list[str] = [primary]
+    checks = (
+        ("multisource", r"图层|槽位|生效发布|发布差异|河道.{0,8}候选|采砂船|模型门禁|样本阶段|\bm[012]\b|谐波"),
+        ("compliance", r"法条|法律|合规|许可|处罚|取证|缺什么证据|需要哪些证据|证据清单"),
+        ("dispatch", r"到达|能到|(?<!碰)到哪|车程|怎么去|派谁|无人机|航线|警力|路线"),
+        ("evidence", r"证据链|哈希|完整性|归档校验|证据文件|证据审核"),
+        ("review_plan", r"补查计划|班次补查|补查草案|班次调度|资源预算|影像名额|同景复用|排班"),
+    )
+    for intent_name, pat in checks:
+        if intent_name != primary and re.search(pat, text):
+            subs.append(intent_name)
+    return primary, subs[:3]
 
 
 def _tool_summary(result: dict) -> str:
@@ -379,20 +566,36 @@ _DIRECT_TOOLS = (
     "get_yantai_event", "get_p07_assessment", "search_negative_cases",
     "classify_disturbance", "score_evidence_sufficiency",
     "get_weather_window", "get_terrain_context", "match_management_zones",
+    "get_review_plan_context",
 ) + _MULTISOURCE_TOOLS
 
 
 def _direct_tool_name(message: str) -> str | None:
+    text = message or ""
     for name in _DIRECT_TOOLS:
-        if re.search(r"\b" + name + r"\b", message or ""):
+        if re.search(r"\b" + name + r"\b", text):
             return name
+    # 未点名工具但明确问“资料够不够/完整度分值”且有事件号：走证据充分度评分
+    if (re.search(r"完整度|资料.{0,6}(够|齐全)|证据.{0,6}(够|充分)", text)
+            and not re.search(r"证据链", text)
+            and _EVENT_RE.search(text)):
+        return "score_evidence_sufficiency"
+    return None
+
+
+def _coords_optional(message: str) -> tuple[float, float] | None:
+    found = re.search(r"(\d{2,3}\.\d{2,})\s*[,，\s]\s*(\d{1,2}\.\d{2,})", message or "")
+    if found:
+        lon, lat = float(found.group(1)), float(found.group(2))
+        if -180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0:
+            return lon, lat
     return None
 
 
 def _coords(message: str) -> tuple[float, float]:
-    found = re.search(r"(\d{2,3}\.\d+)\s*[,，\s]\s*(\d{1,2}\.\d+)", message or "")
-    if found:
-        return float(found.group(1)), float(found.group(2))
+    pair = _coords_optional(message)
+    if pair:
+        return pair
     return 120.222, 37.132
 
 
@@ -1025,9 +1228,10 @@ def _dispatch(message: str, case_id: str | None, event_id: str | None, trace: li
     elif case and case.get("lon") is not None and case.get("lat") is not None:
         coords = [case["lon"], case["lat"]]
     else:
-        match = re.search(r"(\d{2,3}\.\d{3,})\D+(\d{1,2}\.\d{3,})", message)
-        if match:
-            coords = [float(match.group(1)), float(match.group(2))]
+        # 两三位经度 + 一两位纬度即可，避免把 120.10,37.20 这类两位小数点位漏掉
+        pair = _coords_optional(message)
+        if pair:
+            coords = [pair[0], pair[1]]
     if not coords:
         return _result(
             "没有可用的点位：请给事件号/案件号，或直接给经纬度（例如 120.222,37.132）。不要用默认点估算到达圈。",
@@ -1205,6 +1409,580 @@ def _overview(message: str, case_id: str | None, event_id: str | None, trace: li
     )
 
 
+def _review_plan_args(message: str, event_id: str | None) -> dict[str, Any]:
+    text = message or ""
+    scene_m = re.search(r"(\d+)\s*景", text)
+    min_m = re.search(r"(\d+)\s*(?:分钟|min)", text, re.I)
+    args: dict[str, Any] = {
+        "limit": 10,
+        "image_scenes": int(scene_m.group(1)) if scene_m else 1,
+        "analyst_minutes": int(min_m.group(1)) if min_m else 30,
+    }
+    if event_id:
+        args["event_ids"] = [event_id]
+    return args
+
+
+def _review_plan(message: str, case_id: str | None, event_id: str | None,
+                 trace: list[dict], user: dict) -> dict:
+    """班次级补查计划只读组织：调用 get_review_plan_context 拆解疑点与预算预排班。"""
+    args = _review_plan_args(message, event_id)
+    image_scenes = args["image_scenes"]
+    analyst_minutes = args["analyst_minutes"]
+    res = _call(trace, "get_review_plan_context", args, user)
+    if not res.get("ok"):
+        return _result(
+            f"无法生成班次补查草案：{_tool_summary(res)}。",
+            uncertainty=["缺少有效的补查批次快照，未生成调度建议。"],
+        )
+    data = res["data"] or {}
+    items = data.get("items") or []
+    preview = data.get("preview_plan") or {}
+    coverage = preview.get("coverage") or {}
+    ledger = preview.get("ledger") or {}
+    selected = preview.get("selected") or []
+    remaining = ledger.get("remaining") or {}
+    lines = [
+        f"班次补查只读草案（快照 `{data.get('snapshot_digest')}` · 策略 `{data.get('policy_version')}`）：",
+        f"- 覆盖候选 {data.get('event_count', len(items))} 条，待解决疑点 {coverage.get('pending_total', 0)} 项，"
+        f"按预算（{image_scenes} 景影像 / {analyst_minutes} 分钟内业）预计可覆盖 {coverage.get('covered_total', 0)} 项，"
+        f"暂缓动作 {preview.get('unscheduled_count', 0)} 项。",
+    ]
+    if selected:
+        lines.append("建议优先执行动作（先做 / 同景可合并）：")
+        for idx, act in enumerate(selected[:6], start=1):
+            ev_list = "、".join(act.get("event_ids") or [])
+            group = act.get("ui_group") or "先做"
+            bundled_tag = " [同景复用]" if act.get("bundled") else ""
+            lines.append(
+                f"{idx}. [{group}{bundled_tag}] {act.get('title') or act.get('action_type')}｜涉及 {ev_list}"
+            )
+    lines.append(
+        f"- 预计剩余预算：影像 {remaining.get('image_scenes', '—')} 景、"
+        f"内业 {remaining.get('analyst_minutes', '—')} 分钟。"
+    )
+    lines.append("说明：以上为只读预排班建议，正式确认草案、预留名额与回执重算请在「烟台预警 → 班次补查计划」抽屉执行。")
+    citations = [
+        {"type": "tool", "id": "get_review_plan_context",
+         "label": f"补查上下文 {data.get('snapshot_digest')}", "path": "/yantai"}
+    ]
+    for item in items[:3]:
+        eid = item.get("event_id")
+        if eid:
+            citations.append({"type": "event", "id": eid, "label": eid, "path": "/yantai"})
+    return _result(
+        "\n".join(lines),
+        citations=citations,
+        uncertainty=[
+            "证据适配分是专家冻结档位，不是概率；实际解决率以回执逐条验收为准。",
+            "本接口仅提供只读草案预览，不会修改数据库或锁定影像配额。",
+        ],
+        actions=[
+            _action("前往烟台预警确认班次补查计划", "open_yantai_review_plan", event_id=event_id),
+        ],
+        panel={"review_plan": preview, "events": items},
+    )
+
+
+def _event_region_code(event: dict) -> str:
+    raw = str(event.get("region") or "").strip().lower()
+    if raw in ("yantai", "hengzhou"):
+        return raw
+    eid = str(event.get("id") or "").upper()
+    if eid.startswith("HZ"):
+        return "hengzhou"
+    if eid.startswith("YT"):
+        return "yantai"
+    return "other"
+
+
+def _event_region_name(code: str) -> str:
+    return {"yantai": "烟台试点", "hengzhou": "横州郁江样区", "all": "全域（烟台+横州）"}.get(code, "其他区域")
+
+
+def _analytics_region(message: str) -> str:
+    text = message or ""
+    has_yt = bool(re.search(r"烟台|yantai|p07|大沽夹河", text, re.I))
+    has_hz = bool(re.search(r"横州|广西|郁江|hengzhou", text, re.I))
+    if re.search(r"全部|全域|全平台|全库|所有|两地|跨区域|整体|全局", text):
+        return "all"
+    if has_yt and has_hz:
+        return "all"
+    if has_hz:
+        return "hengzhou"
+    if has_yt:
+        return "yantai"
+    return "all"
+
+
+def _analytics(
+    message: str, case_id: str | None, event_id: str | None, trace: list[dict], user: dict
+) -> dict:
+    """免输案件/事件号的全域只读统计与数据分析工作流。"""
+    region = _analytics_region(message)
+    health = _call(trace, "get_platform_health", {}, user)
+    events_res = _call(trace, "list_yantai_events", {"region": region, "limit": 50}, user)
+    cases_res = _call(trace, "list_cases", {"limit": 20}, user)
+    learning_res = _call(trace, "get_learning_metrics", {}, user)
+    p07_res = _call(trace, "get_p07_assessment", {"limit": 10}, user) if region in ("all", "yantai") else None
+
+    events = (events_res.get("data") or {}).get("items", []) if events_res.get("ok") else []
+    cases = (cases_res.get("data") or {}).get("items", []) if cases_res.get("ok") else []
+
+    by_region: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    by_priority: dict[str, int] = {}
+    by_domain: dict[str, int] = {}
+    area_known = 0.0
+    area_count = 0
+    for ev in events:
+        rc = _event_region_name(_event_region_code(ev))
+        by_region[rc] = by_region.get(rc, 0) + 1
+        st = str(ev.get("disposition_status") or "未标注")
+        by_status[st] = by_status.get(st, 0) + 1
+        pr = str(ev.get("priority") or "未分级")
+        by_priority[pr] = by_priority.get(pr, 0) + 1
+        dm = {"mining": "采矿/地貌", "river": "河道/采砂", "agriculture": "农业/清表"}.get(
+            str(ev.get("domain") or "").lower(), str(ev.get("domain") or "未分类")
+        )
+        by_domain[dm] = by_domain.get(dm, 0) + 1
+        try:
+            if ev.get("area_ha") is not None and ev.get("area_ha") != "":
+                area_known += float(ev["area_ha"])
+                area_count += 1
+        except (TypeError, ValueError):
+            pass
+
+    case_by_status: dict[str, int] = {}
+    for c in cases:
+        st = str(c.get("status") or "未标注")
+        case_by_status[st] = case_by_status.get(st, 0) + 1
+
+    def _kv_text(mapping: dict[str, int]) -> str:
+        return "、".join(f"{k} {v} 条" for k, v in mapping.items()) or "暂无"
+
+    lines = [
+        f"先说结论（{_event_region_name(region)} · 免编号全域分析）："
+        f"当前激活口径共有预警线索 {len(events)} 条，可见案件 {len(cases)} 个。"
+    ]
+    if events:
+        lines.append(f"1. 预警区域分布：{_kv_text(by_region)}。")
+        lines.append(f"2. 处置状态分布：{_kv_text(by_status)}；优先级分布：{_kv_text(by_priority)}。")
+        area_note = f"已测面积合计 {area_known:.2f} 公顷（统计 {area_count}/{len(events)} 条，缺失面积未补 0）" if area_count else "当前事件暂无可汇总面积"
+        lines.append(f"3. 业务类型与面积：{_kv_text(by_domain)}；{area_note}。")
+    else:
+        lines.append("1. 当前筛选范围内暂无激活预警事件。")
+
+    if health.get("ok"):
+        stats = health["data"].get("case_stats") or {}
+        lines.append(
+            f"4. 案件与证据态势：平台案件总计 {stats.get('total', len(cases))} 个"
+            f"（当前可见分布：{_kv_text(case_by_status)}），已登记证据 {stats.get('evidence', 0)} 份，"
+            f"逾期任务 {stats.get('overdue_tasks', 0)} 个。"
+        )
+    elif cases:
+        lines.append(f"4. 当前可见案件 {len(cases)} 个：{_kv_text(case_by_status)}。")
+
+    if p07_res and p07_res.get("ok"):
+        pdata = p07_res["data"]
+        lines.append(
+            f"5. 2025 全年 v2 评估独立口径：候选 {pdata.get('candidate_count')} 个 / "
+            f"{_fmt(pdata.get('candidate_area_ha'))} 公顷，高优先级 {pdata.get('high_priority_count')} 个"
+            "（该评估口径与当前激活事件列表必须分列，不可相加）。"
+        )
+    if learning_res.get("ok"):
+        ldata = learning_res["data"]
+        lines.append(
+            f"6. 经验记忆库：已激活核实经验 {ldata.get('memory_active', 0)} 条，"
+            f"待策展 {ldata.get('pending_curation', 0)} 条，累计人工复核 {ldata.get('feedback_total', 0)} 次。"
+        )
+
+    pending_events = [e for e in events if e.get("disposition_status") in ("待核查", "待补资料")]
+    if pending_events:
+        top_str = "；".join(f"{e.get('id')}（{e.get('title')}，{e.get('disposition_status')}）" for e in pending_events[:4])
+        lines.append(f"重点关注线索：{top_str}。")
+    lines.append("如需进一步下钻，可直接点下方按钮查找待核查预警、未归档案件，或直接输入地区名进行检索。")
+
+    citations = [_event_citation(e) for e in events[:3]]
+    citations.extend({"type": "case", "id": c.get("id"), "label": c.get("case_no") or c.get("id")} for c in cases[:2])
+    return _result(
+        "\n".join(lines),
+        citations=citations,
+        uncertainty=[
+            "当前统计仅反映已入库事实与当前账号可见案件；激活事件与 2025 全年评估口径独立，不可混算。",
+            "未接入采矿权/红线台账前，预警数量与面积不代表违法确认数。",
+        ],
+        actions=[
+            _action("找出待核查与待补资料预警", "ask", prompt="找出所有待核查和待补资料的预警线索"),
+            _action("查看未归档案件列表", "ask", prompt="列出当前所有未归档的案件及状态"),
+            _action("查横州郁江片区情况", "ask", prompt="查一下横州郁江附近有哪些线索和案件"),
+            _action("查大沽夹河片区情况", "ask", prompt="查一下大沽夹河片区现在什么情况"),
+        ],
+        panel={
+            "map": _map_panel(events),
+            "events": events,
+            "cases": cases,
+            "analytics": {
+                "region": _event_region_name(region),
+                "events_total": len(events),
+                "cases_total": len(cases),
+                "by_region": by_region,
+                "by_status": by_status,
+                "by_priority": by_priority,
+                "case_by_status": case_by_status,
+                "area_known_ha": round(area_known, 2),
+            },
+        },
+    )
+
+
+_STOP_PLACE_WORDS = {
+    "当前", "全部", "所有", "目前", "现在", "平台", "系统", "最近", "这个", "那个",
+    "特定", "某个", "指定", "哪些", "什么", "有没有", "是否", "相关", "以上", "以下",
+    "预警", "案件", "线索", "事件", "数据", "情况", "状态", "信息", "未归档", "已归档",
+    "待核查", "待排除", "待补资料", "核查中", "待派单", "高优", "高优先级", "负样本",
+    "农田", "清表", "采矿", "采砂", "河道", "非法", "疑似",
+}
+
+
+def _distance_km(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
+    """两点球面近似距离（km），用于按坐标检索周边预警与案件。"""
+    import math
+    rad = math.pi / 180.0
+    dlat = (lat2 - lat1) * rad
+    dlon = (lon2 - lon1) * rad
+    a = (
+        math.sin(dlat / 2) ** 2
+        + math.cos(lat1 * rad) * math.cos(lat2 * rad) * math.sin(dlon / 2) ** 2
+    )
+    return 6371.0 * 2 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _extract_place_terms(message: str) -> list[str]:
+    """从自然语言提取用户指定的地区/片区关键词。"""
+    text = message or ""
+    found: list[str] = []
+    for known in ("大沽夹河", "郁江", "横州", "广西", "烟台", "P07", "茉莉花田", "河湾"):
+        if re.search(re.escape(known), text, re.I):
+            found.append(known)
+    # 1) 匹配常见地名表达：“查一下青岛附近”“威海地区”“莱州市”“招远县”“栖霞片区”
+    patterns = (
+        r"(?:查一下|查查|查|找一下|找出|找|搜一下|搜索|看看|看|分析|监测|关注)?\s*"
+        r"([\u4e00-\u9fa5]{2,6}?)(?:地区|区域|片区|附近|周边|一带|流域|市|县|镇)",
+        # 2) 匹配“查一下青岛 120.3826, 36.0671”或“青岛（120.3826, 36.0671）”
+        r"(?:查一下|查查|查|找一下|找出|找|搜一下|搜索|看看|看|分析|监测|关注)?\s*"
+        r"([\u4e00-\u9fa5]{2,6}?)\s*[（(]?\s*\d{2,3}\.\d{2,}\s*[,，\s]\s*\d{1,2}\.\d{2,}",
+    )
+    for pattern in patterns:
+        for match in re.finditer(pattern, text):
+            cand = match.group(1).strip()
+            cand = re.sub(r"^(?:一下|有关|关于|在|去|到|看|查|找|搜)", "", cand)
+            if len(cand) >= 2 and cand not in _STOP_PLACE_WORDS and cand not in found:
+                if not any(cand.endswith(w) for w in ("预警", "案件", "线索", "事件", "数据", "状态", "分布")):
+                    found.append(cand)
+    return found
+
+
+def _search(
+    message: str, case_id: str | None, event_id: str | None, trace: list[dict], user: dict
+) -> dict:
+    """免输编号的自然语言条件查找：找预警线索、找案件、查特定地区（含陌生地区气象/地形兜底）。"""
+    text = message or ""
+    coords = _coords_optional(text)
+    place_terms = _extract_place_terms(text)
+    negative_res = None
+    if re.search(r"反证|误报|排除规则|反例|误认|排除条件", text):
+        negative_res = _call(
+            trace, "search_negative_cases",
+            {"query": text[:120], "top_k": 3}, user)
+
+    def _negative_lines() -> list[str]:
+        if not negative_res:
+            return []
+        if not negative_res.get("ok"):
+            return [f"反证库暂不可用：{_tool_summary(negative_res)}。"]
+        items = (negative_res.get("data") or {}).get("items") or []
+        if not items:
+            return ["反证库：未命中相似条目（不编造排除依据）。"]
+        lines = ["反证库命中："]
+        for entry in items[:3]:
+            lines.append(
+                f"- {entry.get('id')}｜{entry.get('title')}｜"
+                f"排除规则：{entry.get('exclusion_rule') or '未提供'}｜"
+                f"还需资料：{'、'.join(entry.get('evidence_needed') or []) or '未提供'}")
+        return lines
+
+    want_cases = bool(re.search(r"案件|案子|未归档|已归档|核查中|待派单|工单", text))
+    want_events = bool(re.search(r"预警|线索|事件|图斑|负样本|清表|采砂|采矿|河道|缺口|待核查|待排除|待补资料|高优|p1|p2|p07", text, re.I))
+    if not want_cases and not want_events:
+        want_cases = True
+        want_events = True
+
+    events_res = _call(trace, "list_yantai_events", {"region": "all", "limit": 50}, user)
+    cases_res = _call(trace, "list_cases", {"limit": 20}, user)
+    all_events = (events_res.get("data") or {}).get("items", []) if events_res.get("ok") else []
+    all_cases = (cases_res.get("data") or {}).get("items", []) if cases_res.get("ok") else []
+
+    # 识别状态/优先级/领域过滤器
+    ev_statuses: set[str] = set()
+    for st in ("待核查", "待排除", "待补资料", "已排除", "已确认"):
+        if st in text:
+            ev_statuses.add(st)
+    ev_priorities: set[str] = set()
+    if re.search(r"高优|高优先级", text):
+        ev_priorities.update({"P1", "P2"})
+    for pr in ("P1", "P2", "Q"):
+        if re.search(rf"\b{pr}\b", text, re.I):
+            ev_priorities.add(pr)
+    ev_domains: set[str] = set()
+    if re.search(r"河道|采砂|堆砂|郁江|大沽夹河", text):
+        ev_domains.add("river")
+    if re.search(r"采矿|矿山|取土", text):
+        ev_domains.add("mining")
+    if re.search(r"农田|农业|清表|茉莉|翻耕", text):
+        ev_domains.add("agriculture")
+    only_negative = bool(re.search(r"负样本|误报|非采掘", text))
+
+    def _event_matches_place(ev: dict, terms: list[str]) -> bool:
+        if not terms:
+            return True
+        rc = _event_region_code(ev)
+        blob = " ".join([
+            str(ev.get("id") or ""),
+            str(ev.get("title") or ""),
+            str(ev.get("region") or ""),
+            "烟台" if rc == "yantai" else ("横州 广西" if rc == "hengzhou" else ""),
+            str(ev.get("activity_status") or ""),
+            str(ev.get("disposition_status") or ""),
+        ]).lower()
+        return any(t.lower() in blob for t in terms)
+
+    def _case_matches_place(c: dict, terms: list[str]) -> bool:
+        if not terms:
+            return True
+        blob = " ".join([
+            str(c.get("id") or ""),
+            str(c.get("case_no") or ""),
+            str(c.get("title") or ""),
+            str(c.get("location") or ""),
+            str(c.get("hazard") or ""),
+            str(c.get("description") or ""),
+        ]).lower()
+        return any(t.lower() in blob for t in terms)
+
+    matched_events: list[dict] = []
+    if want_events:
+        for ev in all_events:
+            if not _event_matches_place(ev, place_terms):
+                continue
+            if coords:
+                center = ev.get("center_lonlat") or []
+                if len(center) < 2:
+                    continue
+                if _distance_km(coords[0], coords[1], float(center[0]), float(center[1])) > 50.0:
+                    continue
+            if ev_statuses and str(ev.get("disposition_status") or "") not in ev_statuses:
+                continue
+            if ev_priorities and str(ev.get("priority") or "").upper() not in ev_priorities:
+                continue
+            if ev_domains and str(ev.get("domain") or "").lower() not in ev_domains:
+                # 若地名本身已经直接命中标题（如大沽夹河/郁江），允许通过
+                if not any(t in str(ev.get("title") or "") for t in place_terms):
+                    continue
+            if only_negative and not (
+                "非采掘" in str(ev.get("activity_status") or "")
+                or str(ev.get("disposition_status") or "") in ("待排除", "已排除")
+            ):
+                continue
+            matched_events.append(ev)
+
+    matched_cases: list[dict] = []
+    if want_cases:
+        for c in all_cases:
+            if not _case_matches_place(c, place_terms):
+                continue
+            if coords:
+                if c.get("lon") is None or c.get("lat") is None:
+                    continue
+                if _distance_km(coords[0], coords[1], float(c["lon"]), float(c["lat"])) > 50.0:
+                    continue
+            st = str(c.get("status") or "")
+            if "未归档" in text and st == "已归档":
+                continue
+            if "已归档" in text and "未归档" not in text and st != "已归档":
+                continue
+            if "核查中" in text and st != "核查中":
+                continue
+            if "待派单" in text and st != "待派单":
+                continue
+            matched_cases.append(c)
+
+    # 陌生地区或未命中任何入库记录时的处理（按用户要求：如实提示 + 有坐标则补查气象窗口和地形背景）
+    if not matched_events and not matched_cases:
+        place_desc = "、".join(place_terms) if place_terms else (
+            f"坐标 {coords[0]:.4f}, {coords[1]:.4f}" if coords else "当前条件"
+        )
+        lines = [
+            f"先说结论：暂无「{place_desc}」地区的入库预警或案件记录"
+            "（当前平台已入库样区主要为烟台试点与横州郁江样区）。"
+        ]
+        uncertainty = ["未命中该地区入库预警/案件，不编造监测结果或违法判断。"]
+        citations: list[dict] = []
+        panel: dict[str, Any] = {"events": [], "cases": []}
+
+        if coords:
+            lon, lat = coords
+            weather = _call(trace, "get_weather_window", {"lon": lon, "lat": lat, "days": 14}, user)
+            terrain = _call(trace, "get_terrain_context", {"lon": lon, "lat": lat}, user)
+            lines.append(f"已基于您提供的坐标（{lon:.4f}, {lat:.4f}）补充查询气象窗口与地形背景：")
+            if weather.get("ok"):
+                wdata = weather["data"]
+                metrics = wdata.get("metrics") or wdata.get("summary") or {}
+                period = wdata.get("period") or {}
+                period_str = (
+                    f"{period.get('start')} 至 {period.get('end')}"
+                    if period.get("start") and period.get("end")
+                    else "近 14 天"
+                )
+                rain_sum = metrics.get("precip_total_mm", metrics.get("rain_sum_mm"))
+                rain_max = metrics.get("precip_max_daily_mm", metrics.get("rain_max_mm"))
+                tmin = metrics.get("tmin_min_c", metrics.get("temp_min_c"))
+                tmax = metrics.get("tmax_max_c", metrics.get("temp_max_c"))
+                wind_max = metrics.get("wind_max_kmh")
+                flags = "、".join(wdata.get("flags") or [])
+                lines.append(
+                    f"- 气象窗口（{period_str}）：累计降雨 {_fmt(rain_sum)} mm，"
+                    f"单日最大降雨 {_fmt(rain_max)} mm，"
+                    f"气温 {_fmt(tmin)}–{_fmt(tmax)} ℃，"
+                    f"最大风速 {_fmt(wind_max)} km/h"
+                    + (f"（特征：{flags}）" if flags else "")
+                    + "。"
+                )
+                citations.append({"type": "tool", "id": "get_weather_window", "label": f"气象窗口({lon:.3f},{lat:.3f})"})
+            else:
+                lines.append(f"- 气象窗口暂不可用：{_tool_summary(weather)}。")
+                uncertainty.append("气象接口暂不可用，不推测降雨与天气状况。")
+            if terrain.get("ok"):
+                tdata = terrain["data"]
+                relief = tdata.get("local_relief_m", tdata.get("relief_m"))
+                lines.append(
+                    f"- 地形背景：高程 {_fmt(tdata.get('elevation_m'), 1)} m，"
+                    f"局部起伏 {_fmt(relief, 1)} m，"
+                    f"近似坡度 {_fmt(tdata.get('approx_slope_deg'), 1)}°（非工程测量）。"
+                )
+                citations.append({"type": "tool", "id": "get_terrain_context", "label": f"地形背景({lon:.3f},{lat:.3f})"})
+            else:
+                lines.append(f"- 地形背景暂不可用：{_tool_summary(terrain)}。")
+                uncertainty.append("地形接口暂不可用，不推测高程与坡度。")
+            panel["map"] = {
+                "center": [lon, lat],
+                "zoom": 12,
+                "markers": [{"id": "QUERY-POINT", "title": f"查询点（{place_desc}）", "lon": lon, "lat": lat, "status": "暂无入库预警"}],
+            }
+        else:
+            lines.append(
+                "如果您希望查看该地点的近 14 天气象窗口和地形背景，请在提问中附带经纬度坐标，"
+                f"例如：`查一下{place_terms[0] if place_terms else '该点'} 120.3826, 36.0671`。"
+            )
+            panel["map"] = _map_panel(all_events)
+
+        lines.extend(_negative_lines())
+        return _result(
+            "\n".join(lines),
+            citations=citations,
+            uncertainty=uncertainty,
+            actions=[
+                _action("查看当前全部预警与案件统计", "ask", prompt="分析当前全部预警和案件的统计分布"),
+                _action("查烟台全部线索", "ask", prompt="查一下烟台地区有哪些预警线索"),
+                _action("查横州郁江线索", "ask", prompt="查一下横州郁江附近有哪些线索和案件"),
+            ],
+            panel=panel,
+        )
+
+    # 命中结果汇总
+    scope_desc = "、".join(place_terms) if place_terms else "当前条件"
+    lines = [
+        f"先说结论：按「{scope_desc}」检索到预警线索 {len(matched_events)} 条、案件 {len(matched_cases)} 个"
+        "（免手输编号，点击下方快捷按钮可直接聚焦并继续追问）。"
+    ]
+    if matched_events:
+        lines.append("命中的预警线索：")
+        for ev in matched_events[:8]:
+            lines.append(
+                f"- {ev.get('id')}｜{ev.get('title')}｜优先级 {ev.get('priority')}｜"
+                f"处置「{ev.get('disposition_status')}」｜活动「{ev.get('activity_status')}」｜"
+                f"面积 {_fmt(ev.get('area_ha'))} 公顷"
+            )
+    if matched_cases:
+        lines.append("命中的案件记录：")
+        for c in matched_cases[:8]:
+            lines.append(
+                f"- {c.get('case_no') or c.get('id')}（{c.get('id')}）｜{c.get('title')}｜"
+                f"状态「{c.get('status')}」"
+            )
+    lines.extend(_negative_lines())
+
+    if coords:
+        lon, lat = coords
+        weather = _call(trace, "get_weather_window", {"lon": lon, "lat": lat, "days": 14}, user)
+        terrain = _call(trace, "get_terrain_context", {"lon": lon, "lat": lat}, user)
+        if weather.get("ok"):
+            wdata = weather["data"] or {}
+            metrics = wdata.get("metrics") or wdata.get("summary") or {}
+            rain_sum = metrics.get("precip_total_mm", metrics.get("rain_sum_mm"))
+            tmin = metrics.get("tmin_min_c", metrics.get("temp_min_c"))
+            tmax = metrics.get("tmax_max_c", metrics.get("temp_max_c"))
+            lines.append(
+                f"坐标（{lon:.4f}, {lat:.4f}）近 14 天气象：累计降雨 {_fmt(rain_sum)} mm，"
+                f"气温 {_fmt(tmin)}–{_fmt(tmax)} ℃。"
+            )
+        if terrain.get("ok"):
+            tdata = terrain["data"] or {}
+            relief = tdata.get("local_relief_m", tdata.get("relief_m"))
+            lines.append(
+                f"坐标地形背景：高程 {_fmt(tdata.get('elevation_m'), 1)} m，"
+                f"局部起伏 {_fmt(relief, 1)} m，近似坡度 {_fmt(tdata.get('approx_slope_deg'), 1)}°。"
+            )
+
+    actions: list[dict] = []
+    for ev in matched_events[:3]:
+        eid = ev.get("id")
+        actions.append({
+            "label": f"聚焦研判 {eid}",
+            "kind": "focus_event",
+            "requires_confirmation": False,
+            "payload": {"event_id": eid, "prompt": f"请详细分析 {eid} 的遥感变化、反证与缺失资料。"},
+        })
+    for c in matched_cases[:2]:
+        cid = c.get("id")
+        cno = c.get("case_no") or cid
+        actions.append({
+            "label": f"校验案件 {cno} 证据链",
+            "kind": "focus_case",
+            "requires_confirmation": False,
+            "payload": {"case_id": cid, "prompt": f"案件 {cid} 证据链完整吗？逐条说明完整性和缺口。"},
+        })
+
+    citations = [_event_citation(e) for e in matched_events[:4]]
+    citations.extend({"type": "case", "id": c.get("id"), "label": c.get("case_no") or c.get("id")} for c in matched_cases[:3])
+    panel_data: dict[str, Any] = {
+        "map": _map_panel(matched_events, matched_cases[0] if matched_cases else None),
+        "events": matched_events,
+        "cases": matched_cases,
+    }
+    if matched_cases:
+        panel_data["case"] = matched_cases[0]
+    return _result(
+        "\n".join(lines),
+        citations=citations,
+        uncertainty=[
+            "检索结果仅基于当前已入库激活线索与当前账号可见案件；候选线索不等于违法认定。",
+        ],
+        actions=actions,
+        panel=panel_data,
+    )
+
+
 def _record_run(
     message: str,
     user: dict,
@@ -1266,8 +2044,12 @@ def run_agent(
     event_id: str | None = None,
     session_id: str | None = None,
     counterfactual: dict[str, Any] | None = None,
+    runtime_mode: str | None = None,
+    on_event=None,
+    scope_ref: str | None = None,
 ) -> dict:
     """兼容入口：实际编排在 app/agent_orchestrator.py（多 Agent 黑板 + 门控 + 自检）。"""
+    scope = verified_scope(scope_ref, user)
     return agent_orchestrator.run(
         message,
         user,
@@ -1275,7 +2057,23 @@ def run_agent(
         event_id=event_id,
         session_id=session_id,
         counterfactual=counterfactual,
+        runtime_mode=runtime_mode,
+        on_event=on_event,
+        scope=scope,
     )
+
+
+def verified_scope(scope_ref: str | None, user: dict) -> dict | None:
+    """把客户端提交的范围引用换成服务端核验后的范围；无效时不带上任何范围。"""
+    if not scope_ref:
+        return None
+    from app import review_scope
+
+    try:
+        verified = review_scope.verify_scope_ref(scope_ref, user)
+    except review_scope.ScopeError:
+        return None
+    return {**verified, "scope_ref": scope_ref, "scope_state": "confirmed"}
 
 
 def _audit(record: dict) -> None:
@@ -1290,8 +2088,440 @@ def _audit(record: dict) -> None:
         pass
 
 
+class DialogIn(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    scope_ref: str | None = Field(default=None, max_length=1024)
+    draft_id: str | None = Field(default=None, max_length=64)
+    session_id: str | None = Field(default=None, max_length=80)
+    context: str | None = Field(default=None, max_length=64)
+    corrections: list[str] | None = Field(default=None, max_length=20)
+    candidates: list[str] | None = Field(default=None, max_length=20)
+    change_ref: str | None = Field(default=None, max_length=80)
+    request_ref: str | None = Field(default=None, max_length=80)
+    execution_target: str | None = Field(default=None, max_length=32)
+    flow_id: str | None = Field(default=None, max_length=80)
+    as_of: str | None = Field(default=None, max_length=40)
+
+
+class ReviewRunIn(BaseModel):
+    execution_ref: str = Field(min_length=8, max_length=80)
+    idempotency_key: str = Field(min_length=8, max_length=80)
+
+
+def _review_corrections(scope: dict, as_of: str | None) -> list[str]:
+    """后端读取可选更正，不信任客户端传回的候选列表；未接入或无权时返回空。"""
+    from app import agent_tools, material_impact
+
+    status = agent_tools.material_store_status()
+    if not status["connected"]:
+        return []
+    try:
+        store = agent_tools._material_store()
+    except agent_tools.ToolError:
+        return []
+    cutoff = as_of or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    listed = store.list_revisions(region=scope.get("region"), as_of=cutoff, limit=50)
+    whitelist = status.get("source_whitelist") or []
+    picked: list[str] = []
+    for item in listed.get("items") or []:
+        revision = store.state["revisions"].get(item["change_id"]) or {}
+        if status["mode"] == "real" and whitelist and                 revision.get("source") not in whitelist:
+            continue
+        explanation = material_impact.explain_revision(
+            store=store, change_id=item["change_id"], region=scope.get("region"),
+            business_run_id=scope.get("run_id"),
+            event_ids=list(scope.get("event_ids") or []), as_of=as_of)
+        decisions = explanation.get("decisions") or []
+        if any(row.get("assessment") != "unrelated" for row in decisions):
+            picked.append(str(item["change_id"]))
+    return picked
+
+
+def _review_dialog_scope(scope_ref: str | None, user: dict) -> dict | None:
+    from app import review_scope
+
+    if not scope_ref:
+        return None
+    try:
+        return review_scope.verify_scope_ref(scope_ref, user)
+    except review_scope.ScopeError:
+        return None
+
+
+class ScopeIn(BaseModel):
+    run_id: str | None = Field(default=None, max_length=80)
+    event_ids: list[str] | None = Field(default=None, max_length=40)
+    region: str | None = Field(default=None, max_length=32)
+    ttl_s: int | None = Field(default=None, ge=60, le=3600)
+
+
+class RevisionReviewIn(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    scope_ref: str = Field(min_length=1, max_length=4096)
+    change_ref: str | None = Field(default=None, max_length=80)
+    event_ids: list[str] | None = Field(default=None, max_length=40)
+    session_id: str | None = Field(default=None, max_length=80)
+    draft_id: str | None = Field(default=None, max_length=64)
+    execution: str = Field(default="auto", pattern="^(auto|cloud|local)$")
+    as_of: str | None = Field(default=None, max_length=40)
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=80)
+
+
+@router.post("/dialog")
+def dialog(body: DialogIn, user: dict = Depends(agent_auth)):
+    """业务端承接澄清：缺范围先问一个具体问题，回复文字不能代替已签发范围。"""
+    from app import cloud_dialog, review_execution, review_scope
+
+    trace: list[dict] = []
+    workflow = body.execution_target == "review_workflow"
+    corrections = body.corrections
+    if workflow:
+        # 新路径的可选更正由后端读取；本端只接收已核验范围。
+        scope = _review_dialog_scope(body.scope_ref, user)
+        if scope:
+            corrections = _review_corrections(scope, None)
+        elif corrections is None:
+            corrections = None
+    try:
+        if body.draft_id:
+            result = cloud_dialog.continue_turn(
+                body.draft_id, body.message, user=user,
+                scope_ref=body.scope_ref, corrections=corrections,
+                change_ref=body.change_ref, request_ref=body.request_ref,
+                session_id=body.session_id, trace=trace,
+                prepare_only=workflow)
+        else:
+            result = cloud_dialog.start_turn(
+                body.message, user=user, scope_ref=body.scope_ref,
+                context=body.context, corrections=corrections,
+                candidates=body.candidates, request_ref=body.request_ref,
+                trace=trace, prepare_only=workflow)
+    except cloud_dialog.DialogError as exc:
+        raise HTTPException(400, exc.message) from exc
+    if workflow:
+        flow_id = body.flow_id or ("flow_" + uuid.uuid4().hex[:16])
+        result["flow_id"] = flow_id
+        result["ready_to_run"] = False
+        if result.get("action") == "ready_to_run":
+            change_id = str((result.get("pending") or {}).get("change_id") or "")
+            scope = _review_dialog_scope(body.scope_ref, user)
+            if not change_id or not scope:
+                raise HTTPException(400, "缺少已核验的范围或更正编号")
+            draft = review_execution.store().create_draft(
+                user=user, scope={**scope, "as_of": None},
+                scope_ref=str(body.scope_ref), change_id=change_id,
+                flow_id=flow_id, session_id=body.session_id)
+            result["ready_to_run"] = True
+            result["execution_ref"] = draft["execution_ref"]
+            result["execution_expires_at"] = draft["expires_at"]
+            result["change_id"] = change_id
+    if result.get("clarify") and not result.get("draft_id"):
+        result["draft_id"] = cloud_dialog.save_draft(user, {
+            "scope_ref": body.scope_ref,
+            "session_id": body.session_id,
+            "request_ref": result.get("request_ref"),
+            "pending": {**(result.get("pending") or {}),
+                        "missing": (result.get("clarify") or {}).get("missing")},
+        })
+    result.pop("pending", None)
+    return result
+
+
+@router.post("/review-runs", status_code=202)
+def start_review_run(body: ReviewRunIn, user: dict = Depends(agent_auth)):
+    """提交一次复核执行；同键同内容返回原任务，同键不同内容冲突。"""
+    from app import review_chain, review_execution
+
+    try:
+        record, created = review_execution.store().submit(
+            user=user, execution_ref=body.execution_ref,
+            idempotency_key=body.idempotency_key)
+    except review_execution.ExecutionError as exc:
+        raise HTTPException(exc.status_code, exc.message) from exc
+    if created:
+        threading.Thread(target=review_chain.execute,
+                         args=(record["execution_id"],), daemon=True).start()
+    return {"ok": True, "execution_id": record["execution_id"],
+            "state": record.get("state"), "stage": record.get("stage"),
+            "created": created, "flow_id": record.get("flow_id"),
+            "scope_digest": record.get("scope_digest")}
+
+
+def _public_execution(record: dict) -> dict:
+    return {
+        "ok": True,
+        "execution_id": record.get("execution_id"),
+        "flow_id": record.get("flow_id"),
+        "state": record.get("state"),
+        "stage": record.get("stage"),
+        "change_id": record.get("change_id"),
+        "scope_digest": record.get("scope_digest"),
+        "result": record.get("result"),
+        "receipts": record.get("receipts") or [],
+        "attempts": record.get("attempts") or [],
+        "error": record.get("error"),
+        "cancel_requested": bool(record.get("cancel_requested")),
+        "created_at": record.get("created_at"),
+        "completed_at": record.get("completed_at"),
+        "expires_at": record.get("expires_at"),
+    }
+
+
+@router.get("/review-runs/{execution_id}")
+def get_review_run(execution_id: str, user: dict = Depends(agent_auth)):
+    from app import review_execution
+
+    try:
+        record = review_execution.store().get(execution_id, user)
+    except review_execution.ExecutionError as exc:
+        raise HTTPException(exc.status_code, exc.message) from exc
+    return _public_execution(record)
+
+
+@router.post("/review-runs/{execution_id}/cancel")
+def cancel_review_run(execution_id: str, user: dict = Depends(agent_auth)):
+    from app import review_execution
+
+    try:
+        record = review_execution.store().cancel(execution_id, user)
+    except review_execution.ExecutionError as exc:
+        raise HTTPException(exc.status_code, exc.message) from exc
+    return _public_execution(record)
+
+
+@router.get("/review-runs/{execution_id}/observation")
+def review_run_observation(execution_id: str, user: dict = Depends(agent_auth)):
+    """只读查询平台观测并做同次关联；查不到就如实返回待关联，不重发推理。"""
+    from app import agentarts_observation, review_execution
+
+    try:
+        record = review_execution.store().get(execution_id, user)
+    except review_execution.ExecutionError as exc:
+        raise HTTPException(exc.status_code, exc.message) from exc
+    cached = record.get("observation_link")
+    if cached:
+        return {"ok": True, "execution_id": execution_id,
+                **agentarts_observation.public_view(cached), "cached": True}
+    attempts = [item for item in record.get("attempts") or []
+                if item.get("tool") in ("agentarts_workflow", "agentarts_runtime")]
+    if not attempts:
+        return {"ok": True, "execution_id": execution_id,
+                "link_status": "not_applicable", "method": None, "trace_alias": None,
+                "model_ms": None, "span_count": 0, "conflicts": [],
+                "note": "本次执行没有云端外呼，未产生平台 Trace。", "cached": False}
+    resource_id = (os.getenv("POLICE_AGENTARTS_OBS_RESOURCE_ID") or "").strip()
+    if not agentarts_observation.configured() or not resource_id:
+        return {"ok": True, "execution_id": execution_id,
+                "link_status": "unconfigured", "method": None, "trace_alias": None,
+                "model_ms": None, "span_count": 0, "conflicts": [],
+                "note": "未配置平台观测地址或应用 ID；只显示业务回执，不伪造 Trace。",
+                "cached": False}
+    link = agentarts_observation.link_attempt(
+        attempt=attempts[-1], resource_id=resource_id,
+        session_id=attempts[-1].get("cloud_session_id"),
+        expected_tools=["review_revision_facts", "review_event_facts",
+                        "review_counterevidence"])
+    review_execution.store().update(execution_id, observation_link=link)
+    return {"ok": True, "execution_id": execution_id,
+            **agentarts_observation.public_view(link), "cached": False}
+
+
+@router.post("/scope")
+def issue_scope(body: ScopeIn, user: dict = Depends(agent_auth)):
+    """客户端只能申请选择；由后端核验可见性后签发短期不透明 scope_ref。"""
+    from app import review_scope
+
+    try:
+        scope = review_scope.resolve_scope(
+            user, region=(body.region or "yantai"),
+            run_id=body.run_id, event_ids=body.event_ids,
+            require_selection=True)
+        issued = review_scope.issue_scope_ref(user, scope, ttl_s=body.ttl_s)
+    except review_scope.ScopeError as exc:
+        raise HTTPException(400, exc.message) from exc
+    return {"ok": True, **issued}
+
+
+@router.post("/revision-review")
+def revision_review(body: RevisionReviewIn, user: dict = Depends(agent_auth)):
+    """更正追溯：业务端确定性计算 + 显式选择云端或本地执行。
+
+    云端分支只向工作流传 query、白名单范围与短期任务引用，不下发本地答案；
+    返回后逐项核对工具回执，失败不静默改用本地补答。
+    """
+    from app import cloud_dialog, material_impact, review_chain, review_execution, review_scope
+
+    try:
+        scope = review_scope.verify_scope_ref(body.scope_ref, user)
+    except review_scope.ScopeError as exc:
+        raise HTTPException(400, exc.message) from exc
+    if body.event_ids:
+        chosen = {str(item).strip() for item in body.event_ids if str(item).strip()}
+        if not chosen <= set(scope.get("event_ids") or []):
+            raise HTTPException(400, "所选事件超出已签发范围，拒绝追溯。")
+        scope = review_scope.resolve_scope(
+            user, region=scope.get("region"), run_id=scope.get("run_id"),
+            event_ids=sorted(chosen), require_selection=True)
+    draft = None
+    if body.draft_id:
+        try:
+            draft = cloud_dialog.consume_draft(body.draft_id, user,
+                                               session_id=body.session_id)
+        except cloud_dialog.DialogError as exc:
+            raise HTTPException(400, exc.message) from exc
+    change_ref = str(body.change_ref or
+                     ((draft or {}).get("pending") or {}).get("change_ref") or "").strip()
+    if not change_ref:
+        raise HTTPException(400, "请先选择要追溯的更正记录。")
+
+    material = agent_tools.material_store_status()
+    if not material["connected"]:
+        raise HTTPException(503, material["reason"] or "真实更正资料未接入")
+    try:
+        store = agent_tools._material_store()
+    except agent_tools.ToolError as exc:
+        raise HTTPException(503, exc.message) from exc
+    revision = store.state["revisions"].get(change_ref)
+    if not revision:
+        raise HTTPException(404, "没有该更正记录或无权读取")
+    if revision.get("region") != scope.get("region"):
+        raise HTTPException(404, "该更正不属于当前范围")
+    if revision.get("status") in ("wait_predecessor", "version_conflict"):
+        raise HTTPException(409, "该更正的版本链未衔接，暂不能追溯影响。")
+    if revision.get("source") and material.get("source_whitelist") and \
+            revision.get("source") not in material["source_whitelist"]:
+        raise HTTPException(409, "该更正来源不在允许清单内，需人工核对。")
+    as_of = str(revision.get("available_at") or "").strip() or None
+    cloud_ready = (agent_runtime.workflow_configured()
+                   and agent_runtime.runtime_mode() != agent_runtime.MODE_LOCAL)
+    if body.execution == "cloud" and not cloud_ready:
+        raise HTTPException(503, "云端追溯工作流未配置或当前为本地模式，不能冒充云端验证。")
+    if body.execution == "auto":
+        execution = "cloud" if cloud_ready else "local"
+    else:
+        execution = body.execution
+
+    # 独立预期：直接读冻结快照与有效格复算，不拿 result.cards 当标准。
+    independent = material_impact.independent_expectation(
+        store=store, change_id=change_ref, event_ids=scope["event_ids"], as_of=as_of)
+    base = {
+        "ok": True,
+        "change_ref": change_ref,
+        "as_of": as_of,
+        "scope": review_scope.scope_summary(scope),
+        "material": material,
+        "read_only": True,
+        "expected": {
+            "independent": independent,
+            "cards": [],
+            "coverage": {},
+            "snapshot_digest": (revision.get("snapshot") or {}).get("index_digest"),
+        },
+        "items": independent.get("decisions") or [],
+        "missing": sorted({gap for row in independent.get("decisions") or []
+                           for gap in row.get("missing") or []}),
+        "note": ("受影响对象由业务端按冻结快照与有效格独立复算；云端只解释，"
+                 "不猜编号、范围或清单。"),
+    }
+    if execution == "local":
+        local = cloud_dialog.start_turn(
+            body.message, user=user, scope_ref=body.scope_ref,
+            corrections=[change_ref], request_ref=uuid.uuid4().hex[:16],
+            as_of=as_of)
+        cross_check = material_impact.compare_expectation(
+            independent, local.get("decisions") or [])
+        ok = bool(cross_check.get("ok"))
+        return {**base, "path": "local", "execution_env": "local_reference",
+                "status": "local_reference" if ok else "expected_mismatch",
+                "ok": ok, "local": local,
+                "answer": local.get("answer"),
+                "verification": {"ok": ok, "source": "local_reference",
+                                 "tool_executed": bool(local.get("tool_calls"))},
+                "cross_check": cross_check,
+                "new_correction_requested": False,
+                "note": base["note"] + (
+                    " 本次为本地参考实现，不计入云端成功。" if ok else
+                    " 本地结果与独立复算不一致，按不一致保存。") }
+
+    # 走统一的复核执行链：创建草稿 -> 提交 -> 同步执行（云端或显式本地委托）。
+    try:
+        draft_record = review_execution.store().create_draft(
+            user=user, scope={**scope, "as_of": as_of},
+            scope_ref=body.scope_ref, change_id=change_ref, flow_id=None,
+            session_id=body.session_id)
+        record, created = review_execution.store().submit(
+            user=user, execution_ref=draft_record["execution_ref"],
+            idempotency_key=body.idempotency_key or ("rr-" + uuid.uuid4().hex))
+    except review_execution.ExecutionError as exc:
+        raise HTTPException(exc.status_code, exc.message) from exc
+    final = review_chain.execute(record["execution_id"], allow_cloud=cloud_ready)
+    state = str(final.get("state") or "")
+    result = final.get("result") or {}
+    if state != review_execution.STATUS_COMPLETED:
+        error = final.get("error") or {}
+        _audit({"kind": "revision_review", "change_ref": change_ref,
+                "execution_id": record["execution_id"], "path": execution,
+                "ok": False, "state": state,
+                "error_code": error.get("code"), "user": user.get("username")})
+        raise HTTPException(502, {
+            "message": "更正追溯未完成：" + str(error.get("message") or "未知原因") +
+                       "；未使用本地静默补答。",
+            "execution_id": record["execution_id"],
+            "error_code": error.get("code"),
+        })
+    verification = result.get("verification") or {}
+    execution_env = str(result.get("execution_env") or "local_delegated")
+    path = "cloud" if execution_env == "agentarts_workflow" else "local"
+    cross_check = material_impact.compare_expectation(
+        independent, result.get("cards") or [])
+    verified = bool(verification.get("ok")) and bool(cross_check.get("ok"))
+    status = ("expected_mismatch" if not cross_check.get("ok") else
+              "verified" if path == "cloud" and verified else
+              "tool_not_executed" if path == "cloud" and not verification.get("tool_executed") else
+              "cloud_mismatch" if path == "cloud" else "local_reference")
+    _audit({"kind": "revision_review", "change_ref": change_ref,
+            "execution_id": record["execution_id"], "path": path,
+            "ok": verified, "status": status,
+            "execution_env": execution_env,
+            "violations": verification.get("violations") or [],
+            "user": user.get("username")})
+    return {
+        **base,
+        "ok": verified,
+        "path": path,
+        "execution_env": execution_env,
+        "status": status,
+        "execution_id": record["execution_id"],
+        "execution_ref": record.get("execution_ref"),
+        "flow_id": record.get("flow_id"),
+        "request_ref": result.get("request_ref"),
+        "items": independent.get("decisions") or [],
+        "expected": {
+            "independent": independent,
+            "cards": result.get("cards") or [],
+            "coverage": result.get("coverage") or {},
+            "snapshot_digest": result.get("snapshot_digest"),
+        },
+        "verification": verification,
+        "stages": result.get("stages") or {},
+        "cross_check": cross_check,
+        "answer": result.get("summary"),
+        "suggested_action": result.get("suggested_action"),
+        "missing": sorted({gap for row in independent.get("decisions") or []
+                           for gap in row.get("missing") or []} | {
+                               gap for card in (result.get("cards") or [])
+                               for gap in card.get("missing") or []}),
+        "attempts": final.get("attempts") or [],
+        "observation": result.get("observation") or {},
+        "note": (base["note"] if verified else
+                 base["note"] + (" 本地委托路径不计入云端成功。" if path == "local"
+                                 else " 云端结果与业务端计算或工具回执不一致，按不一致保存。")),
+    }
+
+
 @router.get("/me")
 def me(user: dict = Depends(agent_auth)):
+    remote_ok = agent_runtime.remote_configured()
     return {
         "ok": True,
         "user": case_store.public_user(user),
@@ -1303,6 +2533,23 @@ def me(user: dict = Depends(agent_auth)):
         "runtime_policy": agent_runtime.runtime_policy(),
         "runtime_contract": agent_runtime.runtime_contract(),
         "runtime_timeout_s": agent_runtime.runtime_timeout_s(),
+        "remote_configured": remote_ok,
+        "available_modes": [
+            {
+                "id": agent_runtime.MODE_LOCAL,
+                "label": "工作流模式（免费）",
+                "billing": "free",
+                "available": True,
+                "description": "本地 6 智能体规则与只读工具编排，0 费用、响应快。",
+            },
+            {
+                "id": agent_runtime.MODE_RUNTIME,
+                "label": "华为云 AI（AgentArts）",
+                "billing": "metered",
+                "available": remote_ok,
+                "description": "调用华为云 AgentArts Runtime 大模型推理（消耗云端额度；不可用时自动显式回退免费工作流）。",
+            },
+        ],
         "disclaimer": DISCLAIMER,
     }
 
@@ -1310,6 +2557,18 @@ def me(user: dict = Depends(agent_auth)):
 @router.get("/tools")
 def tools(user: dict = Depends(agent_auth)):
     return {"ok": True, "tools": agent_tools.tool_schemas()}
+
+
+@router.get("/sessions")
+def list_sessions(limit: int = 20, user: dict = Depends(agent_auth)):
+    sessions = warning_store.list_agent_sessions(user=user, limit=limit)
+    return {"ok": True, "count": len(sessions), "sessions": sessions}
+
+
+@router.get("/sessions/{session_id}")
+def get_session(session_id: str, limit: int = 20, user: dict = Depends(agent_auth)):
+    history = warning_store.get_agent_session_history(session_id, user=user, limit=limit)
+    return {"ok": True, **history}
 
 
 @router.get("/openapi.json")
@@ -1397,10 +2656,96 @@ async def chat(body: ChatIn, user: dict = Depends(agent_auth)):
                 body.event_id,
                 body.session_id,
                 body.counterfactual,
+                body.runtime_mode,
+                scope_ref=body.scope_ref,
             ),
             timeout=outer_timeout,
         )
     except asyncio.TimeoutError as exc:
         raise HTTPException(504, "智能体执行超时；请缩小问题范围或稍后重试") from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+
+
+def _sse_event(event_type: str, payload: dict) -> str:
+    return ("event: " + event_type + "\n"
+            + "data: " + json.dumps(payload, ensure_ascii=False, default=str) + "\n\n")
+
+
+@router.post("/chat/stream")
+async def chat_stream(body: ChatIn, user: dict = Depends(agent_auth)):
+    """SSE 思考过程流：逐阶段推送，最后附完整响应包。"""
+    loop = asyncio.get_running_loop()
+    events: asyncio.Queue = asyncio.Queue()
+    outcome: dict[str, Any] = {"final": None, "error": None}
+
+    def push(event_type: str, payload: dict) -> None:
+        try:
+            loop.call_soon_threadsafe(events.put_nowait, (event_type, payload))
+        except RuntimeError:
+            # 客户端已断开或事件循环已关闭；思考过程不再推送。
+            pass
+
+    async def work() -> None:
+        try:
+            result = await asyncio.wait_for(
+                asyncio.to_thread(
+                    run_agent,
+                    body.message,
+                    user,
+                    body.case_id,
+                    body.event_id,
+                    body.session_id,
+                    body.counterfactual,
+                    body.runtime_mode,
+                    push,
+                    scope_ref=body.scope_ref,
+                ),
+                timeout=agent_runtime.outer_chat_timeout_s(),
+            )
+            outcome["final"] = result
+        except asyncio.TimeoutError:
+            outcome["error"] = {"code": "timeout",
+                                "message": "智能体执行超时；请缩小问题范围或稍后重试"}
+            push("error", outcome["error"])
+        except Exception as exc:  # noqa: BLE001 - 流式接口把异常转成可读事件
+            outcome["error"] = {"code": "stream_error", "message": f"智能体执行失败：{exc}"}
+            push("error", outcome["error"])
+        finally:
+            try:
+                loop.call_soon_threadsafe(events.put_nowait, None)
+            except RuntimeError:
+                pass
+
+    task = asyncio.create_task(work())
+
+    async def generate():
+        yield _sse_event("open", {
+            "session_id": body.session_id,
+            "runtime_mode": body.runtime_mode or agent_runtime.runtime_mode(),
+        })
+        while True:
+            try:
+                item = await asyncio.wait_for(events.get(), timeout=15)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            if item is None:
+                break
+            event_type, payload = item
+            yield _sse_event(event_type, payload)
+        if outcome["final"] is not None:
+            yield _sse_event("final", outcome["final"])
+        elif outcome["error"] is not None:
+            yield _sse_event("error", outcome["error"])
+        yield "event: done\ndata: {}\n\n"
+        if not task.done():
+            task.cancel()
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )

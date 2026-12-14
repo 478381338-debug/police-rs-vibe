@@ -59,7 +59,9 @@ async def mcp_endpoint(request: Request):
             status_code=400,
             headers={SESSION_HEADER: session_id},
         )
-    body = await asyncio.to_thread(mcp_core.handle_batch, payload, user=user)
+    scope_ref = (request.headers.get("x-scope-ref") or "").strip() or None
+    body = await asyncio.to_thread(mcp_core.handle_batch, payload, user=user,
+                                   scope_ref=scope_ref)
     if body is None:
         # 通知类消息（notifications/initialized 等）不需要响应体。
         return Response(status_code=202, headers={SESSION_HEADER: session_id})
@@ -90,3 +92,134 @@ def mcp_info(request: Request):
     if not user:
         return _unauthorized(_session_id(request))
     return JSONResponse(mcp_core.health_payload(user), headers={SESSION_HEADER: _session_id(request)})
+
+
+# ---------------------------------------------------------------- 受限复核入口
+
+REVIEW_PATH = "/review"
+REVIEW_PROTOCOL = "2025-06-18"
+
+
+def _review_unauthorized(session_id: str) -> JSONResponse:
+    return JSONResponse(
+        {"jsonrpc": "2.0", "id": None,
+         "error": {"code": -32001, "message": "未认证：需要本次复核专用服务凭据"}},
+        status_code=401,
+        headers={SESSION_HEADER: session_id, "WWW-Authenticate": "Bearer"},
+    )
+
+
+def _review_dispatch(payload: dict, service_identity: str) -> dict | None:
+    """只实现 initialize / ping / tools/list / tools/call；不暴露资源与提示词。"""
+    from app import review_mcp
+
+    if not isinstance(payload, dict):
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600, "message": "请求必须是 JSON 对象"}}
+    method = payload.get("method")
+    request_id = payload.get("id")
+    if request_id is None:
+        return None
+    if method == "initialize":
+        return {"jsonrpc": "2.0", "id": request_id, "result": {
+            "protocolVersion": REVIEW_PROTOCOL,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "police-review-mcp", "version": "1.0.0"},
+            "instructions": "受限只读复核工具：仅接受 context_ref，不提供资源、提示词或其他工具。",
+        }}
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": request_id, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": request_id,
+                "result": {"tools": review_mcp.schemas()}}
+    if method == "tools/call":
+        params = payload.get("params") or {}
+        name = str(params.get("name") or "")
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return {"jsonrpc": "2.0", "id": request_id,
+                    "error": {"code": -32602, "message": "arguments 必须是对象"}}
+        result = review_mcp.call_tool(name, arguments, service_identity)
+        return {"jsonrpc": "2.0", "id": request_id, "result": {
+            "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+            "isError": not bool(result.get("ok")),
+        }}
+    return {"jsonrpc": "2.0", "id": request_id,
+            "error": {"code": -32601, "message": f"该入口不提供此方法：{method}"}}
+
+
+@router.post(REVIEW_PATH)
+async def review_endpoint(request: Request):
+    from app import review_execution
+
+    session_id = _session_id(request)
+    identity = review_execution.service_identity_from_headers(dict(request.headers))
+    if not identity:
+        return _review_unauthorized(session_id)
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32700, "message": "JSON 解析失败"}},
+                            status_code=400, headers={SESSION_HEADER: session_id})
+    if isinstance(payload, list):
+        return JSONResponse({"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32600,
+                                       "message": "该入口不支持批量请求"}},
+                            status_code=400, headers={SESSION_HEADER: session_id})
+    body = await asyncio.to_thread(_review_dispatch, payload, identity)
+    if body is None:
+        return Response(status_code=202, headers={SESSION_HEADER: session_id})
+    text = json.dumps(body, ensure_ascii=False, default=str)
+    # 只记方法名、工具名、参数形态与结果大小；不记录参数值、令牌或正文。
+    params = payload.get("params") or {}
+    arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+    shape = {key: (len(value) if isinstance(value, str) else type(value).__name__)
+             for key, value in arguments.items()}
+    error_code = None
+    if isinstance(body, dict):
+        structured = (body.get("result") or {}).get("structuredContent") or {}
+        error_code = (structured.get("error") or {}).get("code") if isinstance(
+            structured, dict) else None
+    print(json.dumps({"review_mcp": payload.get("method"),
+                      "tool": params.get("name"),
+                      "args": shape,
+                      "bytes": len(text),
+                      "is_error": bool((body.get("result") or {}).get("isError"))
+                      if isinstance(body, dict) else None,
+                      "error_code": error_code}, ensure_ascii=False), flush=True)
+    if _wants_sse(request):
+        return Response(content=f"event: message\ndata: {text}\n\n",
+                        media_type="text/event-stream",
+                        headers={SESSION_HEADER: session_id, "Cache-Control": "no-store"})
+    return JSONResponse(body, headers={SESSION_HEADER: session_id,
+                                       "Cache-Control": "no-store"})
+
+
+def _review_identity_or_none(request: Request) -> str | None:
+    from app import review_execution
+
+    return review_execution.service_identity_from_headers(dict(request.headers))
+
+
+@router.get(REVIEW_PATH)
+async def review_stream(request: Request):
+    """Streamable HTTP 的 GET 通道：本服务不推送服务端消息，只回心跳后关闭。"""
+    session_id = _session_id(request)
+    if not _review_identity_or_none(request):
+        return _review_unauthorized(session_id)
+    return Response(
+        content=": review-mcp keepalive\n\n",
+        media_type="text/event-stream",
+        headers={SESSION_HEADER: session_id, "Cache-Control": "no-store"},
+    )
+
+
+@router.delete(REVIEW_PATH)
+async def review_terminate(request: Request):
+    """客户端结束会话；本服务不保存连接级状态，直接确认。"""
+    session_id = _session_id(request)
+    if not _review_identity_or_none(request):
+        return _review_unauthorized(session_id)
+    return Response(status_code=200,
+                    headers={SESSION_HEADER: session_id, "Cache-Control": "no-store"})

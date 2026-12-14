@@ -1,0 +1,133 @@
+/* 全局智能协办抽屉 */
+.sa-scrim {
+  position: fixed; inset: 0; z-index: 90000;
+  background: rgba(5, 12, 18, .38);
+}
+.sa-drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 90001;
+  width: min(420px, 94vw);
+  display: flex; flex-direction: column;
+  background: #fff; color: #1f2d3d;
+  box-shadow: -18px 0 50px rgba(6, 16, 26, .28);
+}
+.sa-drawer[hidden], .sa-scrim[hidden] { display: none; }
+.sa-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 16px 10px; border-bottom: 1px solid #e4ebf0;
+}
+.sa-head h2 { margin: 0; font-size: 17px; }
+.sa-head p { margin: 2px 0 0; color: #66788a; font-size: 11px; }
+.sa-close { border: 0; background: transparent; font-size: 24px; line-height: 1; color: #66788a; cursor: pointer; }
+.sa-body { flex: 1; overflow: auto; padding: 12px 16px 18px; }
+.sa-field { display: grid; gap: 4px; font-size: 11.5px; color: #66788a; margin-bottom: 8px; }
+.sa-ctx-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sa-field input {
+  height: 32px; padding: 0 9px; border: 1px solid #cbd5df; border-radius: 7px;
+  font: inherit; color: #1f2d3d; outline: none; min-width: 0;
+}
+.sa-field input:focus { border-color: #0f766e; }
+.sa-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sa-actions button {
+  min-height: 34px; border: 1px solid #d5dfe8; border-radius: 7px;
+  background: #f8fafc; color: #344054; font: inherit; font-size: 12px; cursor: pointer;
+}
+.sa-actions button:hover { border-color: #0f766e; color: #0f766e; }
+.sa-actions button.primary { background: #0f766e; border-color: #0f766e; color: #fff; font-weight: 700; }
+.sa-pipeline { margin-top: 12px; }
+.sa-pipeline h3, .sa-result h4 { margin: 0 0 6px; font-size: 12px; color: #344054; }
+.sa-role {
+  display: flex; gap: 8px; align-items: flex-start;
+  padding: 6px 0; border-bottom: 1px dashed #edf1f5;
+}
+.sa-role:last-child { border-bottom: 0; }
+.sa-dot {
+  flex: 0 0 auto; width: 20px; height: 20px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 10px; font-weight: 700;
+  background: #eef2f5; color: #8496a8; border: 1px solid #dbe3ea;
+}
+.sa-role.done .sa-dot { background: #0f766e; border-color: #0f766e; color: #fff; }
+.sa-role b { display: block; font-size: 12.5px; }
+.sa-role i { font-style: normal; color: #8496a8; font-size: 10.5px; }
+.sa-role.done i { color: #0f766e; }
+.sa-role-detail { margin: 2px 0 0; font-size: 11px; color: #475467; line-height: 1.45; }
+.sa-role-meta { font-size: 10px; color: #66788a; margin-left: 5px; font-weight: 400; }
+.sa-card {
+  margin-top: 8px; padding: 8px 10px; border: 1px solid #e4ebf0; border-radius: 7px;
+  background: #f8fafc; font-size: 12px;
+}
+.sa-card b { color: #1f2d3d; }
+.sa-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; align-items: center; }
+.sa-links a, .sa-links button {
+  color: #0f766e; font-size: 12px; text-decoration: underline;
+  border: 0; background: none; padding: 0; cursor: pointer; font-family: inherit;
+}
+.sa-result { margin-top: 14px; border-top: 1px solid #e4ebf0; padding-top: 10px; }
+.sa-result ul { margin: 2px 0 8px; padding-left: 1.3em; font-size: 12px; }
+.sa-result p { margin: 3px 0; font-size: 12px; }
+.sa-empty { color: #8496a8; }
+.sa-gate { font-weight: 800; color: #0f766e; margin-bottom: 4px; }
+.sa-meta { color: #8496a8; font-size: 10.5px; }
+.sa-links { display: flex; gap: 12px; margin-top: 8px; }
+.sa-links a { color: #0f766e; font-size: 12px; text-decoration: underline; }
+.sa-foot { margin: 16px 0 0; color: #8496a8; font-size: 10.5px; line-height: 1.6; }
+
+/* 云端执行态与经验记忆 */
+.sa-exec {
+  display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center;
+  padding: 5px 8px; margin-bottom: 8px; border-radius: 7px;
+  background: #f0fdf9; border: 1px solid #c9ebe2; font-size: 10.5px; color: #405a59;
+}
+.sa-env {
+  padding: 1px 7px; border-radius: 999px; background: #ecfdf3; color: #05603a;
+  border: 1px solid #b7e4c7; font-size: 10.5px;
+}
+.sa-env.degraded { background: #fffaeb; color: #b54708; border-color: #fec84b; }
+.sa-warn { color: #b54708; font-size: 11px; }
+.sa-conflict {
+  margin: 5px 0; padding: 5px 8px; border-radius: 6px;
+  background: #fffaeb; border: 1px solid #fec84b; color: #b54708; font-size: 11px;
+}
+.sa-copy {
+  border: 0; background: none; padding: 0; color: #0f766e; font: inherit;
+  font-size: 10.5px; text-decoration: underline; cursor: pointer;
+}
+
+/* 抽屉内免编号自由对话与模式切换 */
+.sa-chat-box {
+  margin-bottom: 10px; padding: 8px 9px; border-radius: 8px;
+  background: #f8fafc; border: 1px solid #e4ebf0; display: grid; gap: 6px;
+}
+.sa-mode-row { display: flex; gap: 6px; align-items: center; }
+.sa-mode-btn {
+  flex: 1; padding: 4px 6px; border-radius: 6px; font-size: 11px; cursor: pointer;
+  border: 1px solid #d5dfe8; background: #fff; color: #475467; font-weight: 600;
+}
+.sa-mode-btn.active[data-sa-mode="local_multi"] {
+  background: #ecfdf3; border-color: #6ce9a6; color: #067647;
+}
+.sa-mode-btn.active[data-sa-mode="agentarts_primary"] {
+  background: #eff8ff; border-color: #84caff; color: #175cd3;
+}
+.sa-mode-btn:disabled { opacity: .5; cursor: not-allowed; }
+.sa-chat-row { display: flex; gap: 6px; }
+.sa-chat-row input {
+  flex: 1; min-width: 0; height: 32px; padding: 0 9px; border: 1px solid #cbd5df;
+  border-radius: 7px; font: inherit; font-size: 12px; color: #1f2d3d; outline: none;
+}
+.sa-chat-row input:focus { border-color: #0f766e; }
+.sa-chat-row button {
+  padding: 0 11px; border-radius: 7px; border: 0; background: #0f766e; color: #fff;
+  font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.sa-chat-hint { font-size: 10.5px; color: #66788a; margin: 0; line-height: 1.45; }
+.sa-answer-pre { white-space: pre-wrap; line-height: 1.65; font-size: 12px; margin: 4px 0 8px; }.sa-revision { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e4ebf0; }
+.sa-revision h3 { margin: 0 0 4px; font-size: 12px; color: #344054; }
+.sa-rev-row { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; align-items: end; }
+.sa-rev-row select { width: 100%; }
+.sa-rev-row button { white-space: nowrap; }
+.sa-rev-note { margin: 3px 0 0; color: #667085; font-size: 10.5px; }
+.sa-rev-result { margin-top: 6px; border-left: 2px solid #0f766e; background: #f8fbfa; padding: 4px 8px; }
+.sa-rev-result:empty { display: none; }
+.sa-rev-result p { margin: 2px 0; font-size: 11.5px; }
+.sa-rev-result ul { margin: 3px 0; padding-left: 1.2em; font-size: 11.5px; }
+.sa-rev-row select#sa-rev-exec { max-width: 82px; }
