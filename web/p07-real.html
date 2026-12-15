@@ -3,19 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>P07 采石群 · 实景三维沙盘</title>
-<link rel="stylesheet" href="/static/p07-real.css?v=20261122r4">
+<title>三维沙盘 · 实景模型</title>
+<link rel="stylesheet" href="/static/p07-real.css?v=20261215pbr1">
 </head>
 <body>
 <div id="pr-app">
   <header class="pr-top">
-    <a class="pr-back" href="/yantai/p07">← 动态沙盘</a>
+    <a class="pr-back" href="/yantai/p07">← 三维沙盘</a>
     <div class="pr-title">
       <h1>P07 采石群 · 实景三维沙盘</h1>
-      <p>真实建筑轮廓 · 0.5 m 正射影像 · 30 m 地形</p>
+      <p>Copernicus 30 m 地形 · 0.5 m 正射影像 · Sentinel-2 水体与真实变化图斑 · Blender PBR 精修</p>
     </div>
     <span class="pr-pill" id="pr-status">正在载入模型</span>
   </header>
+  <div class="pr-proto">当前实景模型地形、影像、水体、林木及变化图斑均来自真实遥感数据，建筑高度为面积与用途规则估算，不作为测绘依据。</div>
 
   <aside class="pr-panel pr-left">
     <section>
@@ -30,8 +31,14 @@
       </dl>
     </section>
     <section>
-      <h2>数据说明</h2>
-      <p class="pr-note">建筑位置、轮廓和屋顶颜色来自 0.5 m 正射影像自动提取；地形为 Copernicus GLO-30。模型用于态势研判，不作为产权或测绘依据。</p>
+      <h2>真实数据源</h2>
+      <p class="pr-note">
+        地形：Copernicus GLO-30 (UTM 51N)<br>
+        底图：Esri World Imagery z18 (0.5 m)<br>
+        水体：三期 Sentinel-2 SCL + 正射岸线<br>
+        林木：0.5 m 影像深绿冠层提取<br>
+        图斑：Sentinel-2 BSI/NDVI 变化检测
+      </p>
     </section>
   </aside>
 
@@ -42,39 +49,57 @@
       <h2>视角</h2>
       <div class="pr-views">
         <button data-view="overview" class="is-on">区域总览</button>
-        <button data-view="village">主村</button>
-        <button data-view="grid">南村</button>
-        <button data-view="quarry">采石场</button>
+        <button data-view="village">主村聚落</button>
+        <button data-view="grid">水库新村</button>
+        <button data-view="quarry">采石场区</button>
       </div>
     </section>
     <section>
-      <h2>显示</h2>
+      <h2>光照时段</h2>
+      <div class="pr-lighting">
+        <button data-light="morning">晨光</button>
+        <button data-light="noon">正午</button>
+        <button data-light="golden" class="is-on">斜阳</button>
+      </div>
+    </section>
+    <section>
+      <h2>图层显示</h2>
       <label class="pr-check"><input type="checkbox" id="pr-buildings" checked> 建筑体块</label>
-      <label class="pr-check"><input type="checkbox" id="pr-terrain" checked> 地形与影像</label>
+      <label class="pr-check"><input type="checkbox" id="pr-trees" checked> 林木与果园</label>
+      <label class="pr-check"><input type="checkbox" id="pr-water" checked> 真实水体</label>
+      <label class="pr-check"><input type="checkbox" id="pr-warnings" checked> 预警变化图斑</label>
+      <label class="pr-check"><input type="checkbox" id="pr-terrain" checked> 地形与沙盘底座</label>
       <label class="pr-check"><input type="checkbox" id="pr-spin"> 自动旋转</label>
     </section>
     <section>
-      <h2>屋顶图例</h2>
+      <h2>图例</h2>
       <div class="pr-legend">
         <span><i style="background:#9b3a22"></i>红瓦</span>
         <span><i style="background:#b06a3a"></i>橙瓦</span>
-        <span><i style="background:#7d6a54"></i>褐瓦</span>
-        <span><i style="background:#5b6b78"></i>蓝顶</span>
-        <span><i style="background:#b9b9b4"></i>灰白顶</span>
+        <span><i style="background:#6d513c"></i>褐瓦</span>
+        <span><i style="background:#2d567a"></i>蓝彩钢</span>
+        <span><i style="background:#9ca3af"></i>灰白顶</span>
+        <span><i style="background:#1c5f73"></i>水体</span>
+        <span><i style="background:#2c5e2e"></i>林木</span>
+        <span><i style="background:#f94d1e"></i>变化图斑</span>
       </div>
     </section>
   </aside>
 
   <div class="pr-loading" id="pr-loading">
     <div class="pr-spinner"></div>
-    <p>正在加载约 26 MB 实景模型<span id="pr-progress"></span></p>
+    <p>正在加载精修 PBR 实景沙盘<span id="pr-progress"></span></p>
   </div>
-  <div class="pr-hint">左键旋转 · 右键平移 · 滚轮缩放</div>
+  <div class="pr-hint">左键旋转 · 右键平移 · 滚轮缩放 · 双击聚焦</div>
 </div>
 
 <script src="/vendor/three.min.js"></script>
+<script src="/vendor/DRACOLoader.js"></script>
 <script src="/vendor/GLTFLoader.js"></script>
 <script src="/vendor/OrbitControls.js"></script>
-<script src="/static/p07-real.js?v=20261122r5"></script>
+<script>
+  if (new URLSearchParams(location.search).get("embed") === "1") document.body.classList.add("embed");
+</script>
+<script src="/static/p07-real.js?v=20261215pbr2"></script>
 </body>
 </html>

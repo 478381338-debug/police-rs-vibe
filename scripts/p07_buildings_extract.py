@@ -78,21 +78,29 @@ def main():
     h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
     b, g, r = cv2.split(bgr)
 
-    # 1) 红瓦 / 蓝色彩钢屋顶
-    red = (((h < 20) | (h > 165)) & (s > 50) & (v > 50) & (r > g * 1.06)).astype(np.uint8)
+    # 1) 红瓦 / 橙瓦 / 蓝色彩钢屋顶（覆盖胶东乡村红橙陶瓦与工业蓝顶）
+    red = (((h < 22) | (h > 165)) & (s > 44) & (v > 48) & (r > g * 1.05)).astype(np.uint8)
+    ochre_roof = ((h >= 10) & (h <= 26) & (s > 42) & (v > 85) & (r > g * 1.04) & (g > b * 1.08)).astype(np.uint8)
     blue = ((h > 90) & (h < 130) & (s > 45) & (v > 50) & (b > r * 1.06)).astype(np.uint8)
-    roof = cv2.morphologyEx((red | blue) * 255, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=2)
+    roof_raw = (red | ochre_roof | blue) * 255
+    roof = cv2.morphologyEx(roof_raw, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=1)
     roof = cv2.morphologyEx(roof, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8), iterations=1)
     n, lab, stats, _ = cv2.connectedComponentsWithStats(roof, 8)
 
     def rect_of_component(i, relaxed=False):
-        comp = (lab == i).astype(np.uint8)
+        lx = int(stats[i, cv2.CC_STAT_LEFT])
+        ly = int(stats[i, cv2.CC_STAT_TOP])
+        lw = int(stats[i, cv2.CC_STAT_WIDTH])
+        lh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        comp = (lab[ly : ly + lh, lx : lx + lw] == i).astype(np.uint8)
         cs, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not cs:
             return None
         c = max(cs, key=cv2.contourArea)
         ca = cv2.contourArea(c)
         (cx, cy), (rw, rh), ang = cv2.minAreaRect(c)
+        cx += lx
+        cy += ly
         if relaxed:
             if min(rw, rh) < 4 or max(rw, rh) > 260:
                 return None
@@ -150,12 +158,20 @@ def main():
             if ca / max(1.0, rw * rh) < 0.58:
                 continue
         box = cv2.boxPoints(((cx, cy), (rw, rh), ang)).astype(np.int32)
-        m = np.zeros((Hpx, Wpx), np.uint8)
-        cv2.fillPoly(m, [box], 1)
-        pix = bgr[m > 0]
+        bx0 = max(0, int(box[:, 0].min()))
+        by0 = max(0, int(box[:, 1].min()))
+        bx1 = min(Wpx, int(box[:, 0].max()) + 1)
+        by1 = min(Hpx, int(box[:, 1].max()) + 1)
+        if bx1 <= bx0 or by1 <= by0:
+            continue
+        loc_box = box - np.array([bx0, by0], dtype=np.int32)
+        m = np.zeros((by1 - by0, bx1 - bx0), np.uint8)
+        cv2.fillPoly(m, [loc_box], 1)
+        mask_bool = m > 0
+        pix = bgr[by0:by1, bx0:bx1][mask_bool]
         if len(pix) < 15 or pix.mean() < (55 if relaxed else 62):
             continue
-        frac = float((roof_mask & (m > 0)).sum()) / max(1, (m > 0).sum())
+        frac = float((roof_mask[by0:by1, bx0:bx1] & mask_bool).sum()) / max(1, int(mask_bool.sum()))
         edge_rects.append(dict(cx=cx, cy=cy, w=rw, h=rh, ang=ang, src="row" if relaxed else "edge",
                                conf=1.0, roof_frac=frac))
     print(f"[extract] 边缘矩形 {len(edge_rects)}")
@@ -167,26 +183,28 @@ def main():
         scy = float(stats[i, cv2.CC_STAT_TOP] + stats[i, cv2.CC_STAT_HEIGHT] / 2)
         relaxed = in_row_aoi(scx, scy)
         if relaxed:
-            if area < 120 or area > 8000:
+            if area < 75 or area > 8000:
                 continue
-        elif area < 60 or area > 2000:
+        elif area < 55 or area > 2000:
             continue
         rr = rect_of_component(i, relaxed)
         if rr:
             roof_rects.append((*rr, "row" if relaxed else "roof"))
     print(f"[extract] 屋顶颜色矩形 {len(roof_rects)}")
 
-    # 2) YOLO 补灰白屋顶/厂房
+    # 2) YOLO 补灰白屋顶/厂房与规整排屋
     yolo_rects = []
     if not args.no_yolo and MODEL.exists():
+        import torch
         from ultralytics import YOLO
+        dev = 0 if torch.cuda.is_available() else "cpu"
         model = YOLO(str(MODEL))
         step, size = args.stride, args.tile
         for ty in range(0, Hpx, step):
             for tx in range(0, Wpx, step):
                 crop = im.crop((tx, ty, min(tx + size, Wpx), min(ty + size, Hpx)))
                 res = model.predict(crop, conf=args.conf, iou=0.4, imgsz=1024,
-                                    max_det=1200, verbose=False, device="cpu")[0]
+                                    max_det=1200, verbose=False, device=dev)[0]
                 if res.masks is None:
                     continue
                 for poly, box in zip(res.masks.xy, res.boxes):
@@ -194,43 +212,54 @@ def main():
                         continue
                     p = np.asarray(poly, np.float32).reshape(-1, 2)
                     (cx, cy), (rw, rh), ang = cv2.minAreaRect(p)
-                    if min(rw, rh) < 5 or max(rw, rh) > 90:
+                    if min(rw, rh) < 5 or max(rw, rh) > 130:
                         continue
-                    if max(rw, rh) / max(1.0, min(rw, rh)) > 4.5:
+                    if max(rw, rh) / max(1.0, min(rw, rh)) > 7.5:
                         continue
                     conf = float(box.conf[0])
                     yolo_rects.append((cx + tx, cy + ty, rw, rh, ang, rw * rh * conf,
                                        "yolo", conf))
-        print(f"[extract] YOLO 原始矩形 {len(yolo_rects)}")
+        print(f"[extract] YOLO 原始矩形 {len(yolo_rects)} (device={dev})")
 
     # 3) 统一矩形，屋顶优先；低置信度 YOLO 只在屋顶颜色附近保留
     rects = []
     for cx, cy, rw, rh, ang, ca, src in roof_rects:
-        rects.append(dict(cx=cx, cy=cy, w=rw, h=rh, ang=ang, src="roof", conf=1.0))
+        rects.append(dict(cx=cx, cy=cy, w=rw, h=rh, ang=ang, src=src, conf=1.0, roof_frac=0.85))
     rects.extend(edge_rects)
     for item in yolo_rects:
         cx, cy, rw, rh, ang, ca, _src, conf = item
-        # 矩形内屋顶颜色占比
-        box = cv2.boxPoints(((cx, cy), (rw, rh), ang)).astype(np.int32)
-        m = np.zeros((Hpx, Wpx), np.uint8)
-        cv2.fillPoly(m, [box], 1)
-        frac = float((roof_mask & (m > 0)).sum()) / max(1, (m > 0).sum())
-        if conf < 0.18:
+        if conf < 0.16:
             continue
-        if frac < 0.10 and conf < 0.50:
+        # 矩形内屋顶颜色占比（局部裁切提速 1000x）
+        box = cv2.boxPoints(((cx, cy), (rw, rh), ang)).astype(np.int32)
+        bx0 = max(0, int(box[:, 0].min()))
+        by0 = max(0, int(box[:, 1].min()))
+        bx1 = min(Wpx, int(box[:, 0].max()) + 1)
+        by1 = min(Hpx, int(box[:, 1].max()) + 1)
+        if bx1 <= bx0 or by1 <= by0:
+            continue
+        loc_box = box - np.array([bx0, by0], dtype=np.int32)
+        m = np.zeros((by1 - by0, bx1 - bx0), np.uint8)
+        cv2.fillPoly(m, [loc_box], 1)
+        mask_bool = m > 0
+        frac = float((roof_mask[by0:by1, bx0:bx1] & mask_bool).sum()) / max(1, int(mask_bool.sum()))
+        if frac < 0.08 and conf < 0.42:
             continue
         rects.append(dict(cx=cx, cy=cy, w=rw, h=rh, ang=ang, src="yolo", conf=conf, roof_frac=frac))
 
-    # 4) 去重：中心距 + 角度 IoU（近似轴对齐外包）
-    def aabb(q):
+    # 4) 去重：预计算 AABB + 空间网格索引，O(N) 去重
+    for q in rects:
         box = cv2.boxPoints(((q["cx"], q["cy"]), (q["w"], q["h"]), q["ang"]))
-        return box[:, 0].min(), box[:, 1].min(), box[:, 0].max(), box[:, 1].max()
+        q["_aabb"] = (float(box[:, 0].min()), float(box[:, 1].min()),
+                      float(box[:, 0].max()), float(box[:, 1].max()))
 
     def iou(a, b):
-        ax0, ay0, ax1, ay1 = aabb(a)
-        bx0, by0, bx1, by1 = aabb(b)
-        ix = max(0, min(ax1, bx1) - max(ax0, bx0))
-        iy = max(0, min(ay1, by1) - max(ay0, by0))
+        ax0, ay0, ax1, ay1 = a["_aabb"]
+        bx0, by0, bx1, by1 = b["_aabb"]
+        if ax1 <= bx0 or bx1 <= ax0 or ay1 <= by0 or by1 <= ay0:
+            return 0.0
+        ix = min(ax1, bx1) - max(ax0, bx0)
+        iy = min(ay1, by1) - max(ay0, by0)
         inter = ix * iy
         ua = (ax1 - ax0) * (ay1 - ay0) + (bx1 - bx0) * (by1 - by0) - inter
         return inter / max(1e-6, ua)
@@ -238,10 +267,29 @@ def main():
     prio = {"roof": 0, "row": 1, "edge": 2, "yolo": 3}
     rects.sort(key=lambda q: (prio.get(q["src"], 9), -q.get("conf", 0), -q["w"] * q["h"]))
     kept = []
+    grid_buckets = {}
+    BCELL = 128
     for q in rects:
-        if any(iou(q, k) > 0.42 for k in kept):
+        ax0, ay0, ax1, ay1 = q["_aabb"]
+        c0, r0 = int(ax0 // BCELL), int(ay0 // BCELL)
+        c1, r1 = int(ax1 // BCELL), int(ay1 // BCELL)
+        dup = False
+        for rr in range(r0, r1 + 1):
+            for cc in range(c0, c1 + 1):
+                for k in grid_buckets.get((cc, rr), ()):
+                    if iou(q, k) > 0.42:
+                        dup = True
+                        break
+                if dup:
+                    break
+            if dup:
+                break
+        if dup:
             continue
         kept.append(q)
+        for rr in range(r0, r1 + 1):
+            for cc in range(c0, c1 + 1):
+                grid_buckets.setdefault((cc, rr), []).append(q)
     # 灰白屋顶的 YOLO 框必须靠近成片的红/蓝屋顶，孤立的裸地/大棚框丢弃
     support_pts = [(q["cx"], q["cy"]) for q in kept if q["src"] in ("roof", "edge")]
     filtered = []
@@ -315,39 +363,59 @@ def main():
         box = cv2.boxPoints(((q["cx"], q["cy"]), (q["w"], q["h"]), q["ang"]))
         box[:, 0] = np.clip(box[:, 0], 0, Wpx - 1)
         box[:, 1] = np.clip(box[:, 1], 0, Hpx - 1)
-        m = np.zeros((Hpx, Wpx), np.uint8)
-        cv2.fillPoly(m, [box.astype(np.int32)], 1)
-        pix = bgr[m > 0]
+        bx0 = max(0, int(box[:, 0].min()))
+        by0 = max(0, int(box[:, 1].min()))
+        bx1 = min(Wpx, int(box[:, 0].max()) + 1)
+        by1 = min(Hpx, int(box[:, 1].max()) + 1)
+        if bx1 <= bx0 or by1 <= by0:
+            continue
+        loc_box = box.astype(np.int32) - np.array([bx0, by0], dtype=np.int32)
+        m = np.zeros((by1 - by0, bx1 - bx0), np.uint8)
+        cv2.fillPoly(m, [loc_box], 1)
+        pix = bgr[by0:by1, bx0:bx1][m > 0]
         if len(pix) < 20:
             continue
         # 取较亮的一半像素作为屋顶色，避免阴影
         lum = pix.mean(axis=1)
         pix2 = pix[lum >= np.percentile(lum, 55)]
         med = np.median(pix2, axis=0)[::-1]  # RGB
-        # 面积/长边决定层数；厂房、长条建筑给更高体量
+        # 面积/长边决定层数；并剔除村庄内无屋顶特征的大型空地/庭院误检
         long_side = max(q["w"], q["h"]) * mpp
         short_side = min(q["w"], q["h"]) * mpp
+        aspect = long_side / max(1.0, short_side)
+        in_quarry = 120.2344 <= lon <= 120.2388 and 37.1411 <= lat <= 37.1440
+        rfrac = float(q.get("roof_frac", 0.0))
+        # 剔除村庄内近方形大型土院/晒场误检
+        if not in_quarry and area_m2 > 280 and aspect < 1.35 and rfrac < 0.38 and q.get("conf", 0) < 0.55:
+            continue
+        if not in_quarry and area_m2 > 480 and rfrac < 0.25 and q["src"] == "edge":
+            continue
+        if short_side < 3.0 or short_side > (26.0 if in_quarry else 18.0):
+            continue
         if q["src"] == "row":
-            if q.get("roof_frac", 0) < 0.06:
+            if rfrac < 0.08:
                 continue
-            if short_side < 2.5 or short_side > 16 or long_side < 18 or long_side > 150:
+            if long_side < 6.5 or long_side > 150:
                 continue
-            height = 4.8
+            height = 5.4 if long_side > 24 else 4.6
             kind = "residential"
-        elif area_m2 > 500 or (long_side > 45 and area_m2 > 260):
-            height = 8.5
+        elif in_quarry and (area_m2 > 220 or long_side > 22):
+            height = 8.2 if area_m2 > 420 else 6.4
             kind = "industrial"
-        elif area_m2 > 350:
-            height = 7.2
+        elif area_m2 > 500 or (long_side > 45 and area_m2 > 260):
+            height = 8.4
+            kind = "industrial"
+        elif area_m2 > 340:
+            height = 7.0
             kind = "public"
-        elif area_m2 > 180:
-            height = 6.2
+        elif area_m2 > 170:
+            height = 6.0
             kind = "residential"
         else:
             height = 4.6
             kind = "residential"
         if short_side < 4.5:
-            height *= 0.82
+            height *= 0.85
         ca, sa = math.cos(math.radians(q["ang"])), math.sin(math.radians(q["ang"]))
         # 像素坐标转换后再转经纬度，保证与影像套合
         ring = []

@@ -1,0 +1,64 @@
+{
+  "schema": "production-truth-snapshot.v1",
+  "generated_at": "2026-12-15T08:40:31",
+  "code_baseline": {
+    "readonly_tool_count": 33,
+    "skill_count": 6,
+    "mcp_prompt_count": 5,
+    "kb_markdown_files_count": 8,
+    "kb_markdown_files": [
+      "01_生态警务法条草稿_17条.md",
+      "02_烟台P07试点模型卡_v2.md",
+      "03_烟台2025遥感分析报告_v2.md",
+      "04_烟台误报与自然灾害反证库_v1.md",
+      "05_多源8槽位与Stage2指标卡.md",
+      "06_疑点与补查动作映射_v1.md",
+      "07_AgentArts知识强化训练包_v1_20261213.md",
+      "07_影像更正与复核规则_v1.md"
+    ],
+    "region_packs": [
+      "hengzhou",
+      "yantai"
+    ],
+    "code_default_timeouts_s": {
+      "runtime": 40,
+      "chat_outer": 45
+    },
+    "recommended_prod_timeouts_s": {
+      "runtime": 85,
+      "chat_outer": 90
+    }
+  },
+  "console_archived_baseline_20261210": {
+    "application": "mining-watch-orchestrator",
+    "version": "v20261210200606",
+    "version_id": "1796904374720",
+    "runtime_version": "v2",
+    "mcp_service": "police-rs-readonly",
+    "bound_tools_count": 28,
+    "synced_kb_files_count": 6,
+    "note": "2026-12-10 历史留档版本；已在 2026-12-14 同步升级。"
+  },
+  "console_live_synced_20261214": {
+    "application": "mining-watch-orchestrator",
+    "agent_id": "59cdce29-5071-4103-9dbf-c539540b97d9",
+    "version": "v20261214230915",
+    "version_id": "1797260975081",
+    "runtime_name": "agent-arts-5b41281fadfb4f00a0e4d90887558d35",
+    "runtime_version": "v2",
+    "runtime_spec": "2000mCPU | 8192MiB (port 8082, IAM)",
+    "mcp_service": "police-rs-readonly",
+    "bound_tools_count": 33,
+    "production_health_mcp_tools": 33,
+    "synced_kb_files_count": 8,
+    "live_preview_cases": "7/7 HTTP 200 (v20261214230915, 14.3s-64.09s)",
+    "live_prod_runtime_e2e_20261215": "2/2 HTTP 200 (agentarts_runtime, 52.39s / 52.40s, timeout_s=85/90)",
+    "ops_trace_7d_total": 290,
+    "prod_ecs_synced_20261215": "已于 2026-12-15 同步 /etc/police-web.env (85/90s)、region_pack 动态解析与 review_rules_hengzhou.jsonl，公网 /api/health 返回 timeout_s=90.0、mcp_readonly_tools=33。",
+    "remaining_prod_gap": "real 模式下隔离演练工具默认禁用（保护策略）；Arm A 人工计时基线与最终视频录制需真人完成。"
+  },
+  "deployment_tiers": {
+    "pilot_live": "华为云 ECS + FastAPI + SQLite + Tailscale Funnel + AgentArts Runtime/Studio + OBS 隔离演练桶",
+    "scale_ready_templates": "deploy/huawei/ 已适配 Nginx TLS + RDS PostgreSQL 15 + DCS Redis 6 + OBS 生产桶 + LTS"
+  }
+}

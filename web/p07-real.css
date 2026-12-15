@@ -75,12 +75,13 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
 .pr-list dd{margin:0;text-align:right;color:#344054}
 .pr-note{margin:0;font-size:12px;color:var(--pr-muted);line-height:1.65}
 .pr-views{display:grid;grid-template-columns:1fr 1fr;gap:7px}
-.pr-views button{
+.pr-views button,.pr-lighting button{
   border:1px solid #d0d9e2;background:#fff;color:#344054;
   border-radius:7px;padding:7px 6px;font-size:12px;cursor:pointer;transition:.15s;
 }
-.pr-views button:hover{border-color:var(--pr-teal);color:var(--pr-teal)}
-.pr-views button.is-on{background:var(--pr-teal-soft);border-color:var(--pr-teal);color:var(--pr-teal);font-weight:700}
+.pr-views button:hover,.pr-lighting button:hover{border-color:var(--pr-teal);color:var(--pr-teal)}
+.pr-views button.is-on,.pr-lighting button.is-on{background:var(--pr-teal-soft);border-color:var(--pr-teal);color:var(--pr-teal);font-weight:700}
+.pr-lighting{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .pr-check{display:flex;align-items:center;gap:8px;font-size:12.5px;padding:5px 0;color:#344054;cursor:pointer}
 .pr-check input{accent-color:var(--pr-teal);width:14px;height:14px}
 .pr-legend{display:flex;flex-wrap:wrap;gap:7px 10px;font-size:11.5px;color:#475569}
@@ -120,3 +121,48 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
   .pr-title h1{font-size:14px}
   .pr-pill{font-size:11px;padding:4px 8px}
 }
+/* 嵌入方案三三维沙盘时同步暗色硬边面板，避免白屏跳变 */
+body.embed { background: #0d131c; color: #dde5ef; }
+body.embed .pr-top { display: none; }
+body.embed .pr-panel {
+  top: 14px; bottom: 14px; border-radius: 2px;
+  background: #121a26; border-color: #253346;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, .45); backdrop-filter: none;
+}
+body.embed .pr-panel section { border-bottom-color: #1d2837; }
+body.embed .pr-panel h2,
+body.embed .pr-kpi span,
+body.embed .pr-list dt,
+body.embed .pr-note,
+body.embed .pr-legend { color: #8497ae; }
+body.embed .pr-kpi b,
+body.embed .pr-kpi.small b,
+body.embed .pr-list dd,
+body.embed .pr-check { color: #dde5ef; }
+body.embed .pr-list > div { border-top-color: #1d2837; }
+body.embed .pr-views button,
+body.embed .pr-lighting button {
+  background: #182231; border-color: #2e4057; border-radius: 2px; color: #cbd5e1;
+}
+body.embed .pr-views button.is-on,
+body.embed .pr-lighting button.is-on {
+  background: #22354f; border-color: #3b82f6; color: #ffffff;
+}
+body.embed .pr-check input { accent-color: #3b82f6; }
+body.embed .pr-hint {
+  background: #121a26; border-color: #253346; border-radius: 2px; color: #8497ae; box-shadow: none;
+}
+body.embed .pr-loading { background: rgba(13, 19, 28, .86); }
+body.embed .pr-loading p { color: #cbd5e1; }
+body.embed .pr-proto {
+  top: 0; background: #172130; color: #eab308; border-bottom-color: #253346;
+}
+
+.pr-proto{
+  position:absolute;left:0;right:0;top:var(--pr-top,58px);z-index:6;
+  padding:6px 16px;font-size:11.5px;line-height:1.5;text-align:center;
+  color:#8a4b00;background:rgba(255,244,224,.94);border-bottom:1px solid #f0d49a;
+  pointer-events:none;
+}
+.pr-proto + .pr-panel,.pr-proto ~ #pr-stage{/* 保持原有层叠，仅提示不遮挡 */}
+body.embed .pr-proto{display:none}

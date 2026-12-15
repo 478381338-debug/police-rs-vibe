@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>影像更正复核 · 烟台生态警务</title>
+<link rel="icon" type="image/png" href="/assets/police-badge-160.png">
+<style>
+  :root {
+    --bg:#f1f5f9; --panel:#ffffff; --panel2:#f8fafc; --line:#e2e8f0; --line2:#cbd5e1;
+    --ink:#0f172a; --ink2:#334155; --muted:#64748b;
+    --ok:#047857; --ok-bg:#ecfdf5; --ok-line:#a7f3d0;
+    --warn:#b45309; --warn-bg:#fffbeb; --warn-line:#fde68a;
+    --bad:#b91c1c; --bad-bg:#fef2f2; --bad-line:#fecaca;
+    --accent:#0f766e; --accent-hover:#0d665f; --accent-soft:#f0fdfa; --accent-line:#99f6e4;
+    --blue:#1d4ed8; --blue-bg:#eff6ff; --blue-line:#bfdbfe;
+    --shadow:0 1px 2px rgba(15,23,42,.04), 0 8px 22px -14px rgba(15,23,42,.12);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin:0; padding:0; min-height:100%; background:var(--bg); color:var(--ink);
+    font:14px/1.55 "PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  a { color:var(--accent); text-decoration:none; font-weight:600; }
+  a:hover { text-decoration:underline; }
+  .rv-top {
+    position:sticky; top:0; z-index:20;
+    display:flex; flex-wrap:wrap; gap:8px; align-items:center;
+    padding:10px 18px; border-bottom:1px solid var(--line);
+    background:rgba(255,255,255,.92); backdrop-filter:blur(12px);
+  }
+  .rv-brand { display:inline-flex; align-items:center; gap:9px; margin-right:6px; }
+  .rv-brand img { width:30px; height:30px; object-fit:contain; }
+  .rv-top b { font-size:16px; color:var(--ink); letter-spacing:-.01em; }
+  .rv-chip {
+    display:inline-flex; align-items:center;
+    border:1px solid var(--line); background:var(--panel2); border-radius:999px;
+    padding:3px 10px; color:var(--muted); font-size:12px; font-weight:600;
+  }
+  .rv-chip.kind { color:var(--accent); background:var(--accent-soft); border-color:var(--accent-line); }
+  .rv-chip.env { color:var(--warn); background:var(--warn-bg); border-color:var(--warn-line); }
+  .rv-layout {
+    display:grid; grid-template-columns:250px minmax(0,1fr) 340px;
+    gap:14px; padding:16px 18px; align-items:start; max-width:1520px; margin:0 auto;
+  }
+  .rv-panel {
+    background:var(--panel); border:1px solid var(--line);
+    border-radius:14px; padding:16px; min-width:0; box-shadow:var(--shadow);
+  }
+  .rv-panel h2 {
+    font-size:14.5px; color:var(--ink); font-weight:700;
+    margin:0 0 12px; letter-spacing:-.01em;
+  }
+  .rv-form { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+  .rv-form input, .rv-form select {
+    background:#ffffff; color:var(--ink); border:1px solid var(--line2);
+    border-radius:10px; padding:8px 11px; min-width:0; font:14px/1.4 inherit; outline:none;
+    transition:border-color 140ms, box-shadow 140ms;
+  }
+  .rv-form input:focus, .rv-form select:focus {
+    border-color:var(--accent); box-shadow:0 0 0 3px rgba(15,118,110,.14);
+  }
+  .rv-form input.grow { flex:1 1 220px; }
+  button {
+    background:#ffffff; color:var(--ink2); border:1px solid var(--line2);
+    border-radius:10px; padding:8px 13px; cursor:pointer; font:600 13.5px/1.2 inherit;
+    transition:background 140ms, border-color 140ms, transform 120ms;
+  }
+  button:hover:not([disabled]) { border-color:#94a3b8; background:var(--panel2); }
+  button:active:not([disabled]) { transform:scale(.98); }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  button[disabled] { opacity:.5; cursor:not-allowed; }
+  button.primary {
+    background:var(--accent); border-color:var(--accent); color:#ffffff;
+    box-shadow:0 1px 3px rgba(15,118,110,.24);
+  }
+  button.primary:hover:not([disabled]) { background:var(--accent-hover); border-color:var(--accent-hover); }
+  button.ghost { background:transparent; border-color:transparent; color:var(--muted); }
+  button.ghost:hover:not([disabled]) { background:var(--panel2); color:var(--ink); border-color:transparent; }
+  .rv-queue { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+  .rv-queue li {
+    padding:9px 11px; border-radius:10px; cursor:pointer;
+    border:1px solid var(--line); background:var(--panel2); transition:border-color 140ms, background 140ms;
+  }
+  .rv-queue li:hover { background:#f1f5f9; border-color:var(--line2); }
+  .rv-queue li[aria-selected="true"] {
+    border-color:var(--accent); background:var(--accent-soft);
+    box-shadow:inset 3px 0 0 var(--accent);
+  }
+  .rv-queue small { display:block; color:var(--muted); font-size:12px; margin-top:2px; }
+  .rv-queue li.rv-group {
+    color:var(--muted); font-size:12px; font-weight:600; cursor:default;
+    padding:8px 4px 2px; border:0; background:transparent; letter-spacing:.02em;
+  }
+  .rv-queue li.rv-group:hover { background:transparent; border:0; }
+  .rv-grid {
+    display:grid; grid-template-columns:repeat(6, minmax(34px,1fr));
+    gap:7px; margin:12px 0;
+  }
+  .rv-grid > .rv-empty, .rv-grid > .rv-note { grid-column:1 / -1; }
+  .rv-cell {
+    position:relative; aspect-ratio:1/1; border-radius:8px;
+    border:1px solid var(--line2); background:var(--panel2); display:flex;
+    align-items:center; justify-content:center; font-size:12px; font-weight:600; color:var(--muted);
+    cursor:pointer; font-variant-numeric:tabular-nums;
+  }
+  .rv-cell.removed { background:var(--bad-bg); border-color:var(--bad-line); color:var(--bad); }
+  .rv-cell.used { box-shadow:inset 0 0 0 2px var(--accent); color:var(--accent); background:var(--accent-soft); }
+  .rv-cell.lost { background:#fee2e2; border-color:#f87171; color:#991b1b; }
+  .rv-legend { display:flex; flex-wrap:wrap; gap:14px; color:var(--muted); font-size:12.5px; margin:8px 0; }
+  .rv-dot {
+    display:inline-block; width:10px; height:10px; border-radius:3px;
+    margin-right:5px; vertical-align:middle;
+  }
+  .rv-badge {
+    display:inline-block; padding:2px 8px; border-radius:999px;
+    font-size:11.5px; font-weight:600; border:1px solid var(--line); background:var(--panel2);
+  }
+  .rv-badge.lost { color:var(--bad); background:var(--bad-bg); border-color:var(--bad-line); }
+  .rv-badge.changed { color:var(--warn); background:var(--warn-bg); border-color:var(--warn-line); }
+  .rv-badge.ok { color:var(--ok); background:var(--ok-bg); border-color:var(--ok-line); }
+  .rv-badge.unknown { color:var(--blue); background:var(--blue-bg); border-color:var(--blue-line); }
+  .rv-badge.unrelated { color:var(--muted); }
+  .rv-list { list-style:none; margin:8px 0 0; padding:0; }
+  .rv-list li { padding:8px 0; border-bottom:1px dashed var(--line); color:var(--ink2); }
+  .rv-list li:last-child { border-bottom:0; }
+  .rv-note { color:var(--muted); font-size:12.5px; line-height:1.6; }
+  .rv-steps { width:100%; border-collapse:collapse; font-size:12.5px; margin-top:8px; }
+  .rv-steps th, .rv-steps td {
+    text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top;
+  }
+  .rv-steps th { color:var(--muted); font-weight:600; background:var(--panel2); }
+  .rv-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .rv-empty { color:var(--muted); font-size:13px; padding:10px 0; }
+  .rv-err { color:var(--bad); font-weight:600; }
+  .rv-sr {
+    position:absolute; width:1px; height:1px; overflow:hidden;
+    clip:rect(0 0 0 0); white-space:nowrap;
+  }
+  .rv-facts { margin-top:12px; padding-top:10px; border-top:1px dashed var(--line); }
+  .rv-facts summary { cursor:pointer; color:var(--accent); font-weight:600; font-size:13px; }
+  @media (max-width: 1000px) {
+    .rv-layout { grid-template-columns:1fr; }
+    .rv-queue { display:flex; flex-wrap:wrap; gap:6px; }
+    .rv-queue li { flex:1 1 150px; }
+  }
+  @media (max-width: 430px) {
+    .rv-layout { padding:10px; gap:10px; }
+    .rv-top { padding:10px 12px; }
+    .rv-grid { gap:5px; grid-template-columns:repeat(6, minmax(28px,1fr)); }
+  }
+</style>
+</head>
+<body>
+<header class="rv-top">
+  <span class="rv-brand">
+    <img src="/assets/police-badge-learning.png" alt="中国人民警察警徽">
+    <b>影像更正复核</b>
+  </span>
+  <span class="rv-chip kind" id="rv-kind">合成图斑</span>
+  <span class="rv-chip env" id="rv-env">本地委托</span>
+  <span class="rv-chip" id="rv-batch">批次 —</span>
+  <span class="rv-chip" id="rv-asof">观测截止 —</span>
+  <span class="rv-chip" id="rv-count">所选 0 条</span>
+  <span class="rv-chip" id="rv-state">等待开始</span>
+  <button type="button" class="ghost" id="rv-reset">重新开始</button>
+  <a href="/yantai" style="margin-left:auto">返回烟台预警</a>
+</header>
+
+<main class="rv-layout">
+  <section class="rv-panel" aria-labelledby="rv-queue-title">
+    <h2 id="rv-queue-title">复核队列</h2>
+    <ul class="rv-queue" id="rv-queue" role="listbox" aria-label="复核队列"></ul>
+    <p class="rv-note" id="rv-queue-note">暂未载入复核对象。</p>
+  </section>
+
+  <section class="rv-panel" aria-labelledby="rv-change-title">
+    <h2 id="rv-change-title">更正影响范围</h2>
+    <p class="rv-note" id="rv-change-line">在右侧选择范围并提交后，将展示各格网变化状态。</p>
+    <div class="rv-legend" id="rv-legend">
+      <span><i class="rv-dot" style="background:#f8fafc;border:1px solid #cbd5e1"></i>有效格</span>
+      <span><i class="rv-dot" style="background:#fef2f2;border:1px solid #fecaca"></i>本次撤销</span>
+      <span><i class="rv-dot" style="background:#fee2e2;border:1px solid #f87171"></i>原引用已失效</span>
+      <span><i class="rv-dot" style="background:#f0fdfa;border:2px solid #0f766e"></i>所选建议引用</span>
+    </div>
+    <div class="rv-grid" id="rv-grid" aria-label="20 米格网示意"></div>
+    <p class="rv-note" id="rv-grid-note">20 米格网变化示意，正式空间核对以投影与像元配准结果为准。</p>
+    <details class="rv-facts"><summary>查看执行链路记录</summary>
+      <table class="rv-steps"><thead><tr><th>环节</th><th>处理方</th>
+        <th>状态</th><th>耗时来源</th></tr></thead>
+        <tbody id="rv-steps"></tbody></table>
+    </details>
+  </section>
+
+  <section class="rv-panel" aria-labelledby="rv-advice-title">
+    <h2 id="rv-advice-title">复核建议</h2>
+    <div class="rv-form" id="rv-form">
+      <select id="rv-region" aria-label="地区">
+        <option value="demo">合成演练</option>
+        <option value="yantai">烟台授权数据</option>
+      </select>
+      <input id="rv-run" class="grow" value="fixture-m1" placeholder="批次编号" aria-label="批次">
+      <input id="rv-events" class="grow" value="A,B,C" placeholder="事件短号，逗号分隔" aria-label="事件短号，逗号分隔">
+      <input id="rv-question" class="grow" value="这次哪些建议要重看？" placeholder="输入复核问题" aria-label="问题">
+      <button type="button" class="primary" id="rv-start">确认范围并提问</button>
+    </div>
+    <div id="rv-advice" class="rv-empty">提交后显示建议、依据与允许动作。</div>
+    <div class="rv-actions" id="rv-actions"></div>
+    <div id="rv-observe" class="rv-note"></div>
+  </section>
+</main>
+<p class="rv-sr" id="rv-live" aria-live="polite"></p>
+
+<script src="/static/review-dialog.js"></script>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (value) => String(value == null ? "" : value).replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const dialog = ReviewDialog.create({});
+  const state = {
+    selected: null, cards: [], impact: null, cells: {}, order: [],
+    acks: [], observation: null,
+    // 页面自身状态与任务序号分开：dialog 完成不等于影响详情已核对。
+    phase: "idle", running: false, seq: 0, abort: null,
+    impactError: null, gridMismatch: false,
+    key: { region: "", runId: "", releaseId: "", changeId: "", executionId: "",
+      snapshotDigest: "", selected: "" },
+    demoEnabled: false,
+  };
+
+  function live(text) { $("rv-live").textContent = text; }
+
+  function chips() {
+    const snap = dialog.snapshot();
+    $("rv-kind").textContent = (snap.result && snap.result.data_kind === "synthetic_grid")
+      ? "合成图斑" : "授权数据";
+    const env = snap.result && snap.result.execution_env;
+    $("rv-env").textContent = env === "agentarts_workflow" ? "AgentArts 工作流"
+      : env === "local_delegated" ? "本地委托（不计云端）" : "本地待执行";
+    $("rv-batch").textContent = "批次 " + ((snap.scope || {}).business_run_id || "—");
+    $("rv-asof").textContent = "观测截止 " + ((snap.result || {}).as_of || "—");
+    $("rv-count").textContent = "所选 " + ((snap.scope || {}).event_count || 0) + " 条";
+    const phaseText = {
+      idle: "等待开始", clarify: "等待澄清", ready: "已核清范围与更正",
+      running: "执行中", completed: "已收到云端结果", failed: "失败", answered: "已回答",
+      cancelled: "已取消", ready_scope: "已核清范围与更正",
+      waiting_impact: "等待影响详情", impact_ready: "已就绪",
+      partial: "部分结果", impact_failed: "影响详情失败",
+    };
+    $("rv-state").textContent = phaseText[state.phase] || phaseText[snap.phase] || snap.phase;
+    $("rv-state").dataset.phase = state.phase;
+  }
+
+  function cellState(card, cell) {
+    const removed = ((state.impact || {}).removed_cells || []).indexOf(cell) >= 0;
+    const used = card && (state.cells[card.event_id] || []).indexOf(cell) >= 0;
+    // 跨网格前缀不直接求交；只保留各自标记，不生成“失效”结论。
+    const lost = !state.gridMismatch && removed && used;
+    return { removed: removed, used: used, lost: lost };
+  }
+
+  function renderGrid() {
+    const grid = $("rv-grid");
+    const cards = state.cards;
+    const selected = cards.find((item) => item.event_id === state.selected) || null;
+    const line = $("rv-change-line");
+    const note = $("rv-grid-note");
+    grid.setAttribute("aria-busy", state.phase === "waiting_impact" ? "true" : "false");
+    if (state.phase === "waiting_impact") {
+      grid.innerHTML = '<p class="rv-note">正在核对原引用与更正范围…</p>';
+      line.textContent = "对象结论已返回；影响详情核对中。";
+      note.textContent = "此时不显示空白示意格，也不写“未受影响”。";
+      return;
+    }
+    if (state.impactError) {
+      grid.innerHTML = '<p class="rv-err">' + esc(state.impactError) + "</p>";
+      line.textContent = "影响详情未核对。";
+      note.textContent = "卡片仍可从对象结论读取；未核对前不提供沿用或数量统计。";
+      return;
+    }
+    if (!state.impact) {
+      grid.innerHTML = '<p class="rv-note">尚未取得影响详情，不显示占位格。</p>';
+      line.textContent = "选择范围并提交后显示。";
+      return;
+    }
+    if (!state.order.length) {
+      grid.innerHTML = '<p class="rv-note">未取得逐格引用，只列事实与原因，不画占位边界。</p>';
+      line.textContent = "资产 " + (state.impact.asset_alias || "—") +
+        " · v" + state.impact.from_version + " → v" + state.impact.to_version +
+        " · 无逐格引用";
+      note.textContent = "没有原引用格或变更格时，不做空间高亮。";
+      return;
+    }
+    const cells = state.order;
+    grid.innerHTML = cells.map((cell) => {
+      const flags = cellState(selected, cell);
+      const cls = ["rv-cell", flags.removed ? "removed" : "",
+        flags.used ? "used" : "", flags.lost ? "lost" : ""].filter(Boolean).join(" ");
+      return '<button type="button" class="' + cls + '" data-cell="' + esc(cell) +
+        '" aria-label="格 ' + esc(cell) + (flags.removed ? " 本次撤销" : "") +
+        (flags.used ? " 被所选建议引用" : "") +
+        (state.gridMismatch ? " 格网不同，不能直接求交" : "") +
+        '">' + esc(cell) + "</button>";
+    }).join("");
+    grid.querySelectorAll("[data-cell]").forEach((node) => {
+      node.addEventListener("click", () => {
+        const cell = node.dataset.cell;
+        state.selected = cards.find((card) =>
+          (state.cells[card.event_id] || []).indexOf(cell) >= 0)?.event_id || state.selected;
+        render();
+      });
+    });
+    line.textContent = "资产 " + (state.impact.asset_alias || "—") +
+      " · v" + state.impact.from_version + " → v" + state.impact.to_version +
+      " · 本次撤销 " + ((state.impact.removed_cells || []).length) + " 格";
+    const spatial = state.impact.spatial || {};
+    note.textContent = state.gridMismatch
+      ? "引用格与变更格前缀不同（如 10 米/20 米），不能直接求交；需按共同网格另行换算。"
+      : (spatial.available ? "有受控几何；本页只画格号，空间图层由受控接口单独读取。"
+        : "没有受控空间图层（" + (spatial.reason || "no_authorized_layer") +
+          "）：只列格号与事实，不画推测边界。");
+  }
+
+  function renderQueue() {
+    const queue = $("rv-queue");
+    const cards = state.cards;
+    if (!cards.length) {
+      queue.innerHTML = "";
+      $("rv-queue-note").textContent = "尚未读取对象。";
+      return;
+    }
+    const label = {
+      support_lost: "依据失效", support_changed: "部分失效",
+      reusable: "本次可沿用", unrelated: "未引用影像",
+      undetermined: "资料不足待补", recompute_candidate: "仅重算候选",
+      blocked: "待核",
+    };
+    const cls = {
+      support_lost: "lost", support_changed: "changed", reusable: "ok",
+      unrelated: "unrelated", undetermined: "unknown", blocked: "unknown",
+    };
+    const groups = [
+      ["support_lost", "依据失效"], ["support_changed", "部分失效"],
+      ["undetermined", "待补依据"], ["reusable", "可沿用"],
+      ["recompute_candidate", "仅重算"], ["unrelated", "未引用"],
+      ["blocked", "待核"],
+    ];
+    queue.innerHTML = groups.map(([status, title]) => {
+      const rows = cards.filter((card) => card.assessment === status);
+      if (!rows.length) return "";
+      return '<li class="rv-group" role="presentation">' + esc(title) +
+        "（" + rows.length + "）</li>" + rows.map((card) => (
+          '<li role="option" tabindex="0" data-event="' + esc(card.event_id) +
+          '" aria-selected="' + (state.selected === card.event_id) + '">' +
+          "<b>" + esc(card.event_id) + "</b> " +
+          '<span class="rv-badge ' + (cls[card.assessment] || "") + '">' +
+          esc(label[card.assessment] || card.assessment) + "</span>" +
+          "<small>引用 " + esc(card.used_count) + " 格 · 失效 " +
+          esc(card.affected_count) + " 格" +
+          (card.prior_pending ? " · 另有历史待办" : "") + "</small></li>"
+        )).join("");
+    }).join("");
+    queue.querySelectorAll("[data-event]").forEach((node) => {
+      const pick = () => { state.selected = node.dataset.event; render(); };
+      node.addEventListener("click", pick);
+      node.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); pick(); }
+      });
+    });
+    $("rv-queue-note").textContent = "共 " + cards.length +
+      " 条；切换对象会同时切换依据与允许动作。";
+  }
+
+  function renderAdvice() {
+    const box = $("rv-advice");
+    const actions = $("rv-actions");
+    actions.innerHTML = "";
+    const snap = dialog.snapshot();
+    if (state.phase === "running" || snap.phase === "running") {
+      box.innerHTML = "<p><b>执行中…</b></p>" +
+        '<p class="rv-note">只有实际收到服务端进度才点亮八步记录；取消只停止本端等待，' +
+        "云端是否停止以回执为准。</p>";
+      const cancel = document.createElement("button");
+      cancel.type = "button"; cancel.className = "ghost";
+      cancel.textContent = "取消本次执行";
+      cancel.disabled = !snap.executionId;
+      cancel.addEventListener("click", async () => {
+        cancel.disabled = true;
+        try {
+          await dialog.cancel();
+          bumpTask();
+          state.running = false;
+          state.cards = []; state.selected = null;
+          state.phase = "cancelled";
+          live("已请求取消；执行最终状态以回执为准。");
+        } catch (err) { live("取消失败：" + err.message); }
+        render();
+      });
+      actions.appendChild(cancel);
+      return;
+    }
+    if (snap.error) {
+      box.innerHTML = '<p class="rv-err">' + esc(snap.error) + "</p>";
+    }
+    if (snap.clarify) {
+      box.innerHTML = "<p>" + esc(snap.clarify.question || "请补充信息") + "</p>" +
+        '<div class="rv-actions">' + (snap.clarify.options || []).map((option) => (
+          '<button type="button" data-option="' + esc(option) + '">' +
+          esc(option) + "</button>")).join("") + "</div>";
+      box.querySelectorAll("[data-option]").forEach((node) => {
+        node.addEventListener("click", async () => {
+          const value = node.dataset.option;
+          node.disabled = true;
+          try {
+            const isChange = (snap.clarify.missing === "change") ||
+              ["cx2", "cx3", "cy2", "cx_unknown", "cx_idle", "revokeX", "cx2copy"]
+                .indexOf(value) >= 0;
+            await dialog.reply("选定 " + value, isChange ? value : null);
+          } catch (err) { live("选择失败：" + err.message); }
+        });
+      });
+      return;
+    }
+    if (snap.phase === "ready") {
+      box.innerHTML = "<p><b>本次只需按事实核对。</b>已核清范围与更正版本 " +
+        esc(snap.changeId || "") + "，尚未调用云端。</p>";
+      const run = document.createElement("button");
+      run.type = "button"; run.className = "primary"; run.textContent = "开始执行";
+      run.addEventListener("click", async () => { await execute(run); });
+      actions.appendChild(run);
+      return;
+    }
+    if (state.phase === "waiting_impact") {
+      box.innerHTML = "<p><b>已返回 " + esc(state.cards.length) +
+        " 条对象结论，正在核对原引用与更正范围。</b></p>" +
+        '<p class="rv-note">核对完成前不显示沿用入口，也不把空白格读成未受影响。</p>';
+      actions.innerHTML = "";
+      return;
+    }
+    if (state.impactError) {
+      box.innerHTML = '<p class="rv-err">影响详情未核对：' + esc(state.impactError) + "</p>" +
+        '<p class="rv-note">对象结论仍可查看；未核对前不提供沿用、确认或数量统计。</p>';
+      const retry = document.createElement("button");
+      retry.type = "button"; retry.className = "primary"; retry.textContent = "重试影响详情";
+      retry.addEventListener("click", () => { retry.disabled = true; retryImpact(); });
+      actions.appendChild(retry);
+      return;
+    }
+    const card = state.cards.find((item) => item.event_id === state.selected) ||
+      state.cards[0];
+    if (!card) {
+      if (snap.phase === "idle") box.innerHTML = '提交后显示建议、依据与允许动作。';
+      return;
+    }
+    const detailReady = state.phase === "impact_ready" || state.phase === "partial";
+    const label = {
+      support_lost: "本次需重看", support_changed: "部分依据失效，需复核",
+      reusable: "本次可沿用", unrelated: "未引用该影像",
+      undetermined: "资料不足，暂不能判断", recompute_candidate: "仅需重算",
+      blocked: "本次依据待核",
+    }[card.assessment] || "待人工核对";
+    const facts = (state.impact && (state.impact.decisions || [])
+      .find((item) => item.event_id === card.event_id) || {}).fact_decisions || [];
+    const evidence = facts.slice(0, 2).map((fact) => (
+      "<li>事实 " + esc((fact.fact_ids || [])[0] || "未提供") + "：" +
+      esc(fact.reason || fact.reason_code) + "（失效 " + esc(fact.affected_count) +
+      "/" + esc(fact.used_count) + " 格）</li>")).join("");
+    const missing = (card.missing || []).join("、") ||
+      (card.assessment === "support_lost" ? "同一区域的有效观测" : "");
+    box.innerHTML = '<p><b>' + esc(card.event_id) + "：" + esc(label) + "</b>" +
+      (card.assessment === "support_lost" ? "。它引用的 " + esc(card.used_count) +
+        " 格均已失效。" : "。") + "</p>" +
+      '<ul class="rv-list">' + (evidence ||
+        "<li>暂无逐格依据，只有对象级结论。</li>") + "</ul>" +
+      (missing ? '<p class="rv-note">还缺：' + esc(missing) + "</p>" : "") +
+      '<p class="rv-note">允许动作：' + esc((card.allowed_actions || []).join("、") || "无") +
+      "。确认发生在云端调用结束后，由业务记录关联。</p>";
+    if (!detailReady) {
+      box.innerHTML += '<p class="rv-note">影响详情未就绪，沿用与签收入口暂不开放。</p>';
+    }
+    (detailReady ? (card.allowed_actions || []) : []).forEach((action) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = action === "request_review" ? "申请复核"
+        : action === "hold" ? "暂缓" : action === "reuse" ? "沿用原判断"
+        : action === "request_material" ? "登记补资料" : action;
+      btn.addEventListener("click", async () => {
+        if (state.phase !== "impact_ready" && state.phase !== "partial") {
+          live("影响详情未就绪，未提交签收。"); return;
+        }
+        btn.disabled = true;
+        try { await submitAck(card, action); } catch (err) {
+          live("签收失败：" + err.message);
+          btn.disabled = false;
+        }
+      });
+      actions.appendChild(btn);
+    });
+    // T09-A：只读假设对照，默认不展开，结果不进入签收与统计。
+    const counterBtn = document.createElement("button");
+    counterBtn.type = "button";
+    counterBtn.className = "ghost";
+    counterBtn.textContent = "查看改变条件";
+    counterBtn.setAttribute("aria-expanded", "false");
+    counterBtn.addEventListener("click", async () => {
+      let box = $("rv-counterfactual");
+      if (box && box.dataset.open === "1") {
+        box.dataset.open = "0"; box.innerHTML = "";
+        counterBtn.setAttribute("aria-expanded", "false");
+        return;
+      }
+      counterBtn.disabled = true;
+      try {
+        const data = await loadCounterfactual(card, snap);
+        if (!box) {
+          box = document.createElement("div");
+          box.id = "rv-counterfactual";
+          box.className = "rv-facts";
+          actions.parentElement.appendChild(box);
+        }
+        box.dataset.open = "1";
+        counterBtn.setAttribute("aria-expanded", "true");
+        box.innerHTML = renderCounterfactual(data, card);
+      } catch (err) {
+        live("改变条件读取失败：" + err.message);
+      } finally { counterBtn.disabled = false; }
+    });
+    actions.appendChild(counterBtn);
+  }
+
+  async function loadCounterfactual(card, snap) {
+    const region = (snap.scope || {}).region || "demo";
+    const runId = (snap.scope || {}).run_id || $("rv-run").value.trim();
+    const events = ((snap.scope || {}).event_ids || []).join(",");
+    const url = "/api/yantai/material-revisions/" +
+      encodeURIComponent(snap.changeId) + "/counterfactual?region=" +
+      encodeURIComponent(region) + "&run_id=" + encodeURIComponent(runId) +
+      (events ? "&event_ids=" + encodeURIComponent(events) : "");
+    const response = await fetch(url, { credentials: "same-origin" });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) {
+      throw new Error(data.detail || ("HTTP " + response.status));
+    }
+    return data;
+  }
+
+  function renderCounterfactual(data, card) {
+    if (!data.allowed) {
+      return '<p class="rv-note">基线依据不完整，不能做假设对照。' +
+        esc(data.note || "") + "</p>";
+    }
+    const labels = { one_cell: "只补一格", two_cells_bad_time: "补齐但时间不符",
+      qualified: "同地同窗合格材料" };
+    const rows = (data.scenarios || []).map((scenario) => {
+      const mine = (scenario.events || []).find(
+        (item) => item.event_id === card.event_id) || {};
+      return "<tr><td>" + esc(labels[scenario.id] || scenario.label) +
+        "</td><td>" + esc(mine.original_assessment || "—") + "</td><td>" +
+        esc(mine.hypothetical_assessment || "—") + "</td><td>" +
+        (mine.changed ? "改变" : "不变") + "</td><td>" +
+        esc((mine.remaining_missing || []).join("、") || "—") + "</td></tr>";
+    }).join("");
+    return '<p class="rv-note">假设对照（不可签收、不进入统计）：只重算本次更正涉及的证据；' +
+      "许可状态与活动性质不会因影像恢复而自动成立。</p>" +
+      '<table class="rv-steps"><thead><tr><th>补什么</th><th>原结论</th>' +
+      "<th>假设结论</th><th>是否改变</th><th>仍缺</th></tr></thead><tbody>" +
+      rows + "</tbody></table>";
+  }
+
+  function renderSteps() {
+    const rows = [];
+    const snap = dialog.snapshot();
+    rows.push(["① 提问", "业务端", snap.round ? "完成" : "等待", "本地记录"]);
+    rows.push(["② 识别意图", "业务端/AgentArts",
+      snap.clarify ? "完成（澄清）" : snap.phase === "idle" ? "等待" : "完成", "接口动作"]);
+    rows.push(["③ 只读工具", "受限 MCP",
+      snap.result && (snap.result.receipt_ids || []).length ? "完成" : "等待",
+      snap.result ? "工具回执 " + (snap.result.receipt_ids || []).length : "—"]);
+    rows.push(["④ 遥感事实", "业务端",
+      state.impact ? "完成" : "等待",
+      state.impact ? "快照 " + String(state.impact.snapshot_digest || "").slice(0, 10) : "—"]);
+    rows.push(["⑤ 检索知识", "AgentArts/本地",
+      (snap.result && (snap.result.coverage || {}).coverage_complete) ? "完成" : "待核",
+      "依据本次回执"]);
+    rows.push(["⑥ 反证核对", "本地工具+云端解释",
+      snap.result && snap.result.verification ? (snap.result.verification.ok ? "完成" : "待核") : "等待",
+      snap.result && snap.result.verification ? (snap.result.verification.source || "") : "—"]);
+    rows.push(["⑦ 输出建议", "模型/规则",
+      snap.result ? "完成" : "等待",
+      snap.result && snap.result.timings ? (snap.result.timings.total_ms + " ms") : "—"]);
+    rows.push(["⑧ 人工确认", "业务端",
+      state.acks.length ? "完成（v" + state.acks[state.acks.length - 1].version + "）" : "等待",
+      "人工回执"]);
+    $("rv-steps").innerHTML = rows.map((row) => "<tr>" +
+      row.map((cell) => "<td>" + esc(cell) + "</td>").join("") + "</tr>").join("");
+  }
+
+  function renderObservation() {
+    const box = $("rv-observe");
+    const snap = dialog.snapshot();
+    if (!snap.executionId) { box.textContent = ""; return; }
+    if (!state.observation) {
+      box.textContent = "已收到云端响应，正在核对调用链。";
+      return;
+    }
+    const map = {
+      linked: "已关联", pending: "待关联", unverified: "未核验",
+      ambiguous: "存在多个候选", mismatch: "字段冲突", not_found: "未关联",
+      unconfigured: "观测未配置", manual: "人工核对", not_applicable: "无云端外呼",
+    };
+    box.textContent = "调用链：" + (map[state.observation.link_status] ||
+      state.observation.link_status) +
+      (state.observation.trace_alias ? " · " + state.observation.trace_alias : "") +
+      (state.observation.note ? " · " + state.observation.note : "");
+  }
+
+  function render() {
+    chips(); renderQueue(); renderGrid(); renderAdvice(); renderSteps();
+    renderObservation();
+  }
+
+  function cellPrefix(cell) {
+    const index = String(cell).indexOf(":");
+    return index > 0 ? String(cell).slice(0, index) : "";
+  }
+
+  function failImpact(message, status) {
+    state.impact = null;
+    state.impactError = message;
+    state.phase = "impact_failed";
+    if (status === 401 || status === 403) {
+      // 失去权限时清空内容，不保留旧对象或数量。
+      state.cards = []; state.selected = null; state.cells = {}; state.order = [];
+      state.acks = []; state.observation = null;
+    }
+    render();
+  }
+
+  function impactFailureText(response, body) {
+    const detail = body && (body.detail || body.message);
+    if (response.status === 401) return "登录或权限已失效，旧影响详情不可继续使用。";
+    if (response.status === 403) return "当前角色无权读取该更正影响。";
+    if (response.status === 404) return "没有该更正记录或不属于当前范围。";
+    if (response.status === 409) return "更正版本冲突或版本链未衔接，需刷新后重选。";
+    if (response.status >= 500) return "服务异常，影响详情未核对；不是“未受影响”。";
+    return "影响详情读取失败（HTTP " + response.status + "）" +
+      (detail ? "：" + detail : "");
+  }
+
+  async function fetchImpact(token, key) {
+    const params = new URLSearchParams({ region: key.region || "yantai" });
+    if (key.runId) params.set("run_id", key.runId);
+    if (key.eventIds && key.eventIds.length) params.set("event_ids", key.eventIds.join(","));
+    const url = "/api/yantai/material-revisions/" + encodeURIComponent(key.changeId) +
+      "/impact?" + params.toString();
+    if (state.abort) { try { state.abort.abort(); } catch (_) { /* ignore */ } }
+    const controller = new AbortController();
+    state.abort = controller;
+    let response;
+    try {
+      response = await fetch(url, { credentials: "same-origin", signal: controller.signal });
+    } catch (err) {
+      if (token !== state.seq || err.name === "AbortError") return;
+      failImpact("网络中断，影响详情未核对；可用“重试影响详情”只重取这一项。", 0);
+      return;
+    }
+    if (token !== state.seq) return;
+    let body = null;
+    try { body = await response.json(); } catch (_) { body = null; }
+    if (!response.ok) {
+      failImpact(impactFailureText(response, body), response.status);
+      return;
+    }
+    if (token !== state.seq) return;
+    if (!body || body.found === false) {
+      failImpact("没有可核对的影响详情；未返回记录不能读作可沿用。", 404);
+      return;
+    }
+    if (body.change_id && key.changeId && body.change_id !== key.changeId) {
+      failImpact("影响详情与当前任务的更正号不一致，已拒绝回填。", 409);
+      return;
+    }
+    if (body.snapshot_digest && key.snapshotDigest &&
+        body.snapshot_digest !== key.snapshotDigest) {
+      failImpact("影响详情快照与本次执行不一致，已拒绝回填。", 409);
+      return;
+    }
+    const scopeRun = (body.scope || {}).business_run_id;
+    if (scopeRun && key.runId && scopeRun !== key.runId) {
+      failImpact("影响详情业务批次与当前任务不一致，已拒绝回填。", 409);
+      return;
+    }
+    state.impact = body;
+    state.acks = body.acks || [];
+    state.cells = {};
+    state.order = [];
+    state.cards.forEach((card) => { state.cells[card.event_id] = []; });
+    (body.decisions || []).forEach((decision) => {
+      const list = state.cells[decision.event_id] ||
+        (state.cells[decision.event_id] = []);
+      (decision.fact_decisions || []).forEach((fact) => {
+        (fact.used_cells || []).forEach((cell) => {
+          if (list.indexOf(cell) < 0) list.push(cell);
+          if (state.order.indexOf(cell) < 0) state.order.push(cell);
+        });
+      });
+    });
+    (body.removed_cells || []).forEach((cell) => {
+      if (state.order.indexOf(cell) < 0) state.order.push(cell);
+    });
+    const usedPrefixes = new Set();
+    Object.keys(state.cells).forEach((eventId) => {
+      state.cells[eventId].forEach((cell) => {
+        if (cellPrefix(cell)) usedPrefixes.add(cellPrefix(cell));
+      });
+    });
+    const removedPrefixes = new Set();
+    (body.removed_cells || []).forEach((cell) => {
+      if (cellPrefix(cell)) removedPrefixes.add(cellPrefix(cell));
+    });
+    state.gridMismatch = usedPrefixes.size > 0 && removedPrefixes.size > 0 &&
+      ![...usedPrefixes].some((prefix) => removedPrefixes.has(prefix));
+    const decisions = body.decisions || [];
+    const coverage = body.coverage || {};
+    state.phase = (!decisions.length || coverage.coverage_complete === false)
+      ? "partial" : "impact_ready";
+    render();
+  }
+
+  async function retryImpact() {
+    if (!state.key.changeId) { live("没有可重试的更正任务，请重新开始。"); return; }
+    const token = ++state.seq;
+    state.impactError = null;
+    state.phase = "waiting_impact";
+    render();
+    await fetchImpact(token, state.key);
+  }
+
+  async function execute(button) {
+    if (state.running) return;
+    const token = ++state.seq;
+    if (state.abort) { try { state.abort.abort(); } catch (_) { /* ignore */ } }
+    state.running = true;
+    state.phase = "running";
+    state.impact = null; state.impactError = null; state.gridMismatch = false;
+    state.order = []; state.cells = {}; state.acks = []; state.observation = null;
+    button.disabled = true;
+    button.textContent = "执行中…";
+    render();
+    try {
+      const data = await dialog.run();
+      if (token !== state.seq) return;
+      const snap = dialog.snapshot();
+      const result = (data && data.result) || snap.result;
+      state.cards = (result && result.cards) || [];
+      if (!state.cards.some((card) => card.event_id === state.selected)) {
+        state.selected = state.cards.length ? state.cards[0].event_id : null;
+      }
+      state.cells = {};
+      state.cards.forEach((card) => { state.cells[card.event_id] = []; });
+      state.key = {
+        region: (snap.scope || {}).region || "",
+        runId: (snap.scope || {}).run_id || $("rv-run").value.trim(),
+        releaseId: (snap.scope || {}).release_id || "",
+        eventIds: (snap.scope || {}).event_ids || [],
+        changeId: snap.changeId || (result || {}).change_id || "",
+        executionId: snap.executionId || "",
+        snapshotDigest: (result || {}).snapshot_digest || "",
+        selected: state.selected,
+      };
+      if (!state.cards.length) {
+        failImpact("执行已结束，但没有返回可核对的对象结论。", 0);
+        return;
+      }
+      // 先显示队列，再单独等待影响详情；等待期间不显示空白格或“未受影响”。
+      state.phase = "waiting_impact";
+      render();
+      await fetchImpact(token, state.key);
+      if (token !== state.seq) return;
+      dialog.observation().then((data) => {
+        if (token !== state.seq) return;
+        state.observation = data;
+        renderObservation();
+      }).catch(() => {});
+    } catch (err) {
+      if (token !== state.seq) return;
+      failImpact(err.message || "执行失败，未取得影响详情。", err.status || 0);
+    } finally {
+      if (token === state.seq) {
+        state.running = false;
+        button.disabled = false;
+        button.textContent = "重新执行";
+      }
+    }
+  }
+
+  async function submitAck(card, action) {
+    const snap = dialog.snapshot();
+    const region = (snap.scope || {}).region || "demo";
+    const runId = (snap.scope || {}).run_id || $("rv-run").value.trim();
+    const existing = state.acks.filter((ack) =>
+      ack.event_id === card.event_id && ack.change_id === snap.changeId);
+    const expected = existing.reduce((max, ack) =>
+      Math.max(max, Number(ack.version || 0)), 0);
+    const response = await fetch("/api/yantai/material-revisions/" +
+      encodeURIComponent(snap.changeId) + "/acks?region=" + encodeURIComponent(region) +
+      "&run_id=" + encodeURIComponent(runId), {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        event_id: card.event_id, decision: action, expected_version: expected,
+        idempotency_key: "ui-" + (snap.executionId || "local") + "-" +
+          card.event_id + "-" + action,
+        execution_id: snap.executionId || null,
+        snapshot_digest: (snap.result || {}).snapshot_digest || null,
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+    state.acks = state.acks.filter((ack) => ack.event_id !== card.event_id).concat(
+      [data.ack]);
+    live("已登记 " + (action === "request_review" ? "复核申请" : action));
+    render();
+  }
+
+  function bumpTask() {
+    state.seq += 1;
+    if (state.abort) { try { state.abort.abort(); } catch (_) { /* ignore */ } }
+    state.abort = null;
+    state.impact = null; state.impactError = null; state.gridMismatch = false;
+    state.order = []; state.cells = {}; state.acks = []; state.observation = null;
+    state.key = { region: "", runId: "", releaseId: "", eventIds: [], changeId: "",
+      executionId: "", snapshotDigest: "", selected: "" };
+  }
+
+  $("rv-start").addEventListener("click", async () => {
+    const button = $("rv-start");
+    if (button.disabled) return;
+    button.disabled = true;
+    bumpTask();
+    state.selected = null; state.cards = [];
+    state.phase = "running";
+    render();
+    try {
+      const selection = {
+        region: $("rv-region").value,
+        runId: $("rv-run").value.trim(),
+        eventIds: $("rv-events").value.split(",").map((item) => item.trim())
+          .filter(Boolean),
+      };
+      await dialog.issueScope(selection);
+      await dialog.start($("rv-question").value.trim() || "这次哪些建议要重看？");
+    } catch (err) {
+      state.impactError = err.message || "提交失败";
+      state.phase = "impact_failed";
+      live("提交失败：" + err.message);
+    } finally {
+      button.disabled = false;
+      syncPagePhase(dialog.snapshot());
+      render();
+    }
+  });
+  $("rv-reset").addEventListener("click", () => {
+    bumpTask();
+    state.selected = null; state.cards = [];
+    state.phase = "idle"; state.running = false;
+    const button = $("rv-start");
+    if (button) { button.disabled = false; button.textContent = "确认范围并提问"; }
+    dialog.reset(); render();
+  });
+
+  function syncPagePhase(snap) {
+    if (state.running) return;
+    if (["waiting_impact", "impact_ready", "partial", "impact_failed",
+         "cancelled"].includes(state.phase)) return;
+    state.phase = snap.clarify ? "clarify"
+      : snap.phase === "ready" ? "ready_scope"
+      : snap.phase === "failed" ? "impact_failed" : "idle";
+  }
+
+  dialog.subscribe(() => {
+    const snap = dialog.snapshot();
+    $("rv-start").disabled = snap.busy;
+    syncPagePhase(snap);
+    // 卡片只由 execute 的同一任务填充；轮询完成不等于影响详情已核对。
+    render();
+  });
+
+  $("rv-region").addEventListener("change", (event) => {
+    // 切区立即清空旧批次、事件、更正、引用与图层，不等待下一次提交。
+    bumpTask();
+    state.cards = []; state.selected = null; state.impact = null;
+    state.phase = "idle"; state.running = false;
+    dialog.reset();
+    const region = event.target.value;
+    $("rv-run").value = region === "demo" ? "fixture-m1" : "";
+    $("rv-events").value = region === "demo" ? "A,B,C" : "";
+    $("rv-kind").textContent = region === "demo" ? "合成图斑（隔离）" : "授权数据";
+    live(region === "demo"
+      ? "已切到合成演练：仅用于逻辑回归，不作为真实影响。"
+      : "已切到授权数据；未接入真实更正单时保持缺项。");
+    render();
+  });
+
+  async function initMaterialStatus() {
+    const select = $("rv-region");
+    try {
+      const response = await fetch("/api/yantai/material-status",
+        { credentials: "same-origin" });
+      const data = await response.json().catch(() => ({}));
+      state.demoEnabled = !!(data && data.demo_enabled && data.mode === "demo");
+      select.innerHTML = '<option value="yantai">烟台授权数据</option>' +
+        (state.demoEnabled ? '<option value="demo">合成演练（隔离实例，仅逻辑回归）</option>' : "");
+      select.value = "yantai";
+      $("rv-run").value = "";
+      $("rv-events").value = "";
+      $("rv-kind").textContent = "授权数据";
+      document.body.dataset.materialReady = "1";
+      if (data && data.connected === false) {
+        $("rv-advice").innerHTML = '<p class="rv-err">资料源未接入：' +
+          esc(data.reason || "真实更正资料未配置") +
+          "。没有真实更正单时不展示“更正前/后”，也不制造一笔更正。</p>";
+      }
+    } catch (_) {
+      select.innerHTML = '<option value="yantai">烟台授权数据</option>';
+      select.value = "yantai";
+      document.body.dataset.materialReady = "1";
+    }
+  }
+
+  initMaterialStatus().finally(() => render());
+})();
+</script>
+</body>
+</html>

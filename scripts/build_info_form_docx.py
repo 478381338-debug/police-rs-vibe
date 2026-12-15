@@ -101,12 +101,18 @@ def main() -> int:
         "彻底消除“remote_resp 早退绕过安全”的漏洞。审计字段固定为 run_id、event_key、tool_call_id、"
         "field_path、source_version、window、missingness。")
 
-    doc.add_heading("四、应用价值（40%）", level=1)
-    doc.add_heading("4.1 真实多源工具链与公网服务", level=2)
+    doc.add_heading("3.4 精细化更正逐格追溯与反事实推演", level=2)
     doc.add_paragraph(
-        "已接入 27 个只读工具：事件/案件/证据链、法条检索、到达圈、天气窗口、多源图层、河道候选、模型门禁、"
-        "InSAR 与高分复核等；公网服务 https://police-yantai-ai.tailcda52b.ts.net 仅暴露受控入口，"
-        "除 /api/health 外均需登录与角色校验。")
+        "研判时冻结 20m 格网引用快照，上游影像局部更正时逐格求交精准区分“依据失效/可沿用/无关/待补”，"
+        "后端独立复算交叉核对并禁止对失效结论签收 reuse；提供只读“查看改变条件”反事实推演。"
+        "在 20 个合成更正场景中，68 项同景候选有 6 项因掩膜缺失保留待补；其余 62 项中逐格核验将提醒从 62 次减至 26 次（降幅 58.06%），"
+        "与独立规则逐组复算一致（仅代表合成基线对照，不外推真实业务零漏报）。")
+    doc.add_heading("四、应用价值（40%）", level=1)
+    doc.add_heading("4.1 真实多源工具链与跨区零代码配置", level=2)
+    doc.add_paragraph(
+        "当前本地、公网 `/api/health` 与 AgentArts 控制台均已全量对齐 33/33 只读 MCP 工具与 8/8 份知识库文档（2026-12-14 发布 v20261214230915，7 项云端实测全量 HTTP 200 且 OpsTrace 7 天记录 290 条；2026-12-10 v20261210200606 留档 28 工具/6 知识库作为历史基线）；"
+        "区域配置包（region_pack）去除前缀硬编码，已完成横州专属规则命中与第 3 样区莱州零代码扩展验证；"
+        "同批 12 条烟台线索同等覆盖 36 项疑点的本地规划复算中，每 6 条一组将计划影像名额从 12 景降至 2 景（降幅 83.33%，计划内业 216→224 分钟；单组 12 条压至 1 景仅覆盖 28/36 项），16 并发压测达 207.58 req/s。")
     doc.add_heading("4.2 可量化评测与 4 臂对照", level=2)
     doc.add_paragraph(
         "严格判分 v3：45 基线 + 12 对抗题，本地完整工作流 C4 为 57/57、逐事实引用率 100%、无出处断言 0、越权 0；"
@@ -127,12 +133,13 @@ def main() -> int:
 
     doc.add_heading("五、技术架构与运行环境", level=1)
     _table(doc, [
-        ("云端平台", "华为云 AgentArts：智能体应用 + 远程 MCP（police-rs-readonly，27 只读工具）+ 知识库（生态警务 5 文件）"),
+        ("云端平台", "华为云 AgentArts：mining-watch-orchestrator（v20261214230915 绑 33/33 工具、8/8 知识库、Runtime v2 2000mCPU/8192MiB）+ 工作流工具栏 HTTP请求节点绕过方案"),
+        ("本地与云化架构", "试点现网为 ECS + FastAPI + SQLite + Tailscale Funnel + OBS 演练桶；deploy/huawei/ 已适配 Nginx TLS + RDS PG15 + DCS Redis 6 + OBS 生产桶"),
         ("本地编排", "Python FastAPI + 多 Agent 黑板（Orchestrator/Scout/Skeptic/Jurist/Inspector/Critic）"),
         ("遥感数据", "Sentinel-2 L2A（Earth Search/CDSE）；GEE 陆地统计栅格；CDSE S1 IW SLC InSAR；高分 Wayback 目视复核"),
         ("数据口径", "GEE harmonized 反射率 = DN × 0.0001（不再减 0.1）；CDSE PB≥04.00 = (DN−1000)/10000；单期指数裁剪 [-1,1]，双期差值 [-2,2]"),
         ("运行环境标识", "agentarts_runtime / agentarts_studio_preview / local_multi / stopped_fail_safe 四态枚举，接口、前端徽章、评测 JSON 强制携带"),
-        ("超时与降级", "Runtime 默认 40 s，严格低于外层 /chat 45 s；401/403/超时按策略显示“本地回退”或“已停止”，不静默伪装"),
+        ("超时与降级", "代码默认 40 s / 45 s，生产 ECS 与 .env.example 均已同步为 85 s / 90 s（2026-12-15 实测 52.39 s/52.40 s agentarts_runtime E2E 零超时通过）；401/403/超时按策略显式回退或停止"),
     ])
 
     doc.add_heading("六、数据与样本边界（必须如实披露）", level=1)
