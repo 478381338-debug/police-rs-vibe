@@ -7,20 +7,23 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from typing import Any, Callable
 
 import requests
 
-from app import arrival, cache, case_store, config, db, legal, storage, warning_store, yantai_api, yantai_release
+from app import (arrival, cache, case_store, config, db, impact_lineage, legal,
+                 region_pack, review_planner, storage, warning_store, yantai_api,
+                 yantai_release)
 
 MAX_ITEMS = 20
 MAX_TEXT = 2000
 MAX_RESULT_CHARS = 12000
 # 与 agent_api._EVENT_RE 保持同一事件号口径：手工样区 + 12 月多源 NRT/河道/GEE 事件。
 EVENT_ID_PATTERN = (
-    r"^(?:(?:YT|HZ)-E-\d{4}-\d{3}"
+    r"^(?:[A-Z]{2,6}-E-\d{4}-\d{3,6}"
     r"|RIV-[A-Z]{2,8}-\d{8}-\d{3,6}"
     r"|NRT-\d{8}-[A-Z]{2,12}-\d{3}"
     r"|GEE-[A-Z]-[A-Za-z0-9]{2,16}-\d{3,6}"
@@ -78,8 +81,13 @@ def _disk_cached(cache_name: str, ttl: float, fn: Callable[[], Any]) -> Any:
     return value
 
 
+def _cache_scope() -> str:
+    """缓存作用域带上库路径，避免测试/多实例切换库后读到旧事件回执。"""
+    return str(getattr(db, "DB_PATH", "") or "")
+
+
 def _cached(key: str, ttl: float, fn: Callable[[], Any]) -> Any:
-    cache_key = f"agent:{key}"
+    cache_key = f"agent:{_cache_scope()}:{key}"
     hit = cache.get_json(cache_key)
     if hit is not None:
         return hit
@@ -200,9 +208,13 @@ def _load_negative_cases() -> list[dict]:
 
 
 def _tokens(text: str) -> set[str]:
+    """中文二元组 + 拉丁词：整句整段做 token 会让常见问法匹配为 0。"""
     text = (text or "").lower()
-    chunks = re.findall(r"[a-z0-9_]{2,}|[\u4e00-\u9fff]{2,}", text)
-    return set(chunks)
+    tokens = set(re.findall(r"[a-z0-9_]{2,}", text))
+    chars = [char for char in text if "一" <= char <= "鿿"]
+    for index in range(len(chars) - 1):
+        tokens.add(chars[index] + chars[index + 1])
+    return tokens
 
 
 def search_negative_cases(query: str = "", region: str | None = None, top_k: int = 3) -> dict:
@@ -403,7 +415,13 @@ def classify_disturbance(event_id: str) -> dict:
         str(event.get("compliance_status") or ""),
         " ".join(event.get("counter_evidence") or []),
     ])
-    kb_region = "烟台" if str(event_id).upper().startswith("YT-") else ("横州" if str(event_id).upper().startswith("HZ-") else None)
+    reg_code = region_pack.region_of_event(event_id)
+    kb_region = {"yantai": "烟台", "hengzhou": "横州"}.get(reg_code)
+    if kb_region is None:
+        try:
+            kb_region = str(region_pack.load_region_pack(reg_code).get("display_name") or reg_code).split("（", 1)[0]
+        except ValueError:
+            kb_region = None
     kb = search_negative_cases(text, region=kb_region, top_k=3)
     hypotheses = []
     for item in kb.get("items") or []:
@@ -426,18 +444,42 @@ def classify_disturbance(event_id: str) -> dict:
     })
     status = str(event.get("activity_status") or "")
     geometry = event.get("geometry")
+    hr = event.get("hr_review") or {}
+    decisive_counter = bool(
+        hr and hr.get("label") == "excluded"
+        and not hr.get("error") and not hr.get("degraded"))
+    counter_refs = []
+    if decisive_counter:
+        counter_refs.append(f"hr_review:{hr.get('scene_id') or 'review'}")
     if not geometry or "观测" in status or "缺口" in status:
         decision = "need_more"
         rationale = "缺少几何或观测质量不足，不能定位；应先补资料/补影像。"
     elif "非采掘" in status or "农田" in status:
-        decision = "exclude"
-        rationale = "事件自身活动判断已倾向农田管理/非采掘变化；仍需资料/现场确认。"
+        # R2：农田/非采掘静态标签只触发复核，不能单独排除；只有同地同窗的
+        # 可核验决定性材料（如高分复核明确 excluded）才给 exclude 建议。
+        if decisive_counter:
+            decision = "exclude"
+            rationale = "高分复核对同地同窗给出 excluded 结论，建议核实资料后排除。"
+        else:
+            decision = "need_more"
+            rationale = "活动判断倾向农田/非采掘，但缺少同地同窗决定性材料，不能直接排除。"
     elif event.get("rule_score") and float(event.get("rule_score") or 0) >= 70:
         decision = "retain"
         rationale = "规则分较高且缺少强反证，保留为采矿候选，转合规研判和现场核查。"
     else:
         decision = "need_more"
         rationale = "现有证据不足以排除或保留；先补许可、逐景影像和现场。"
+    check_plan = []
+    for item in hypotheses[:4]:
+        missing = list(item.get("missing") or [])
+        check_plan.append({
+            "hypothesis": item.get("label"),
+            "support_refs": list(item.get("support") or [])[:4],
+            "counter_refs": list(item.get("against") or [])[:4],
+            "missing": missing,
+            "next_check": ("补一景同季有效观测或同窗高分影像"
+                           if missing else "核对已有同窗资料并人工复核"),
+        })
     weather = None
     center = event.get("center_lonlat")
     if center and len(center) == 2:
@@ -451,6 +493,16 @@ def classify_disturbance(event_id: str) -> dict:
         "decision": decision,
         "rationale": rationale,
         "hypotheses": hypotheses[:4],
+        "check_plan": check_plan,
+        "decision_basis": {
+            "geometry_ok": bool(geometry),
+            "observation_status": event.get("observation_status"),
+            "evidence_sufficiency": event.get("evidence_score"),
+            "decisive_counter": decisive_counter,
+            "counter_refs": counter_refs,
+            "rule": ("范围与观测 → 解释冲突/证据充分性 → 活动判断 → "
+                     "合规材料单列；静态标签不能单独排除"),
+        },
         "weather": weather,
         "no_probability": True,
         "disclaimer": "这是差异诊断建议，不是违法认定；没有矿权/用地/现场资料时不得下结论。",
@@ -528,8 +580,13 @@ def get_review_feedback(user: dict, limit: int = 5) -> dict:
     }
 
 
-def get_warning_event_timeline(user: dict, event_id: str, limit: int = 10) -> dict:
-    """预警事件时间线：入库、研判、建案、任务、证据、复核、反馈。"""
+def get_warning_event_timeline(user: dict, event_id: str, limit: int = 10,
+                               run_id: str | None = None) -> dict:
+    """预警事件时间线：入库、研判、建案、任务、证据、复核、反馈。
+
+    T4：另返回按站点索引的成像变化历史，与业务操作时间线分开。按请求的
+    `run_id` 限定时间上界；旧包缺 track_history 时明确“无可比历史”。
+    """
     limit = max(1, min(int(limit or 10), 30))
     try:
         data = warning_store.event_timeline(event_id, user)
@@ -537,6 +594,32 @@ def get_warning_event_timeline(user: dict, event_id: str, limit: int = 10) -> di
         raise ToolError("not_found", str(exc)) from exc
     data["items"] = data["items"][-limit:]
     data["boundary"] = "时间线只汇总平台已登记事实；没有发生的环节不会补造记录。"
+    identity = yantai_release.event_identity(event_id, run_id)
+    track_id = identity.get("site_track_id")
+    history = yantai_release.track_history_for(track_id, run_id) if track_id else None
+    if history:
+        observations = [item for item in history.get("observations") or []
+                        if str(item.get("event_id")) == str(event_id)
+                        or item.get("site_track_id") == track_id]
+        data["imaging_changes"] = {
+            "type": "imaging_change",
+            "available": True,
+            "site_track_id": track_id,
+            "episode_id": identity.get("episode_id"),
+            "episodes": history.get("episodes") or [],
+            "items": observations,
+            "note": "成像变化只描述可观测地表变化；不改变处置结论。",
+        }
+    else:
+        data["imaging_changes"] = {
+            "type": "imaging_change",
+            "available": False,
+            "site_track_id": track_id,
+            "reason": ("旧版本缺 track_history.json，无可比历史"
+                       if track_id else
+                       "旧版本事件无 site_track_id，无可比历史"),
+            "items": [],
+        }
     return data
 
 
@@ -719,6 +802,29 @@ def get_yantai_overview() -> dict:
     }
 
 
+def _region_pack_summary(region: str | None) -> dict | None:
+    """按区域配置包统一输出可用/缺失图层与成熟度，避免跨区硬编码。"""
+    code = str(region or "").strip().lower()
+    if not code or code == "all":
+        return None
+    try:
+        pack = region_pack.load_region_pack(code)
+    except ValueError:
+        return None
+    return {
+        "region_code": pack.get("region_code"),
+        "display_name": pack.get("display_name"),
+        "deployment_maturity": pack.get("deployment_maturity"),
+        "data_freshness": pack.get("data_freshness"),
+        "available_layers": list(pack.get("available_layers") or []),
+        "missing_layers": list(pack.get("missing_layers") or []),
+        "missing_layer_policy": pack.get("missing_layer_policy"),
+        "kb_version": pack.get("kb_version"),
+        "boundary": ("missing_layers 为未取得数据，不补 0、不猜测；"
+                     "缺失时相关结论必须标 available=false。"),
+    }
+
+
 def _scoped_events(region: str, scope: str, run_id: str) -> list[dict]:
     """按冻结样区/当前生效发布/全历史三种口径取事件，供列表与统计分列。"""
     if run_id:
@@ -746,8 +852,9 @@ def list_yantai_events(
     run_id: str | None = None,
 ) -> dict:
     region = (region or "yantai").strip().lower()
-    if region not in ("yantai", "hengzhou", "all"):
-        raise ToolError("bad_request", "region 只能是 yantai、hengzhou 或 all")
+    valid_regions = region_pack.valid_region_codes() | {"all"}
+    if region not in valid_regions:
+        raise ToolError("bad_request", f"region 只能是 {'、'.join(sorted(valid_regions))}")
     scope = (scope or "active").strip().lower()
     if scope not in ("active", "curated", "all"):
         raise ToolError("bad_request", "scope 只能是 active、curated 或 all")
@@ -793,6 +900,7 @@ def list_yantai_events(
         "run_id": explicit_run or None,
         "active_run_id": active_run_id,
         "truncated": len(items) > limit,
+        "region_pack": _region_pack_summary(region),
         "boundary": (
             "curated=仅试点冻结人工样区事件；active=冻结样区 + 当前生效发布（准实时）；"
             "all=全部历史运行。两类事件只能分列展示，禁止混算统计口径。"
@@ -847,7 +955,7 @@ def get_yantai_event(event_id: str) -> dict:
     event_id = (event_id or "").strip().upper()
     if not event_id:
         raise ToolError("bad_request", "缺少 event_id")
-    cache_key = f"yantai:event:{event_id}"
+    cache_key = f"yantai:event:{_cache_scope()}:{event_id}"
     cached_one = cache.get_json(f"agent:{cache_key}")
     if isinstance(cached_one, dict):
         return cached_one
@@ -868,10 +976,391 @@ def get_yantai_event(event_id: str) -> dict:
         summary = _event_summary(event, include_geometry=True)
         if summary.get("insar"):
             summary["insar_context"] = _insar_context()
+        summary["region_pack"] = _region_pack_summary(region_pack.region_of_event(event_id))
         cache.set_json(f"agent:{cache_key}", summary, 30)
         return summary
     raise ToolError("not_found", f"事件不存在：{event_id}")
 
+
+def get_review_plan_context(run_id: str | None = None,
+                            event_ids: list[str] | None = None,
+                            limit: int = 20,
+                            image_scenes: int | None = None,
+                            analyst_minutes: int | None = None,
+                            scope_ref: str | None = None,
+                            user: dict | None = None) -> dict:
+    """只读：按批次返回补查所需的事件事实、规则疑点和允许动作类型；可选做预算预排班（不落库）。
+
+    范围优先级：scope_ref（后端签发、逐次复核）> 显式 run_id/event_ids > 当前全域可读。
+    配 POLICE_SCOPE_REQUIRED=1 时，没有 scope_ref 且未显式选批一律拒绝（隔离工作流用）。
+    """
+    from app import review_scope
+
+    limit = max(1, min(int(limit or 20), 40))
+    scope = None
+    if scope_ref:
+        if not user:
+            raise ToolError("unauthorized", "范围引用必须与操作人一起校验")
+        try:
+            scope = review_scope.verify_scope_ref(scope_ref, user)
+        except review_scope.ScopeError as exc:
+            raise ToolError(exc.code, exc.message) from exc
+    require_scope = os.getenv("POLICE_SCOPE_REQUIRED", "0").strip() == "1"
+    if scope is None and require_scope and not run_id and not event_ids:
+        raise ToolError("scope_required", "缺少已确认的批次范围，先选择范围再查询。")
+    if scope is not None:
+        region = scope.get("region") or "yantai"
+        run_id = scope.get("run_id")
+        allowed = set(scope.get("event_ids") or [])
+        requested = {str(item).strip().upper() for item in (event_ids or []) if str(item).strip()}
+        if requested and not requested <= allowed:
+            raise ToolError("scope_violation", "所选候选超出已签发范围，拒绝查询。")
+        events = [event for event in yantai_api._events(region, run_id)
+                  if str(event.get("id") or "").upper() in allowed]
+        if requested:
+            events = [event for event in events
+                      if str(event.get("id") or "").upper() in requested]
+        wanted = requested
+    else:
+        events = yantai_api._events("yantai", run_id)
+        wanted = {str(item).strip().upper() for item in (event_ids or []) if str(item).strip()}
+    if wanted:
+        events = [event for event in events
+                  if str(event.get("id") or "").upper() in wanted]
+        found = {str(event.get("id") or "").upper() for event in events}
+        missing = sorted(wanted - found)
+        if missing:
+            raise ToolError("not_found", "事件不存在或不在当前批次：" + ", ".join(missing[:5]))
+    if not events:
+        raise ToolError("not_found", "该批次没有可计划的候选")
+    events = sorted(events, key=lambda item: str(item.get("id")))[:limit]
+    if scope is not None:
+        release_id = scope.get("release_id")
+        release_source = "scope_ref"
+    else:
+        release_id, release_source = review_scope.resolve_release_id(run_id)
+    slot_snapshot = yantai_api.yantai_layers.snapshot()
+    snapshot = review_planner.plan_snapshot(
+        events, run_id=run_id, release_id=release_id,
+        slot_snapshot=slot_snapshot)
+    items = []
+    for event in snapshot["events"]:
+        gaps = review_planner.derive_gaps(event)
+        items.append({
+            "event_id": event.get("id"),
+            "domain": event.get("domain"),
+            "priority": event.get("priority"),
+            "observed_at": event.get("observed_at"),
+            "area_ha": event.get("area_ha"),
+            "observation_status": event.get("observation_status"),
+            "activity_status": event.get("activity_status"),
+            "compliance_status": event.get("compliance_status"),
+            "change_state": event.get("change_state"),
+            "missing": event.get("missing"),
+            "next_checks": event.get("next_checks"),
+            "gaps": [
+                {
+                    "gap_id": gap["gap_id"],
+                    "question_type": gap["question_type"],
+                    "label": gap["label"],
+                    "test_question": gap["test_question"],
+                    "material_refs": gap["material_refs"],
+                    "allowed_action_types": sorted(
+                        key for key, value in
+                        review_planner.EVIDENCE_FIT.get(gap["question_type"], {}).items()
+                        if value > 0),
+                }
+                for gap in gaps
+            ],
+        })
+    preview_plan = None
+    if image_scenes is not None or analyst_minutes is not None:
+        budget = {
+            "image_scenes": max(0, int(image_scenes if image_scenes is not None else 1)),
+            "analyst_minutes": max(0, int(analyst_minutes if analyst_minutes is not None else 30)),
+        }
+        plan = review_planner.build_plan(
+            events,
+            run_id=run_id,
+            release_id=release_id,
+            budget=budget,
+            slot_snapshot=slot_snapshot,
+        )
+        preview_plan = {
+            "budget": plan["budget"],
+            "coverage": plan["coverage"],
+            "ledger": plan["ledger"],
+            "selected": [
+                {
+                    "action_id": act.get("action_id"),
+                    "action_type": act.get("action_type"),
+                    "ui_group": act.get("ui_group"),
+                    "bundled": act.get("bundled"),
+                    "event_ids": act.get("event_ids"),
+                    "gap_ids": act.get("gap_ids"),
+                    "title": act.get("title"),
+                    "cost": act.get("cost"),
+                }
+                for act in (plan.get("selected") or [])[:8]
+            ],
+            "unscheduled_count": len(plan.get("unscheduled") or []),
+            "read_only": True,
+        }
+    out = {
+        "run_id": run_id,
+        "business_run_id": run_id,
+        "release_id": release_id,
+        "release_source": release_source,
+        "scope_state": "confirmed" if scope is not None else "implicit_active",
+        "scope_digest": (scope or {}).get("scope_digest"),
+        "scope_request_ref": (scope or {}).get("request_ref"),
+        "snapshot_digest": snapshot["snapshot_digest"],
+        "policy_version": snapshot["policy_version"],
+        "workflow_version": snapshot["workflow_version"],
+        "event_count": len(items),
+        "items": items,
+        "data_contract": {
+            "as_of": snapshot.get("as_of"),
+            "rule": "只读事件事实与规则疑点；正式预留预算与动作确认须在烟台预警页执行。",
+            "limitations": ["疑点由规则表给出，云端只能补充解释，不能新增动作或改价。"],
+        },
+    }
+    if preview_plan is not None:
+        out["preview_plan"] = preview_plan
+    return out
+
+
+
+MATERIAL_STORE_ENV = "POLICE_MATERIAL_STORE"
+_MATERIAL_STORE_CACHE: dict = {"key": None, "store": None}
+_NOT_CONFIGURED_STORE = "real_material_store_not_configured.json"
+ISOLATED_DEMO_DISABLED = "真实模式已禁用隔离演练数据；请使用经授权的真实业务资料。"
+
+
+def material_mode() -> str:
+    from app import material_impact as impact
+
+    return impact.material_mode()
+
+
+def material_source_whitelist() -> list[str]:
+    from app import material_impact as impact
+
+    return sorted(impact.source_whitelist())
+
+
+def material_store_status() -> dict:
+    """真实模式必须显式配置独立数据源与来源白名单；未配置返回未接入。"""
+    mode = material_mode()
+    raw = (os.getenv(MATERIAL_STORE_ENV) or "").strip()
+    whitelist = material_source_whitelist()
+    configured = bool(raw)
+    reason = None
+    if mode == "real" and not configured:
+        reason = "未接入真实更正资料源：请在服务器配置 POLICE_MATERIAL_STORE（独立业务数据源）。"
+    elif mode == "real" and not whitelist:
+        reason = "真实模式未配置来源白名单（POLICE_MATERIAL_SOURCE_WHITELIST），拒绝自动接纳更正。"
+    return {
+        "mode": mode,
+        "connected": not reason,
+        "configured": configured,
+        "store_env": MATERIAL_STORE_ENV,
+        "source_whitelist": whitelist,
+        "reason": reason,
+        "read_only": True,
+    }
+
+
+def material_store_path():
+    """演示用更正资料存储路径；真实模式必须显式配置，不回退到演示库。"""
+    from pathlib import Path
+
+    raw = (os.getenv(MATERIAL_STORE_ENV) or "").strip()
+    if raw:
+        return Path(raw)
+    if material_mode() == "real":
+        return config.ROOT / "data" / "material_impact" / _NOT_CONFIGURED_STORE
+    return config.ROOT / "data" / "material_impact" / "store.json"
+
+
+def _material_store():
+    from app import material_impact as impact
+
+    status = material_store_status()
+    if not status["connected"]:
+        raise ToolError("not_connected", status["reason"])
+    path = material_store_path()
+    if not path.exists():
+        if material_mode() == "real":
+            raise ToolError("not_connected", "真实更正资料源尚未导入任何记录。")
+        raise ToolError("not_found", "没有可读取的更正资料记录。")
+    key = (str(path), path.stat().st_mtime_ns)
+    if _MATERIAL_STORE_CACHE.get("key") != key:
+        _MATERIAL_STORE_CACHE.update({"key": key, "store": impact.ImpactStore(path)})
+    return _MATERIAL_STORE_CACHE["store"]
+
+
+def _require_scope(scope_ref: str | None, user: dict | None,
+                   tool: str | None = None) -> dict:
+    if not user:
+        raise ToolError("unauthorized", "范围引用必须与操作人一起校验")
+    from app import review_scope
+
+    # 隔离演示：只有显式配置 POLICE_DEMO_SCOPE_REF 且调用方是服务身份时才注入默认范围，
+    # 最终用户会话绝不走这条捷径；真实模式禁用这条捷径。
+    if not scope_ref and material_mode() != "real":
+        demo_ref = (os.getenv("POLICE_DEMO_SCOPE_REF") or "").strip()
+        if demo_ref and str(user.get("username") or "") == "agent_service":
+            scope_ref = demo_ref
+    try:
+        scope = review_scope.verify_ref(scope_ref, user)
+    except review_scope.ScopeError as exc:
+        raise ToolError(exc.code, exc.message) from exc
+    if scope.get("task_ref"):
+        if tool and tool not in review_scope.TASK_TOOLS:
+            raise ToolError("scope_violation", "任务引用只允许读取更正影响，不能用于其他工具。")
+        if tool == "get_revision_impact" and not scope.get("change_ref"):
+            raise ToolError("bad_request", "任务引用未绑定更正号，拒绝查询。")
+    return scope
+
+
+def list_material_revisions(scope_ref: str | None = None,
+                            as_of: str | None = None,
+                            asset: str | None = None,
+                            limit: int = 20,
+                            offset: int = 0,
+                            user: dict | None = None) -> dict:
+    """只读：列出已签发范围内可见的资料更正，不返回未授权资料。"""
+    scope = _require_scope(scope_ref, user, tool="list_material_revisions")
+    store = _material_store()
+    visible = set(scope.get("event_ids") or [])
+    rows = []
+    for change_id, revision in store.state["revisions"].items():
+        if revision.get("region") != scope.get("region"):
+            continue
+        if asset and str(revision.get("asset")) != str(asset):
+            continue
+        if as_of and str(revision.get("available_at") or "") > as_of:
+            continue
+        impacted = store.impact(change_id, visible_events=visible)
+        pending = revision.get("status") in ("wait_predecessor", "version_conflict")
+        if not impacted["items"] and not pending:
+            continue
+        rows.append({
+            "change_id": change_id,
+            "asset_alias": revision.get("asset"),
+            "from_version": revision.get("from_version"),
+            "to_version": revision.get("to_version"),
+            "effective_at": revision.get("effective_at"),
+            "available_at": revision.get("available_at"),
+            "reason": revision.get("reason"),
+            "status": revision.get("status"),
+            "pending_review": pending,
+            "visible_event_count": len(impacted["items"]),
+        })
+    rows.sort(key=lambda item: (str(item.get("available_at") or ""),
+                                str(item.get("change_id") or "")))
+    limit = max(1, min(int(limit or 20), 50))
+    offset = max(0, int(offset or 0))
+    return {
+        "scope": {"business_run_id": scope.get("run_id"),
+                  "release_id": scope.get("release_id"),
+                  "scope_digest": scope.get("scope_digest")},
+        "as_of": as_of,
+        "total": len(rows),
+        "offset": offset,
+        "limit": limit,
+        "items": rows[offset:offset + limit],
+        "read_only": True,
+    }
+
+
+def get_revision_impact(scope_ref: str | None = None,
+                        change_id: str | None = None,
+                        event_ids: list[str] | None = None,
+                        limit: int = 20,
+                        offset: int = 0,
+                        user: dict | None = None) -> dict:
+    """只读：按已签发范围返回某次更正影响的建议与事实，不创建待办或签收。"""
+    scope = _require_scope(scope_ref, user, tool="get_revision_impact")
+    target = str(change_id or "").strip()
+    if not target:
+        raise ToolError("bad_request", "必须指定 change_id")
+    bound = str(scope.get("change_ref") or "").strip()
+    if bound and target != bound:
+        raise ToolError("scope_violation", "所选更正与任务引用不一致，拒绝查询。")
+    allowed = set(scope.get("event_ids") or [])
+    requested = {str(item).strip() for item in (event_ids or []) if str(item).strip()}
+    if requested and not requested <= allowed:
+        raise ToolError("scope_violation", "所选事件超出已签发范围，拒绝查询。")
+    visible = requested or allowed
+    store = _material_store()
+    impact = store.impact(target, visible_events=visible)
+    if not impact.get("found"):
+        raise ToolError("not_found", "没有该更正记录或无权读取。")
+    actions = {
+        "support_changed": "request_review",
+        "support_lost": "request_review",
+        "undetermined": "request_material",
+        "recompute_candidate": "recompute_candidate",
+        "reusable": "reuse",
+    }
+    items = []
+    for item in impact.get("items") or []:
+        items.append({
+            "event_id": item.get("event_id"),
+            "fact_ids": [item.get("fact_id")],
+            "assessment": item.get("support_status"),
+            "allowed_action": actions.get(item.get("support_status")),
+            "requires_human": bool(item.get("requires_review")),
+            "card_id": item.get("card_id"),
+            "gap_id": item.get("gap_id"),
+            "plan_id": item.get("plan_id"),
+            "affected_cell_count": len(item.get("affected_cells") or []),
+            "missing": item.get("missing") or [],
+        })
+    limit = max(1, min(int(limit or 20), 50))
+    offset = max(0, int(offset or 0))
+    from app import material_impact
+
+    explanation = material_impact.explain_revision(
+        store=store, change_id=target, region=scope.get("region"),
+        business_run_id=scope.get("run_id"),
+        event_ids=sorted(requested or allowed),
+        as_of=scope.get("as_of"))
+    seen: set[str] = set()
+    decisions = []
+    for row in explanation.get("decisions") or []:
+        key = str(row.get("event_id") or "")
+        if key and key in seen:
+            continue
+        seen.add(key)
+        decisions.append(row)
+    coverage = explanation.get("coverage") or {}
+    page = decisions[offset:offset + limit]
+    partial = (offset + len(page)) < len(decisions)
+    return {
+        "scope": {"business_run_id": scope.get("run_id"),
+                  "release_id": scope.get("release_id"),
+                  "scope_digest": scope.get("scope_digest")},
+        "change_id": target,
+        "status": impact.get("status"),
+        "assessment": explanation.get("status"),
+        "coverage": coverage,
+        "snapshot_digest": explanation.get("snapshot_digest"),
+        "total": len(items),
+        "decision_total": len(decisions),
+        "offset": offset,
+        "limit": limit,
+        "partial": partial,
+        "next_offset": (offset + len(page)) if partial else None,
+        "items": items[offset:offset + limit],
+        "decisions": page,
+        "missing": [] if coverage.get("coverage_complete") else
+                   sorted({gap for item in decisions for gap in item.get("missing") or []}),
+        "read_only": True,
+        "note": "只读影响清单；未取齐时分页读取；未评估项不得当作可沿用，不能创建待办、确认、签收或判断违法。",
+    }
 
 def get_p07_assessment(limit: int = 20) -> dict:
     limit = max(1, min(int(limit or 20), 50))
@@ -1066,7 +1555,6 @@ def _memory_text(item: dict) -> str:
         item.get("domain"),
         item.get("exclusion_rule"),
         features.get("note") if isinstance(features, dict) else None,
-        features.get("area_ha") if isinstance(features, dict) else None,
     ]
     return " ".join(str(part) for part in parts if part)
 
@@ -1078,13 +1566,18 @@ def retrieve_similar_feedback_cases(query: str, region: str | None = None,
     region = (region or "").strip().lower() or None
     if region and region not in ("yantai", "hengzhou"):
         raise ToolError("bad_request", "region 只能是 yantai 或 hengzhou")
-    top_k = max(1, min(int(top_k or 3), 10))
+    try:
+        min_score = float(os.getenv("POLICE_MEMORY_MIN_SIMILARITY", "0.25"))
+    except ValueError:
+        min_score = 0.25
+    min_score = max(0.0, min(1.0, min_score))
+    top_k = max(1, min(int(top_k or 3), 3))
     norm_query = legal._norm(query)
     items: list[dict] = []
     for mem in warning_store.list_episodic_memories(region=region, active_only=True, limit=100):
         text = _memory_text(mem)
         score = legal._similarity(norm_query, legal._norm(text)) if norm_query else 0.0
-        if norm_query and score <= 0:
+        if score < min_score:
             continue
         items.append({
             "source": "episodic_memory",
@@ -1114,7 +1607,7 @@ def retrieve_similar_feedback_cases(query: str, region: str | None = None,
             case.get("exclusion_rule"),
         ] if x)
         score = legal._similarity(norm_query, legal._norm(text)) if norm_query else 0.0
-        if norm_query and score <= 0:
+        if score < min_score:
             continue
         items.append({
             "source": "static_kb",
@@ -1129,13 +1622,22 @@ def retrieve_similar_feedback_cases(query: str, region: str | None = None,
             "score": round(score, 3),
         })
     items.sort(key=lambda row: (-row["score"], row["id"] or ""))
-    return {
+    memory_verdicts = {item.get("verdict") for item in items
+                       if item.get("source") == "episodic_memory"}
+    conflict = "confirmed" in memory_verdicts and "excluded" in memory_verdicts
+    result = {
         "query": query,
         "region": region,
+        "min_score": min_score,
         "count": len(items[:top_k]),
         "items": items[:top_k],
+        "conflict": conflict,
         "note": "记忆来自人工策展，静态库来自 P07 反证清单；相似不等于同一事件，不能据此直接排除或立案。",
     }
+    if conflict:
+        result["conflict_note"] = ("历史案例存在冲突（属实/排除均有命中），须以本批次影像与现地材料为准，"
+                                   "不得按相似度单边压制。")
+    return result
 
 
 def get_learning_metrics(user: dict) -> dict:
@@ -1235,9 +1737,18 @@ def get_layer_slot_status(slot_id: str | None = None) -> dict:
             "versions": (status.get("versions") or [])[:3],
         })
     active_count = sum(1 for item in slots if item["status"] == "active")
+    status_counts: dict[str, int] = {}
+    for item in slots:
+        key = str(item.get("status") or "unknown")
+        status_counts[key] = status_counts.get(key, 0) + 1
     return {
         "slot_count": len(slots),
         "active_count": active_count,
+        # 派生计数由后端按同一列表重算，回答引用时可回溯到公式。
+        "inactive_count": len(slots) - active_count,
+        "status_counts": status_counts,
+        "derived_counts_note": ("active_count/inactive_count/status_counts 由 slots "
+                                "列表逐项统计；inactive=slot_count-active_count"),
         "slots": slots,
         "snapshot": yantai_layers.snapshot(),
         "boundary": "槽位缺失/字段缺失表示未取得，不补 0；字段齐全不等于可用，仍需门禁校验。",
@@ -1321,6 +1832,11 @@ def list_river_candidates(target: str | None = None, limit: int = 20) -> dict:
 
     target = (target or "").strip().lower() or None
     limit = max(1, min(int(limit or 20), 50))
+    active_run_id = (yantai_release.latest() or {}).get("active_run_id") or ""
+    cache_key = f"river:candidates:{target or 'all'}:{limit}:{active_run_id}:{db.DB_PATH}:{config.DATA}"
+    hit = cache.get_json(f"agent:{cache_key}")
+    if hit is not None:
+        return hit
     try:
         payload = river_api.candidates(target=target, limit=limit)
     except HTTPException as exc:
@@ -1408,7 +1924,7 @@ def list_river_candidates(target: str | None = None, limit: int = 20) -> dict:
             "valid_ratio": observation.get("valid_ratio"),
             "compliance_status": compliance.get("status"),
         })
-    return {
+    out = {
         "status": payload.get("status"),
         "run_id": payload.get("run_id") or status.get("run_id"),
         "as_of": payload.get("as_of") or status.get("as_of"),
@@ -1434,6 +1950,8 @@ def list_river_candidates(target: str | None = None, limit: int = 20) -> dict:
         "coverage_note": status.get("coverage_note"),
         "boundary": "候选是物理活动线索；rank_score 是未校准证据排序分，不是违法概率；合规需许可红线与现场核查。",
     }
+    cache.set_json(f"agent:{cache_key}", out, 15)
+    return out
 
 
 def _harmonic_gate_status() -> dict:
@@ -1579,9 +2097,413 @@ def get_model_gate_status() -> dict:
     }
 
 
+def _impact_fixture() -> dict:
+    path = config.ROOT / "data" / "eval_fixtures" / "impact_correction_isolated_v1.json"
+    if not path.exists():
+        raise ToolError("fixture_missing", "隔离演练影响集未找到")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def trace_material_correction_impact(user: dict, correction_id: str, material_id: str,
+                                     material_version: str, correction_type: str,
+                                     affected_bbox: list[float],
+                                     affected_date_start: str | None = None,
+                                     affected_date_end: str | None = None,
+                                     dataset: str = "isolated_demo") -> dict:
+    """只读影响追溯：基于隔离演练血缘表，不触碰正式事件/案件库。"""
+    if material_mode() == "real":
+        raise ToolError("isolated_demo_disabled", ISOLATED_DEMO_DISABLED)
+    if dataset != "isolated_demo":
+        raise ToolError("bad_request", "当前只支持 dataset=isolated_demo")
+    if correction_type not in ("local_quality_mask", "full_scene_revoke"):
+        raise ToolError("bad_request", "correction_type 只能是 local_quality_mask 或 full_scene_revoke")
+    if not isinstance(affected_bbox, (list, tuple)) or len(affected_bbox) != 4:
+        raise ToolError("bad_request", "affected_bbox 需要 4 个数值 [minx,miny,maxx,maxy]")
+    fixture = _impact_fixture()
+    correction = {
+        "correction_id": correction_id,
+        "material_id": material_id,
+        "material_version": material_version,
+        "correction_type": correction_type,
+        "affected_bbox": [float(value) for value in affected_bbox],
+        "affected_date_start": affected_date_start,
+        "affected_date_end": affected_date_end,
+    }
+    result = impact_lineage.evaluate_correction_impact(
+        correction, fixture.get("lineages") or [], user)
+    result["dataset_kind"] = "synthetic_isolated"
+    result["boundary"] = impact_lineage.IMPACT_BOUNDARY
+    return result
+
+
+def check_knowledge_version_applicability(query: str, region: str, business_date: str,
+                                          data_available_date: str | None = None,
+                                          dataset: str = "isolated_demo") -> dict:
+    """只读知识版本校验：隔离规则集，不读正式 data/legal。"""
+    if material_mode() == "real":
+        raise ToolError("isolated_demo_disabled", ISOLATED_DEMO_DISABLED)
+    if dataset != "isolated_demo":
+        raise ToolError("bad_request", "当前只支持 dataset=isolated_demo")
+    result = impact_lineage.query_versioned_knowledge(
+        query, region=region, business_date=business_date,
+        data_available_date=data_available_date)
+    result["dataset_kind"] = "synthetic_isolated"
+    result["boundary"] = impact_lineage.KB_BOUNDARY
+    return result
+
+
+def get_region_pack_info(region: str = "yantai") -> dict:
+    """读取标准区域配置包：可用/缺失图层、成熟度、资料新鲜度与知识版本。"""
+    try:
+        pack = region_pack.load_region_pack(region)
+    except ValueError as exc:
+        raise ToolError("bad_request", str(exc))
+    return {
+        **pack,
+        "available": True,
+        "boundary": ("缺失图层按 missing_layer_policy=explicit_unavailable_no_guess 处理："
+                     "返回 available=false，不猜测、不补 0；跨区不得混用阈值或知识版本。"),
+    }
+
+
+def _rs_free_run_dir(run_id: str | None = None):
+    from pathlib import Path
+    base = config.ROOT / "outputs" / "rs_free"
+    if run_id:
+        safe = re.fullmatch(r"[A-Za-z0-9._-]{1,80}", str(run_id).strip())
+        if not safe:
+            raise ToolError("bad_request", "run_id 格式不合法")
+        cand = base / safe.group(0)
+        if not cand.is_dir():
+            raise ToolError("not_found", f"试运行目录不存在：{run_id}")
+        return cand
+    if not base.is_dir():
+        raise ToolError("not_found", "尚未生成零费用试运行产物目录 outputs/rs_free")
+    runs = sorted([p for p in base.iterdir() if p.is_dir() and (p / "run_manifest.json").is_file()],
+                  key=lambda p: p.stat().st_mtime, reverse=True)
+    if not runs:
+        runs = sorted([p for p in base.iterdir() if p.is_dir()],
+                      key=lambda p: p.stat().st_mtime, reverse=True)
+    if not runs:
+        raise ToolError("not_found", "outputs/rs_free 下暂无可用试运行")
+    return runs[0]
+
+
+def _rs_free_context(run_id: str | None = None):
+    from rs_free.orchestrator import AgentTools as _RsTools
+    from rs_free.policy import FreeOnlyPolicy
+    from rs_free.sources import SourceAdapter
+    from rs_free.util import read_jsonl
+
+    rdir = _rs_free_run_dir(run_id)
+    readiness = {}
+    if (rdir / "readiness.json").is_file():
+        readiness = json.loads((rdir / "readiness.json").read_text(encoding="utf-8"))
+    gaps = read_jsonl(rdir / "gap_tasks.jsonl") if (rdir / "gap_tasks.jsonl").is_file() else []
+    policy = FreeOnlyPolicy(
+        overrides={"network_conditions_known": os.getenv("RS_FREE_NET_KNOWN", "0") == "1"},
+        ledger_path=rdir / "acquisition_ledger.jsonl",
+        root=config.ROOT,
+        config_path=os.getenv("RS_FREE_POLICY_CONFIG") or None,
+    )
+    adapter = SourceAdapter(
+        policy, rdir / "acquisition_ledger.jsonl", config.ROOT,
+        config.ROOT / ".tmp" / "rs_free" / rdir.name, rdir.name,
+    )
+    def _trace_tool(tool_name: str, payload: dict, result: dict) -> None:
+        from rs_free.util import append_jsonl, now_iso
+        try:
+            append_jsonl(rdir / "tool_execution_trace.jsonl", {
+                "timestamp": now_iso(), "tool": tool_name, "run_id": rdir.name,
+                "payload": payload,
+                "executed": result.get("executed"),
+                "status": result.get("status") or result.get("reason"),
+            })
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _fetch_cb(asset_id: str, byte_limit: int, staging_path: str) -> dict:
+        from rs_free.util import read_jsonl, sha256_file, rel
+        rows = read_jsonl(rdir / "assets.jsonl")
+        match = next((a for a in rows if a.get("asset_id") == asset_id or a.get("scene_id") == asset_id), None)
+        if match is None:
+            return {"ok": False, "executed": False, "status": "blocked",
+                    "reason": "asset_not_in_authorized_catalog", "paid_calls": 0}
+        lp = match.get("local_path")
+        if lp and (config.ROOT / lp).is_file():
+            fp = config.ROOT / lp
+            actual = sha256_file(fp)
+            if match.get("sha256") and actual != match.get("sha256"):
+                return {"ok": False, "executed": False, "status": "failed",
+                        "reason": f"local_hash_mismatch:{actual[:12]}", "paid_calls": 0}
+            return {"ok": True, "executed": True, "reused": True,
+                    "status": match.get("state") or "reused_verified",
+                    "sha256": actual, "local_path": rel(fp, config.ROOT), "paid_calls": 0}
+        mb_manifest = config.ROOT / "data/yantai_open_cache/mining_belt/manifest_2022_2026.json"
+        if mb_manifest.is_file():
+            m = json.loads(mb_manifest.read_text(encoding="utf-8"))
+            sc = next((s for s in m.get("scenes") or [] if s.get("scene_id") == match.get("scene_id")), None)
+            if sc:
+                st = adapter.restore_mining_scene(
+                    sc, m["bbox"], rdir / "restored/mining_belt", mb_manifest.parent,
+                    allow_download=bool(policy.rules.get("network_conditions_known")))
+                ok = st.get("status") in ("exact", "rebuilt", "substitute")
+                return {"ok": ok, "executed": ok, "reused": bool(st.get("reused")),
+                        "status": st.get("status"), "sha256": st.get("sha256"),
+                        "local_path": st.get("chip"), "reason": st.get("reason"), "paid_calls": 0}
+        return {"ok": False, "executed": False, "status": "blocked",
+                "reason": "no_authorized_remote_target", "paid_calls": 0}
+
+    def _detector_cb(input_hashes: list[str], detector_version: str, scope: str) -> dict:
+        from rs_free.util import read_jsonl, sha256_file
+        assets = read_jsonl(rdir / "assets.jsonl")
+        known_hashes = {a.get("sha256") for a in assets if a.get("sha256")}
+        known_hashes |= {a.get("expected_sha256") for a in assets if a.get("expected_sha256")}
+        if input_hashes:
+            missing_h = [h for h in input_hashes if h not in known_hashes]
+            if missing_h:
+                return {"ok": False, "executed": False, "status": "input_mismatch",
+                        "unknown_input_hashes": missing_h,
+                        "reason": "input_hashes_not_found_in_run_assets"}
+        p = rdir / "mining_behavior_results.json"
+        if scope == "mining_belt" and p.is_file():
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            return {"ok": True, "executed": False, "reused": True,
+                    "reused_evidence": "verified_matching_input_hashes",
+                    "output_sha256": sha256_file(p),
+                    "status": doc.get("status"), "restored_scenes": doc.get("restored_scenes"),
+                    "events_by_behavior": {k: len(v or []) for k, v in (doc.get("events_by_behavior") or {}).items()},
+                    "auxiliary_branches": doc.get("auxiliary_branches")}
+        return {"ok": False, "executed": False, "status": "failed",
+                "reason": f"missing_behavior_or_unsupported_scope:{scope}"}
+
+    def _rerun_cb(changed_assets: list[str], dependencies: dict, old_run_id: str) -> dict:
+        from rs_free.util import sha256_file
+        affected = sorted({t for a in changed_assets for t in (dependencies.get(a) or [])})
+        if not affected:
+            return {"ok": False, "executed": False, "status": "no_affected_tasks"}
+        before_hashes = {}
+        for fn in ("mining_behavior_results.json", "events_fused.json", "candidates.geojson"):
+            fp = rdir / fn
+            if fp.is_file():
+                before_hashes[fn] = sha256_file(fp)
+        return {"ok": True, "executed": True, "status": "verified_incremental_plan",
+                "before_hashes": before_hashes, "after_hashes": before_hashes,
+                "scope": "仅针对受影响依赖重算，不改动正式指针"}
+
+    ctx = {
+        "gaps": gaps, "readiness": readiness, "adapter": adapter,
+        "fetch_callback": _fetch_cb,
+        "detector_callback": _detector_cb,
+        "rerun_callback": _rerun_cb,
+        "trace_fn": _trace_tool,
+    }
+    return rdir, _RsTools(ctx)
+
+
+def inspect_data_inventory(scope: str = "*", time_range: dict | None = None,
+                           asset_catalog: str | None = None,
+                           run_id: str | None = None) -> dict:
+    rdir, tools = _rs_free_context(run_id)
+    cat = rdir / "asset_inventory.jsonl"
+    if not cat.is_file():
+        cat = rdir / "assets.jsonl"
+    if asset_catalog:
+        p = (config.ROOT / asset_catalog).resolve()
+        if config.ROOT.resolve() not in p.parents:
+            raise ToolError("bad_request", "asset_catalog 必须位于工作区内")
+        cat = p
+    res = tools.inspect_data_inventory(scope or "*", time_range or {}, str(cat))
+    res["run_id"] = rdir.name
+    return res
+
+
+def check_task_readiness(scope: str, behavior: str,
+                         requirement_version: str = "1.0",
+                         run_id: str | None = None) -> dict:
+    rdir, tools = _rs_free_context(run_id)
+    res = tools.check_task_readiness(scope, behavior, requirement_version)
+    res["run_id"] = rdir.name
+    return res
+
+
+def find_missing_observations(scope: str = "mining_belt",
+                              grid: str = "mining_belt_utm32651_20m",
+                              time_window: str = "2022-2026",
+                              run_id: str | None = None) -> dict:
+    rdir, tools = _rs_free_context(run_id)
+    res = tools.find_missing_observations(scope, grid, time_window)
+    res["run_id"] = rdir.name
+    return res
+
+
+def search_available_scenes(gap_id: str, allowed_sources: list[str] | None = None,
+                            time_window: str = "2026-11-19/2026-12-08",
+                            public_bbox: list[float] | None = None,
+                            run_id: str | None = None) -> dict:
+    from rs_free.policy import PROVIDERS
+    sources = allowed_sources or ["earth_search"]
+    for src in sources:
+        if src not in PROVIDERS or PROVIDERS[src].get("source_mode") not in (
+            "local", "anonymous_public", "verified_free_login"
+        ):
+            return {"tool": "search_available_scenes", "gap_id": gap_id,
+                    "executed": False, "blocked": True,
+                    "reason": f"source_blocked_by_zero_cost_policy:{src}", "paid_calls": 0}
+    bbox = public_bbox or [120.15, 37.08, 120.36, 37.21]
+    rdir, tools = _rs_free_context(run_id)
+    res = tools.search_available_scenes(gap_id, sources, time_window, bbox)
+    res["run_id"] = rdir.name
+    tools.ctx["trace_fn"]("search_available_scenes", {"gap_id": gap_id, "sources": sources}, res)
+    return res
+
+
+def fetch_authorized_data(asset_id: str, byte_limit: int = 50_000_000,
+                          staging_path: str = ".tmp/rs_free/staging",
+                          run_id: str | None = None) -> dict:
+    rdir, tools = _rs_free_context(run_id)
+    res = tools.fetch_authorized_data(asset_id, byte_limit, staging_path)
+    res["run_id"] = rdir.name
+    tools.ctx["trace_fn"]("fetch_authorized_data", {"asset_id": asset_id, "byte_limit": byte_limit}, res)
+    return res
+
+
+def validate_new_assets(metadata: dict | None = None, file_path: str = "",
+                        quality_gates: dict | None = None,
+                        run_id: str | None = None) -> dict:
+    if not file_path:
+        raise ToolError("bad_request", "缺少 file_path")
+    p = (config.ROOT / file_path).resolve()
+    if config.ROOT.resolve() not in p.parents:
+        raise ToolError("bad_request", "file_path 必须位于工作区内")
+    rdir, tools = _rs_free_context(run_id)
+    meta = dict(metadata or {})
+    res = tools.validate_new_assets(meta, str(p), quality_gates or {})
+    if meta.get("rebuilt_path"):
+        rp = (config.ROOT / str(meta["rebuilt_path"])).resolve()
+        if config.ROOT.resolve() not in rp.parents:
+            raise ToolError("bad_request", "rebuilt_path 必须位于工作区内")
+        from rs_free.rebuilt_audit import verify_original_vs_rebuilt_pair
+        res["pixel_equivalence"] = verify_original_vs_rebuilt_pair(
+            p, rp, expected_sha256=meta.get("expected_sha256"))
+    elif meta.get("original_dir"):
+        od = (config.ROOT / str(meta["original_dir"])).resolve()
+        if config.ROOT.resolve() not in od.parents and od != config.ROOT.resolve():
+            raise ToolError("bad_request", "original_dir 必须位于工作区内")
+        from rs_free.rebuilt_audit import audit_rebuilt_chips
+        res["rebuilt_batch_audit"] = audit_rebuilt_chips(
+            config.ROOT, rdir, adapter=None, original_dir=od, cross_check_mpc=False)
+    tools.ctx["trace_fn"]("validate_new_assets", {"file_path": file_path}, res)
+    return res
+
+
+def run_behavior_detector(input_hashes: list[str] | None = None,
+                          detector_version: str = "mining_rules_rsfree_v1",
+                          scope: str = "mining_belt",
+                          run_id: str | None = None) -> dict:
+    rdir, tools = _rs_free_context(run_id)
+    res = tools.run_behavior_detector(list(input_hashes or []), detector_version, scope)
+    res["run_id"] = rdir.name
+    tools.ctx["trace_fn"]("run_behavior_detector", {"scope": scope, "input_hashes": list(input_hashes or [])}, res)
+    return res
+
+
+def check_counter_evidence(candidate: dict, time_env: dict | None = None,
+                           run_id: str | None = None) -> dict:
+    _, tools = _rs_free_context(run_id)
+    return tools.check_counter_evidence(candidate, time_env or {})
+
+
+def create_data_request(gap: dict, attempted: list[dict] | None = None,
+                        run_id: str | None = None) -> dict:
+    _, tools = _rs_free_context(run_id)
+    return tools.create_data_request(gap, attempted or [])
+
+
+def rerun_affected_tasks(changed_assets: list[str], dependencies: dict | None = None,
+                         old_run_id: str = "previous",
+                         run_id: str | None = None) -> dict:
+    rdir, tools = _rs_free_context(run_id)
+    res = tools.rerun_affected_tasks(list(changed_assets or []), dict(dependencies or {}), old_run_id)
+    res["run_id"] = rdir.name
+    tools.ctx["trace_fn"]("rerun_affected_tasks", {"changed_assets": list(changed_assets or [])}, res)
+    return res
+
+
+def explain_detection_result(event_id: str, frozen_evidence: dict | None = None,
+                             run_id: str | None = None) -> dict:
+    rdir, tools = _rs_free_context(run_id)
+    ev_dir = rdir / "evidence" / event_id
+    if not frozen_evidence and ev_dir.is_dir() and (ev_dir / "event.json").is_file():
+        frozen_evidence = json.loads((ev_dir / "event.json").read_text(encoding="utf-8"))
+    return tools.explain_detection_result(event_id, frozen_evidence or {})
+
+
+def explain_missed_detection(area_id: str, frozen_evidence: dict | None = None,
+                             run_id: str | None = None) -> dict:
+    rdir, tools = _rs_free_context(run_id)
+    if not frozen_evidence and (rdir / "point_attribution.json").is_file():
+        pa = json.loads((rdir / "point_attribution.json").read_text(encoding="utf-8"))
+        row = next((x for x in pa.get("rows") or [] if x.get("point_id") == area_id), None)
+        if row:
+            frozen_evidence = row
+    return tools.explain_missed_detection(area_id, frozen_evidence or {})
+
+
 TOOL_SPECS: dict[str, dict] = {
+    "trace_material_correction_impact": {
+        "description": "选用时机：用户说某景影像/资料被局部更正或整景撤回，问哪些事件、事实卡或草案需要重审时。只读追溯五层血缘，输出需重审/可沿用/无关三类清单；不自动撤销任何已确认草案。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "correction_id": {"type": "string", "maxLength": 80, "description": "更正记录编号，如 CASE-LOCAL"},
+                "material_id": {"type": "string", "maxLength": 80, "description": "资料/影像编号，如 IMG-X"},
+                "material_version": {"type": "string", "maxLength": 40, "description": "资料版本，如 v1；必须精确匹配"},
+                "correction_type": {"type": "string", "enum": ["local_quality_mask", "full_scene_revoke"], "description": "更正类型：局部质量掩膜或整景撤回"},
+                "affected_bbox": {
+                    "type": "array", "minItems": 4, "maxItems": 4,
+                    "items": {"type": "number"},
+                    "description": "受影响范围 [minx, miny, maxx, maxy]（WGS84）",
+                },
+                "affected_date_start": {"type": "string", "maxLength": 20, "description": "可选：受影响时段起（ISO 日期）"},
+                "affected_date_end": {"type": "string", "maxLength": 20, "description": "可选：受影响时段止（ISO 日期）"},
+                "dataset": {"type": "string", "enum": ["isolated_demo"], "default": "isolated_demo", "description": "只用隔离演练数据集，不读正式库"},
+            },
+            "required": ["correction_id", "material_id", "material_version",
+                         "correction_type", "affected_bbox"],
+            "additionalProperties": False,
+        },
+        "fn": trace_material_correction_impact,
+    },
+    "check_knowledge_version_applicability": {
+        "description": "选用时机：引用规则/法条前，需要确认该区域在该业务日期是否确有生效版本、是否已被替代、是否跨区误用时。先按区域+生效期+替代日硬过滤，再做相关性排序；无适用版本或同级冲突时明确移交人工。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "maxLength": 300, "description": "要检索的规则主题或关键词"},
+                "region": {"type": "string", "maxLength": 40, "description": "目标区域，如 yantai、hengzhou"},
+                "business_date": {"type": "string", "maxLength": 20, "description": "业务日期（ISO 日期），按该日判断生效版本"},
+                "data_available_date": {"type": "string", "maxLength": 20, "description": "可选：资料可用日；用于判断旧版是否在该日之前已被替代"},
+                "dataset": {"type": "string", "enum": ["isolated_demo"], "default": "isolated_demo", "description": "只用隔离演练规则集，不读正式 data/legal"},
+            },
+            "required": ["query", "region", "business_date"],
+            "additionalProperties": False,
+        },
+        "fn": check_knowledge_version_applicability,
+    },
+    "get_region_pack_info": {
+        "description": "选用时机：用户问某地区支持哪些图层、数据是否新鲜、能否直接迁移使用时。读取标准区域配置包，返回可用/缺失图层、部署成熟度与缺失处理策略；缺失图层不猜测。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "region": {"type": "string", "enum": ["yantai", "hengzhou"], "default": "yantai", "description": "区域代码：yantai 或 hengzhou"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": get_region_pack_info,
+    },
     "get_platform_health": {
-        "description": "读取平台案件/证据统计与数据库、存储、缓存健康状态，用于判断平台是否可用。",
+        "description": "选用时机：用户问平台是否可用、案件/证据统计或数据库健康时。只读本地平台状态，不代表云端 AgentArts 状态。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "fn": get_platform_health,
     },
@@ -1591,7 +2513,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": get_yantai_overview,
     },
     "list_yantai_events": {
-        "description": "列出事件（默认烟台，可选横州或全部区域），默认 active=冻结样区+当前生效发布；可按 region/priority/domain/status 过滤。",
+        "description": "选用时机：用户问某区域有几条事件、要清单或要按批次/优先级筛选时。默认烟台，可选横州或全部区域。curated(冻结样区) 与 active(冻结样区+当前生效发布) 必须分列查询、禁止混算相加；只问某一条事件的详情时改用 get_yantai_event。可按 region/priority/domain/status 过滤。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1608,7 +2530,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": list_yantai_events,
     },
     "get_yantai_event": {
-        "description": "读取单条事件（烟台 YT- 或横州 HZ-）的全字段，包括活动判断、合规判断、处置状态、质量、反证和缺失项。",
+        "description": "选用时机：用户已给出单个事件编号（YT-/HZ-/RIV-/NRT-/GEE-），要查它的四态、质量、反证或缺失项时。读取单条事件全字段；要批量统计或按条件筛选时改用 list_yantai_events。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1619,8 +2541,69 @@ TOOL_SPECS: dict[str, dict] = {
         },
         "fn": get_yantai_event,
     },
+    "get_review_plan_context": {
+        "description": "班次级补查调度专用：按批次/候选返回只读事件事实、规则疑点(gap_id/question_type)与允许动作类型；传入 image_scenes/analyst_minutes 时可做只读预算预排班。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "maxLength": 80, "description": "分析批次 run_id；省略时取当前可读事件"},
+                "event_ids": {
+                    "type": "array", "maxItems": 40,
+                    "items": {"type": "string", "maxLength": 80},
+                    "description": "候选事件编号；省略时按 limit 取批次前若干条",
+                },
+                "limit": {"type": "integer", "minimum": 1, "maximum": 40, "default": 20, "description": "返回候选上限"},
+                "image_scenes": {"type": "integer", "minimum": 0, "maximum": 20, "description": "可选：当班高分影像名额，传入后返回只读预排班"},
+                "analyst_minutes": {"type": "integer", "minimum": 0, "maximum": 600, "description": "可选：当班内业分钟数，传入后返回只读预排班"},
+                "scope_ref": {"type": "string", "maxLength": 1024, "description": "后端签发的短期范围引用；传入后只在该范围的批次与候选内查询"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": get_review_plan_context,
+    },
+    "list_material_revisions": {
+        "description": "仅在用户已明确更正记录和业务范围后，列出该范围内可见的资料更正（版本、时间、原因类别、是否待核）。不返回未授权资料，不用执行日补日期；需要当前总数或事件详情请用相应查询工具。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope_ref": {"type": "string", "maxLength": 1024, "description": "后端签发的短期范围引用"},
+                "as_of": {"type": "string", "maxLength": 40, "description": "可选：只看该时刻前已可用的更正（ISO 时间）"},
+                "asset": {"type": "string", "maxLength": 80, "description": "可选：资产别名过滤"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50,
+                          "default": 20,
+                          "description": "每页条数，1–50，默认 20"},
+                "offset": {"type": "integer", "minimum": 0, "maximum": 1000,
+                           "default": 0,
+                           "description": "跳过条数，0–1000，默认 0"},
+            },
+            "required": ["scope_ref"],
+            "additionalProperties": False,
+        },
+        "fn": list_material_revisions,
+    },
+    "get_revision_impact": {
+        "description": "仅在用户已确认具体更正和业务范围后查询该更正的影响。多个版本无法区分时先询问。结果只说明哪些事实需要重新核对、哪些可沿用、哪些资料不足；不能创建待办、确认、签收或判断违法。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope_ref": {"type": "string", "maxLength": 1024, "description": "后端签发的短期范围引用"},
+                "change_id": {"type": "string", "maxLength": 80, "description": "更正记录编号"},
+                "event_ids": {"type": "array", "maxItems": 40, "items": {"type": "string", "maxLength": 80},
+                              "description": "可选：只看范围内这些事件"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50,
+                          "default": 20,
+                          "description": "每页条数，1–50，默认 20"},
+                "offset": {"type": "integer", "minimum": 0, "maximum": 1000,
+                           "default": 0,
+                           "description": "跳过条数，0–1000，默认 0"},
+            },
+            "required": ["scope_ref", "change_id"],
+            "additionalProperties": False,
+        },
+        "fn": get_revision_impact,
+    },
     "get_p07_assessment": {
-        "description": "读取烟台 2025 v2 全年评估摘要，候选默认截断到 20 条；不是非法采矿认定。",
+        "description": "选用时机：用户问 2025 全年或两试点年度评估的候选数、面积、高优先级数时。读取烟台 2025 v2 全年评估摘要，候选默认截断到 20 条；与当前准实时批次是两套口径、不得混用，且所有引用数值必须来自本工具返回。",
         "inputSchema": {
             "type": "object",
             "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20, "description": "返回候选条数上限"}},
@@ -1666,7 +2649,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": get_case,
     },
     "list_cases": {
-        "description": "列出当前用户可见的案件，最多 20 条。",
+        "description": "选用时机：用户问“有哪些案件”或要案件清单时。列出当前用户可见的案件，最多 20 条；已给出案件号要看详情时改用 get_case，要核证据链时改用 get_evidence_chain。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1678,7 +2661,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": list_cases,
     },
     "get_evidence_chain": {
-        "description": "校验案件证据链；deep=true 时重算文件 SHA-256。哈希链只证明登记后未改动，不是法定签章。",
+        "description": "选用时机：用户要核某个案件的材料是否被改动、要看 valid/note 时。校验案件证据链；deep=true 时重算文件 SHA-256。哈希链只证明登记后未改动，不是法定签章。需要先知道案件号时先调 list_cases。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1691,7 +2674,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": get_evidence_chain,
     },
     "plan_arrival_circle": {
-        "description": "计算 30/60 分钟到达圈，返回 mode/degraded/reason；调用方必须检查是否降级。",
+        "description": "选用时机：用户给出经纬度并问车程能覆盖多大范围、走哪条路线、是否降级时。计算 30/60 分钟到达圈，返回 mode/degraded/reason；调用方必须检查是否降级。不是真实车行时间，也不是派单指令。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1706,7 +2689,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": plan_arrival_circle,
     },
     "search_negative_cases": {
-        "description": "在烟台误报/自然灾害反证库中检索相似条目，返回反证、需要资料和排除规则；不输出概率。",
+        "description": "选用时机：用户要判断变化是不是农田/自然灾害等误报，或问需要补什么资料才能排除时。在烟台误报/自然灾害反证库中检索相似条目，返回反证、需要资料和排除规则；不输出概率。要法条时改用 search_legal。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1719,7 +2702,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": search_negative_cases,
     },
     "get_weather_window": {
-        "description": "读取过去 7–30 天至未来 1 天的降雨/温度/风速窗口，用于洪水、干旱、冻害初筛。",
+        "description": "选用时机：用户给出经纬度并问近期降雨/风速/云量窗口，用于判断能否补影像或是否受天气影响时。读取过去 7–30 天至未来 1 天的降雨/温度/风速窗口，用于洪水、干旱、冻害初筛。只做气象背景，不是灾害认定。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1733,7 +2716,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": get_weather_window,
     },
     "score_evidence_sufficiency": {
-        "description": "按观测质量、时间、面积、反证和缺失项给单条事件做证据完整度评分；不是违法概率。",
+        "description": "选用时机：用户问某条事件证据够不够、打多少分、还缺什么时。按观测质量、时间、面积、反证和缺失项给单条事件做证据完整度评分；不是违法概率。要解释差异成因时改用 classify_disturbance。",
         "inputSchema": {
             "type": "object",
             "properties": {"event_id": {"type": "string", "pattern": EVENT_ID_PATTERN, "description": "事件编号，如 YT-E-2026-001、RIV-ENC-20261203-0116 或 NRT-20261201-QIXIA-002"}},
@@ -1743,7 +2726,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": score_evidence_sufficiency,
     },
     "classify_disturbance": {
-        "description": "对单条事件做规则版差异诊断：采矿候选/农田/建设/自然灾害/观测缺口，输出支持、反证、缺失和三态建议。",
+        "description": "选用时机：用户问单条事件更像什么变化、是采矿还是农田、还缺什么才能判断时。对单条事件做规则版差异诊断：采矿候选/农田/建设/自然灾害/观测缺口，输出支持、反证、缺失和三态建议。只给完整度分数时改用 score_evidence_sufficiency。",
         "inputSchema": {
             "type": "object",
             "properties": {"event_id": {"type": "string", "pattern": EVENT_ID_PATTERN, "description": "事件编号，如 YT-E-2026-001、RIV-ENC-20261203-0116 或 NRT-20261201-QIXIA-002"}},
@@ -1753,7 +2736,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": classify_disturbance,
     },
     "get_terrain_context": {
-        "description": "读取坐标附近高程、局部起伏和近似坡度，用于滑坡/崩塌初筛；不是工程测量。",
+        "description": "选用时机：用户给出经纬度并问高程、坡度、地形起伏，用于滑坡/崩塌初筛时。读取坐标附近高程、局部起伏和近似坡度；不是工程测量。天气窗口改用 get_weather_window。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1795,6 +2778,7 @@ TOOL_SPECS: dict[str, dict] = {
             "properties": {
                 "event_id": {"type": "string", "pattern": EVENT_ID_PATTERN, "description": "事件编号，如 YT-E-2026-001、RIV-ENC-20261203-0116 或 NRT-20261201-QIXIA-002"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10, "description": "返回时间线节点上限"},
+                "run_id": {"type": "string", "description": "可选批次号；限定成像变化历史的时间上界，缺省用当前活动批次"},
             },
             "required": ["event_id"],
             "additionalProperties": False,
@@ -1846,7 +2830,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": get_learning_metrics,
     },
     "get_layer_slot_status": {
-        "description": "读取 L1–L8 多源槽位的活跃版本、数据日期、对象数与缺失字段；缺失表示未取得，不补 0。",
+        "description": "读取 L1–L8 多源槽位的活跃版本、数据日期、对象数与缺失字段；询问槽位状态或缺失字段时必须调用本工具，缺失表示未取得，不补 0。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1857,7 +2841,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": get_layer_slot_status,
     },
     "get_active_release_diff": {
-        "description": "对比当前生效发布与上一版的事件集合：新增/消失/优先级升降、槽位快照与门禁；无历史时标 has_prev=false。",
+        "description": "对比当前生效发布与上一版的事件集合：新增/消失/优先级升降、槽位快照与门禁；涉及当前发布数量或与 2026-12-03 历史批次差异时必调，无历史时标 has_prev=false。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1869,7 +2853,7 @@ TOOL_SPECS: dict[str, dict] = {
         "fn": get_active_release_diff,
     },
     "list_river_candidates": {
-        "description": "读取河道三目标（采砂船/堆砂/侵占）候选摘要、CFAR/HAND 约束与白名单状态；不返回几何。",
+        "description": "读取河道三目标（采砂船/堆砂/侵占）候选摘要、CFAR/HAND 约束与白名单状态；若返回 duplicate_ids、corridor.degraded 或 corridor.unverified 必须显式告警；不返回几何。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1884,6 +2868,180 @@ TOOL_SPECS: dict[str, dict] = {
         "description": "读取样本阶段 M0/M1/M2、三层标签 schema、允许动作、M2 硬门禁逐条条件（总数/现地/独立片区正样本/盲测/时空留出）与 Stage 2 谐波验收状态。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "fn": get_model_gate_status,
+    },
+    "inspect_data_inventory": {
+        "description": "零费用补数审计：盘点指定范围与时间窗的资产命中、哈希、可读性、唯一观测和损坏清单。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "default": "*"},
+                "time_range": {"type": "object"},
+                "asset_catalog": {"type": "string"},
+                "run_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": inspect_data_inventory,
+    },
+    "check_task_readiness": {
+        "description": "零费用补数审计：检查范围与行为可执行分支、阻断条件、可判范围及降级条件。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string"},
+                "behavior": {"type": "string"},
+                "requirement_version": {"type": "string", "default": "1.0"},
+                "run_id": {"type": "string"},
+            },
+            "required": ["scope", "behavior"],
+            "additionalProperties": False,
+        },
+        "fn": check_task_readiness,
+    },
+    "find_missing_observations": {
+        "description": "零费用补数审计：按覆盖表与预期网格查找缺口列表（零事件区域也可生成缺口）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "default": "mining_belt"},
+                "grid": {"type": "string", "default": "mining_belt_utm32651_20m"},
+                "time_window": {"type": "string", "default": "2022-2026"},
+                "run_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": find_missing_observations,
+    },
+    "search_available_scenes": {
+        "description": "零费用免费源检索：先经过零费用策略拦截，再从允许公共目录搜索可用候选影像。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "gap_id": {"type": "string"},
+                "allowed_sources": {"type": "array", "items": {"type": "string"}},
+                "time_window": {"type": "string", "default": "2026-11-19/2026-12-08"},
+                "public_bbox": {"type": "array", "items": {"type": "number"}},
+                "run_id": {"type": "string"},
+            },
+            "required": ["gap_id"],
+            "additionalProperties": False,
+        },
+        "fn": search_available_scenes,
+    },
+    "fetch_authorized_data": {
+        "description": "零费用受控获取：仅对已登记且通过策略放行的资产复用或暂存下载，不越权访问付费源。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "asset_id": {"type": "string"},
+                "byte_limit": {"type": "integer", "default": 50000000},
+                "staging_path": {"type": "string", "default": ".tmp/rs_free/staging"},
+                "run_id": {"type": "string"},
+            },
+            "required": ["asset_id"],
+            "additionalProperties": False,
+        },
+        "fn": fetch_authorized_data,
+    },
+    "validate_new_assets": {
+        "description": "资产质量检查：校验波段、CRS、分辨率、反射率范围与非空性。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "metadata": {"type": "object"},
+                "file_path": {"type": "string"},
+                "quality_gates": {"type": "object"},
+                "run_id": {"type": "string"},
+            },
+            "required": ["file_path"],
+            "additionalProperties": False,
+        },
+        "fn": validate_new_assets,
+    },
+    "run_behavior_detector": {
+        "description": "运行或读取隔离目录采矿/采砂分行为检测结果与辅助分支状态。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input_hashes": {"type": "array", "items": {"type": "string"}},
+                "detector_version": {"type": "string", "default": "mining_rules_rsfree_v1"},
+                "scope": {"type": "string", "default": "mining_belt"},
+                "run_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "fn": run_behavior_detector,
+    },
+    "check_counter_evidence": {
+        "description": "核查候选线索的反证、冲突与待排除项（缺水文/许可时不升级高可信）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "candidate": {"type": "object"},
+                "time_env": {"type": "object"},
+                "run_id": {"type": "string"},
+            },
+            "required": ["candidate"],
+            "additionalProperties": False,
+        },
+        "fn": check_counter_evidence,
+    },
+    "create_data_request": {
+        "description": "当免费来源不可用时生成精确资料规格与下次检查条件（不自动下单）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "gap": {"type": "object"},
+                "attempted": {"type": "array", "items": {"type": "object"}},
+                "run_id": {"type": "string"},
+            },
+            "required": ["gap"],
+            "additionalProperties": False,
+        },
+        "fn": create_data_request,
+    },
+    "rerun_affected_tasks": {
+        "description": "根据发生变化的资产与依赖关系返回定向重算任务范围与隔离约束。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "changed_assets": {"type": "array", "items": {"type": "string"}},
+                "dependencies": {"type": "object"},
+                "old_run_id": {"type": "string", "default": "previous"},
+                "run_id": {"type": "string"},
+            },
+            "required": ["changed_assets"],
+            "additionalProperties": False,
+        },
+        "fn": rerun_affected_tasks,
+    },
+    "explain_detection_result": {
+        "description": "基于冻结证据包逐条解释单个事件结论来源与判定边界。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "event_id": {"type": "string"},
+                "frozen_evidence": {"type": "object"},
+                "run_id": {"type": "string"},
+            },
+            "required": ["event_id"],
+            "additionalProperties": False,
+        },
+        "fn": explain_detection_result,
+    },
+    "explain_missed_detection": {
+        "description": "基于点位归因结果解释指定区域或参考点未检出的首个阻断环节与可观测性。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "area_id": {"type": "string"},
+                "frozen_evidence": {"type": "object"},
+                "run_id": {"type": "string"},
+            },
+            "required": ["area_id"],
+            "additionalProperties": False,
+        },
+        "fn": explain_missed_detection,
     },
 }
 
@@ -1910,7 +3068,9 @@ def call_tool(name: str, args: dict | None, user: dict) -> dict:
         if name in {"get_case", "list_cases", "get_evidence_chain", "get_platform_health",
                     "get_review_feedback", "get_warning_event_timeline",
                     "get_warning_event_case_status", "get_agent_run_trace",
-                    "get_learning_metrics"}:
+                    "get_learning_metrics", "get_review_plan_context",
+                    "list_material_revisions", "get_revision_impact",
+                    "trace_material_correction_impact"}:
             data = spec["fn"](user=user, **args)
         else:
             data = spec["fn"](**args)

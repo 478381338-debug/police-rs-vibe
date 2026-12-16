@@ -14,25 +14,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import threading
+import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
+import rasterio
 from rasterio.warp import transform, transform_bounds, transform_geom
 from shapely.geometry import mapping, shape
 from shapely.ops import unary_union
 
-from app import (case_api, config, warning_store, yantai_layer_pipeline,
-                 yantai_layers, yantai_nrt, yantai_release, yantai_watch)
+from app import (cache, case_api, config, obslog, review_planner, warning_store,
+                 yantai_layer_pipeline, yantai_layers, yantai_nrt, yantai_release,
+                 yantai_watch)
 from mining_watch import evidence as evidence_mod
 from mining_watch import layer_features, multisource
 
@@ -54,6 +58,161 @@ P07_MINING_V2 = config.DATA / "yantai_2025_v2" / "mine_candidates_mining_belt.ge
 P07_MINING = P07_MINING_V2 if P07_MINING_V2.is_file() else (config.DATA / "yantai_2025" / "candidates_mining_belt.geojson")
 P07_BBOX = [120.185, 37.125, 120.245, 37.175]
 P07_REAL_DIRS = (config.ROOT / "web" / "assets" / "p07", config.ROOT / "out" / "p07_3d")
+TERRAIN_ROOT = DATA_DIR / "terrain"
+_TERRAIN_AOI = {"p07", "p01", "dagujia"}
+_TERRAIN_VERSION_RE = re.compile(r"^v\d{8}_\d{2}$")
+_TERRAIN_ASSET_RE = re.compile(
+    r"^(dsm_utm30\.(?:cog\.tif|f32)|"
+    r"rgb_\d{8}\.(?:webp|png|cog\.tif)|"
+    r"scl_\d{8}\.cog\.tif|"
+    r"valid_mask_\d{8}\.tif|"
+    r"patches_utm\.geojson|qc_report\.json|manifest\.json)$"
+)
+_TERRAIN_MEDIA = {
+    ".f32": "application/octet-stream",
+    ".webp": "image/webp",
+    ".png": "image/png",
+    ".tif": "image/tiff",
+    ".geojson": "application/geo+json",
+    ".json": "application/json",
+}
+
+
+def _terrain_current(aoi: str) -> dict:
+    if aoi not in _TERRAIN_AOI:
+        raise HTTPException(404, "该区域暂无版本化地形资产")
+    return _read_json(TERRAIN_ROOT / aoi / "current.json", {}) or {}
+
+
+def _terrain_manifest_path(aoi: str, version: str | None = None) -> Path:
+    if aoi not in _TERRAIN_AOI:
+        raise HTTPException(404, "该区域暂无版本化地形资产")
+    if version and not _TERRAIN_VERSION_RE.fullmatch(version):
+        raise HTTPException(400, "版本号不合法")
+    current = _terrain_current(aoi)
+    candidates = [version] if version else []
+    candidates += [current.get("active_version"), current.get("previous_version")]
+    for item in candidates:
+        if not item or not _TERRAIN_VERSION_RE.fullmatch(str(item)):
+            continue
+        path = TERRAIN_ROOT / aoi / str(item) / "manifest.json"
+        if not path.is_file():
+            continue
+        payload = _read_json(path, {}) or {}
+        # 清单缺字段视为损坏，继续尝试 previous_version（线上零中断回滚）
+        if payload.get("dem") and payload.get("crs") and payload.get("imagery"):
+            return path
+        print(f"[yantai] 地形清单损坏，跳过 {path}", flush=True)
+    raise HTTPException(404, "地形清单尚未生成")
+
+
+@router.get("/terrain/{aoi}/manifest")
+def terrain_manifest(aoi: str, version: str | None = Query(default=None)):
+    path = _terrain_manifest_path(aoi, version)
+    payload = _read_json(path, {})
+    if not payload:
+        raise HTTPException(404, "地形清单不可读")
+    payload["manifest_url"] = f"/api/yantai/terrain/{aoi}/manifest"
+    return payload
+
+
+@router.get("/terrain/{aoi}/{version}/{filename}")
+def terrain_asset(aoi: str, version: str, filename: str):
+    if aoi not in _TERRAIN_AOI:
+        raise HTTPException(404, "该区域暂无版本化地形资产")
+    if not _TERRAIN_VERSION_RE.fullmatch(version):
+        raise HTTPException(400, "版本号不合法")
+    if not _TERRAIN_ASSET_RE.fullmatch(filename):
+        raise HTTPException(404, "资产不存在")
+    base = (TERRAIN_ROOT / aoi / version).resolve()
+    path = (base / filename).resolve()
+    if base not in path.parents or not path.is_file():
+        raise HTTPException(404, "资产不存在")
+    suffix = ".tif" if filename.endswith(".cog.tif") else path.suffix
+    media = _TERRAIN_MEDIA.get(suffix, "application/octet-stream")
+    headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+    return FileResponse(path, media_type=media, headers=headers)
+
+
+class TerrainProfileIn(BaseModel):
+    from_utm: list[float] = Field(min_length=2, max_length=2)
+    to_utm: list[float] = Field(min_length=2, max_length=2)
+    step_m: float = Field(default=15.0, ge=5, le=100)
+    crs: Literal["EPSG:32651", "EPSG:4326"] = "EPSG:32651"
+
+
+@router.post("/terrain/{aoi}/profile")
+def terrain_profile(aoi: str, body: TerrainProfileIn):
+    """服务端从 dsm_utm30.cog.tif 双线性采样，供前端 A–B 剖面回归对拍。"""
+    import numpy as np
+
+    manifest_path = _terrain_manifest_path(aoi)
+    manifest = _read_json(manifest_path, {}) or {}
+    if not manifest:
+        raise HTTPException(404, "地形清单不可读")
+    manifest["manifest_url"] = f"/api/yantai/terrain/{aoi}/manifest"
+    name = str((manifest.get("dem") or {}).get("cog_url", "")).rsplit("/", 1)[-1]
+    if not name:
+        raise HTTPException(404, "地形栅格未登记")
+    path = (TERRAIN_ROOT / aoi / manifest["version"] / name).resolve()
+    if not path.is_file():
+        raise HTTPException(404, "地形栅格不存在")
+    if body.crs == "EPSG:4326":
+        xs, ys = transform("EPSG:4326", "EPSG:32651",
+                           [body.from_utm[0], body.to_utm[0]],
+                           [body.from_utm[1], body.to_utm[1]])
+        e0, n0, e1, n1 = xs[0], ys[0], xs[1], ys[1]
+    else:
+        e0, n0 = body.from_utm
+        e1, n1 = body.to_utm
+    length = float(math.hypot(e1 - e0, n1 - n0))
+    if length <= 0:
+        raise HTTPException(400, "起止点重合")
+    count = int(length // body.step_m) + 2
+    if count > 2000:
+        raise HTTPException(400, "剖面步长过小，点数超过 2000")
+    dem = manifest.get("dem") or {}
+    a0 = float(dem["affine"][0])
+    a2 = float(dem["affine"][2])
+    a4 = float(dem["affine"][4])
+    a5 = float(dem["affine"][5])
+    nodata = float(dem.get("nodata", -9999.0))
+    with rasterio.open(path) as src:
+        arr = src.read(1).astype("float64")
+    rows, cols = arr.shape
+    points = []
+    for index in range(count):
+        ratio = min(1.0, index / max(1, count - 1))
+        east = e0 + (e1 - e0) * ratio
+        north = n0 + (n1 - n0) * ratio
+        fx = (east - a2) / a0 - 0.5
+        fy = (north - a5) / a4 - 0.5
+        ix = int(math.floor(fx))
+        iy = int(math.floor(fy))
+        value = None
+        if 0 <= ix < cols - 1 and 0 <= iy < rows - 1:
+            tx = fx - ix
+            ty = fy - iy
+            patch = arr[iy:iy + 2, ix:ix + 2]
+            if not (np.any(patch == nodata) or not np.all(np.isfinite(patch))):
+                value = (patch[0, 0] * (1 - tx) + patch[0, 1] * tx) * (1 - ty) + \
+                        (patch[1, 0] * (1 - tx) + patch[1, 1] * tx) * ty
+        points.append({
+            "dist_m": round(ratio * length, 2),
+            "utm_e": round(east, 2),
+            "utm_n": round(north, 2),
+            "elev_m": round(float(value), 2) if value is not None else None,
+            "valid": value is not None,
+        })
+    return {
+        "ok": True,
+        "version": manifest["version"],
+        "length_m": round(length, 2),
+        "step_m": body.step_m,
+        "points": points,
+        "elev_min_m": min((p["elev_m"] for p in points if p["elev_m"] is not None), default=None),
+        "elev_max_m": max((p["elev_m"] for p in points if p["elev_m"] is not None), default=None),
+    }
 
 
 def _p07_real_path(name: str) -> Path:
@@ -157,7 +316,20 @@ ASSESSMENT_FIXES = [
 
 _LOCK = threading.Lock()
 _REVIEW_ROLES = {"admin", "commander", "reviewer"}
+# 试点期 /assist 只对具备研判/复核职责的角色开放，避免无权限账号消耗云端预算。
+_ASSIST_ROLES = {"admin", "reviewer", "commander"}
 _PRIORITY_ORDER = {"P1": 0, "P2": 1, "P3": 2, "Q": 3}
+
+
+def _queue_sort_key(event: dict) -> tuple:
+    """队列口径：核验层级 → 优先级 → 连续细排分（缺分排后，同分保持原序）。"""
+    try:
+        rank = float(event.get("rank_score_continuous") or 0.0)
+    except (TypeError, ValueError):
+        rank = 0.0
+    return (_TIER_RANK.get(event.get("verification_tier"), 3),
+            _PRIORITY_ORDER.get(event.get("priority", "Q"), 9),
+            -rank)
 
 # 固定记录本次试点的产品与观测质量；2025 年严格阈值未检出，不等于没有活动。
 OBSERVATIONS = [
@@ -277,8 +449,28 @@ def _platform_state() -> dict:
     return out
 
 
+def _ensure_release_runs_synced(run: str | None = None) -> None:
+    """确保发布版本中的有效预警批次已同步进 warning_store（跨库部署/重部署不丢事件）。"""
+    try:
+        candidates: list[str] = []
+        if run and run not in ("all", "base"):
+            candidates.append(str(run))
+        else:
+            active = yantai_release.latest().get("active_run_id")
+            if active:
+                candidates.append(str(active))
+            newest_warning = yantai_release.latest_warning_run_id()
+            if newest_warning and newest_warning not in candidates:
+                candidates.append(newest_warning)
+        for rid in candidates:
+            yantai_release.ensure_release_synced(rid)
+    except Exception as exc:
+        print(f"[yantai] 发布批次同步失败：{exc}", flush=True)
+
+
 def _available_runs() -> dict:
     items: list[dict] = []
+    _ensure_release_runs_synced()
     try:
         for row in warning_store.list_warning_runs(50):
             items.append({
@@ -486,8 +678,10 @@ def _region_patch(feature: dict, ub) -> dict | None:
         return None
     center = props.get("center_lonlat")
     center_norm = None
+    center_utm = None
     if center and len(center) == 2:
         xs, ys = transform("EPSG:4326", "EPSG:32651", [center[0]], [center[1]])
+        center_utm = [round(xs[0], 3), round(ys[0], 3)]
         center_norm = [
             round((xs[0] - ub[0]) / (ub[2] - ub[0]), 5),
             round((ub[3] - ys[0]) / (ub[3] - ub[1]), 5),
@@ -495,14 +689,17 @@ def _region_patch(feature: dict, ub) -> dict | None:
     return {
         "id": props.get("id"),
         "area_ha": props.get("area_ha"),
+        "area_ha_utm": round(shape(geom).area / 10000.0, 4),
         "pixel_count": props.get("pixel_count"),
         "center_lonlat": center,
         "center_norm": center_norm,
+        "center_utm": center_utm,
         "bbox_wgs84": props.get("bbox_wgs84"),
         "d_bsi": props.get("d_bsi"),
         "d_ndvi": props.get("d_ndvi"),
         "rule_score": props.get("rule_score"),
         "rings": rings,
+        "geometry_utm": geom,
     }
 
 
@@ -541,6 +738,49 @@ def _span(dates: dict) -> dict | None:
     }
 
 
+def _terrain_brief(aoi: str) -> dict | None:
+    """当前通过验收的地形版本摘要；未生成时返回 None，不阻断业务接口。"""
+    try:
+        current = _terrain_current(aoi)
+    except HTTPException:
+        return None
+    version = current.get("active_version")
+    if not version:
+        return None
+    manifest = _read_json(TERRAIN_ROOT / aoi / str(version) / "manifest.json", {}) or {}
+    if not manifest:
+        return None
+    imagery = manifest.get("imagery") or {}
+    dem = manifest.get("dem") or {}
+    return {
+        "aoi_id": aoi,
+        "version": version,
+        "manifest_url": f"/api/yantai/terrain/{aoi}/manifest",
+        "generated_at": manifest.get("generated_at"),
+        "comparison_ready": bool(imagery.get("comparison_ready")),
+        "default_scene_id": imagery.get("default_scene_id"),
+        "joint_valid_ratio": imagery.get("joint_valid_ratio"),
+        "registration_status": imagery.get("registration_status"),
+        "registration_gcp_rmse_m": imagery.get("registration_gcp_rmse_m"),
+        "registration_gcp_status": imagery.get("registration_gcp_status"),
+        "gcp_count": imagery.get("gcp_count"),
+        "grid_resolution_m": dem.get("grid_resolution_m"),
+        "elev_min_m": dem.get("elev_min_m"),
+        "elev_max_m": dem.get("elev_max_m"),
+        "scenes": [
+            {
+                "id": scene.get("id"),
+                "role": scene.get("role"),
+                "status": scene.get("status"),
+                "valid_ratio": scene.get("valid_ratio"),
+                "product_id": scene.get("product_id"),
+                "acquired_date": scene.get("acquired_date"),
+            }
+            for scene in (imagery.get("scenes") or [])
+        ],
+    }
+
+
 def _region_record(spec: dict) -> dict | None:
     directory = spec["dir"]
     summary = _read_json(directory / "summary.json", {})
@@ -575,6 +815,8 @@ def _region_record(spec: dict) -> dict | None:
     images = {"before": f"{base}/before.png", "after": f"{base}/after.png"}
     if (directory / "overlay.png").exists():
         images["overlay"] = f"{base}/overlay.png"
+    aoi_id = "p07" if spec["id"] == "p07_2023b" else spec["id"]
+    brief = _terrain_brief(aoi_id) if aoi_id in _TERRAIN_AOI else None
     return {
         "id": spec["id"],
         "label": spec["label"],
@@ -601,8 +843,13 @@ def _region_record(spec: dict) -> dict | None:
             "本次规则阈值下 0 个规则候选；0 不等于无采矿，未接入的观测不能当作排除依据。"
             if not patches else None
         ),
+        "data_state": "no_change" if not patches else "ok",
         "images": images,
         "patches": patches,
+        "aoi_id": brief["aoi_id"] if brief else None,
+        "terrain_manifest_url": brief["manifest_url"] if brief else None,
+        "fallback_mode": None if brief else "neutral_terrain",
+        "terrain_brief": brief,
     }
 
 
@@ -939,6 +1186,46 @@ def _base_events(region: str = "yantai") -> list[dict]:
     raise ValueError(f"未知区域：{region}")
 
 
+QC_CONTROL_IDS = {"YT-E-2026-001", "YT-E-2026-002", "YT-E-2026-003"}
+VERIFICATION_TIERS = ("verified_2025_2026", "nrt_candidate", "negative_control")
+_TIER_RANK = {"verified_2025_2026": 0, "nrt_candidate": 1, "negative_control": 2}
+
+
+def _with_verification_tier(event: dict) -> dict:
+    """给事件补 verification_tier；只认显式证据包/现场核验，不靠日期猜。"""
+    event = dict(event)
+    tier = event.get("verification_tier")
+    if not tier:
+        eid = str(event.get("id") or "")
+        if eid in QC_CONTROL_IDS or event.get("category") == "qc_control_sample":
+            tier = "negative_control"
+            event.setdefault("category", "qc_control_sample")
+        elif (event.get("evidence_pack")
+              or event.get("truth_source") == "field_verified"
+              or str(event.get("label_batch") or "").startswith(
+                  "verified_2025_2026")):
+            tier = "verified_2025_2026"
+        elif eid.upper().startswith("HZ"):
+            return event  # 横州基准样本不计入烟台核验层级
+        else:
+            tier = "nrt_candidate"
+    event["verification_tier"] = tier
+    return event
+
+
+def _event_years(event: dict) -> set[int]:
+    """从变化时段/观测日抽取年份，供 year= 过滤。"""
+    years: set[int] = set()
+    for key in ("change_period", "window", "observed_at", "baseline_at"):
+        text = str(event.get(key) or "")
+        for token in text.replace("–", "-").replace("—", "-").split():
+            token = token.strip("()（）,:;，。")
+            head = token[:4]
+            if head.isdigit() and 2000 <= int(head) <= 2100:
+                years.add(int(head))
+    return years
+
+
 def _filter_run(events: list[dict], run: str | None) -> list[dict]:
     if not run or run == "all":
         return events
@@ -951,8 +1238,60 @@ def _filter_run(events: list[dict], run: str | None) -> list[dict]:
     return [e for e in events if e.get("run_id") == run]
 
 
+_SEED_CHECKED_AT = 0.0
+_SEED_CHECK_SECONDS = 60.0
+
+
+def seed_event_store(force: bool = False) -> dict:
+    """确保分析常量里的基准事件都在 warning_events 中。
+
+    启动钩子调用一次；请求热路径只做低频兜底（60 秒），不再每次 GET 扫库比对。
+    """
+    global _SEED_CHECKED_AT
+    now = time.monotonic()
+    if not force and now - _SEED_CHECKED_AT < _SEED_CHECK_SECONDS:
+        return {"skipped": True, "synced": []}
+    synced: list[str] = []
+    stored = warning_store.list_warning_events(include_geometry=False)
+    for scope in REGIONS:
+        base = _base_events(scope)
+        base_ids = {e.get("id") for e in base}
+        stored_ids = {e.get("id") for e in stored if _region_of(e.get("id", "")) == scope}
+        # 多源事件是额外的，不因“集合不等”反复触发基准事件同步。
+        if not base_ids.issubset(stored_ids):
+            warning_store.sync_events(base, **REGION_RUNS[scope])
+            stored = warning_store.list_warning_events(include_geometry=False)
+            synced.append(scope)
+    _SEED_CHECKED_AT = time.monotonic()
+    return {"skipped": False, "synced": synced}
+
+
+_SLIM_KEEP = frozenset({
+    "id", "title", "subtitle", "domain", "domain_label", "priority",
+    "priority_label", "activity_status", "compliance_status",
+    "observation_status", "disposition_status", "lifecycle", "area_ha",
+    "rule_score", "evidence_score", "score_calibrated", "run_id",
+    "first_seen_at", "last_seen_at", "observed_at", "baseline_at",
+    "change_period", "window", "window_start", "window_end",
+    "center_lonlat", "bbox", "case_ref", "verification_tier",
+    "source_type", "source", "data_platforms", "activity_note",
+    "evidence_tier", "rank_score_continuous", "evidence_coverage",
+    "coverage_label", "score_note", "change_state", "change_state_note",
+    "site_track_id", "episode_id", "polygon_ver_id",
+    "first_visible_date", "last_unseen_date", "latest_active_date",
+    "change_interval", "edge_adjacency", "core_min_dist_m",
+    "superseded_at", "superseded_by_run", "superseded_priority",
+})
+
+
+def _slim_event(event: dict) -> dict:
+    """列表/计数口径：只保留列表必需字段；几何与证据长文本仍走 /events/{id}。"""
+    return {k: v for k, v in event.items() if k in _SLIM_KEEP}
+
+
 def _events(region: str = "yantai", run: str | None = None, *,
-            include_quarantined: bool = False) -> list[dict]:
+            include_quarantined: bool = False,
+            include_geometry: bool = True) -> list[dict]:
     """事件来源：warning_events（快照 + 人工研判），分析常量只用于首次播种。
 
     事件号集合变化时自动同步新事件；已有事件的快照和研判保持冻结，
@@ -960,21 +1299,16 @@ def _events(region: str = "yantai", run: str | None = None, *,
     run: None/all 返回全部；base 只返回原版事件；其他按 warning_runs.run_id 过滤。
     批次健康门禁：隔离批次的河道事件默认不返回；显式按 run_id 查询或
     include_quarantined=True 时放行（仅供审计复现）。
+    include_geometry=False 时不返回大体积多边形，用于列表/计数。
     """
     region = (region or "yantai").strip().lower()
     if region not in (*REGIONS, "all"):
         raise ValueError(f"未知区域：{region}")
-    scopes = list(REGIONS) if region == "all" else [region]
     try:
-        stored = warning_store.list_warning_events()
-        for scope in scopes:
-            base = _base_events(scope)
-            base_ids = {e.get("id") for e in base}
-            stored_ids = {e.get("id") for e in stored if _region_of(e.get("id", "")) == scope}
-            # 多源事件是额外的，不因“集合不等”反复触发基准事件同步。
-            if not base_ids.issubset(stored_ids):
-                warning_store.sync_events(base, **REGION_RUNS[scope])
-                stored = warning_store.list_warning_events()
+        if run and run not in ("all", "base"):
+            _ensure_release_runs_synced(run)
+        seed_event_store()
+        stored = warning_store.list_warning_events(include_geometry=include_geometry)
         scoped = [e for e in stored if region == "all" or _region_of(e.get("id", "")) == region]
         scoped = _filter_run(scoped, run)
         if not include_quarantined:
@@ -985,12 +1319,18 @@ def _events(region: str = "yantai", run: str | None = None, *,
             if not explicit_audit:
                 scoped, _dropped = quality_gates.filter_quarantined_events(
                     scoped, registry=registry)
+        scoped = [_with_verification_tier(event) for event in scoped]
+        refs = warning_store.list_case_refs_by_warning_events(
+            [event["id"] for event in scoped])
         for event in scoped:
-            event["case_ref"] = warning_store.get_case_by_warning_event(event["id"])
+            event["case_ref"] = refs.get(event["id"])
+        if not include_geometry:
+            scoped = [_slim_event(event) for event in scoped]
         return scoped
     except Exception as exc:  # 数据库不可用时保持只读可用，但显式报错
         print(f"[yantai] 预警事件库不可用，回退到分析常量：{exc}", flush=True)
-        return _filter_run([_apply_review(e) for e in _base_events(region)], run)
+        return [_with_verification_tier(e) for e in
+                _filter_run([_apply_review(x) for x in _base_events(region)], run)]
 
 
 def _counts(events: list[dict]) -> dict:
@@ -1005,6 +1345,9 @@ def _counts(events: list[dict]) -> dict:
         "mining": count("domain", "mining"),
         "river": count("domain", "river"),
         "pending": sum(1 for e in events if e.get("lifecycle") in ("待研判", "待核查", "待补资料", "待排除")),
+        "verified_2025_2026": count("verification_tier", "verified_2025_2026"),
+        "nrt_candidate": count("verification_tier", "nrt_candidate"),
+        "negative_control": count("verification_tier", "negative_control"),
     }
 
 
@@ -1167,10 +1510,11 @@ _BEHAVIOR_CLASSES = [
 ]
 
 
-def _overview(run: str | None = None) -> dict:
+def _overview(run: str | None = None, events: list[dict] | None = None) -> dict:
     resources = _load_resources()
     rivers = _load_rivers()
-    events = _events("yantai", run)
+    if events is None:
+        events = _events("yantai", run, include_geometry=False)
     state = _check_state()
     summary = _summary()
     return {
@@ -1232,9 +1576,11 @@ def _overview(run: str | None = None) -> dict:
 
 def _workspace(run: str | None = None) -> dict:
     events = _events("yantai", run)
+    overview = _overview(run, events=events)
+    events = sorted(events, key=_queue_sort_key)
     segments, scenes, _ = _river_observations()
     return {
-        "overview": _overview(run),
+        "overview": overview,
         "events": events,
         "river_observations": segments,
         "incremental_scenes": scenes,
@@ -1264,6 +1610,10 @@ class ReviewIn(BaseModel):
     decision: Literal["需补许可", "需高分复核", "需现场核查", "非采掘变化"]
     note: str | None = Field(default=None, max_length=1000)
     basis: str | None = Field(default=None, max_length=1000)
+    # 单事件研判也可带幂等键、前置版本与快照摘要；旧客户端不传时保持原行为。
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=80)
+    expected_version: int | None = Field(default=None, ge=0)
+    snapshot_digest: str | None = Field(default=None, max_length=64)
 
 
 class CaseDraftIn(BaseModel):
@@ -1523,9 +1873,67 @@ def _assessment() -> dict:
     }
 
 
+def _parse_bbox(value: str | None) -> tuple[float, float, float, float] | None:
+    if not value:
+        return None
+    parts = [p.strip() for p in value.split(",")]
+    if len(parts) != 4:
+        raise HTTPException(400, "bbox 必须是 min_lon,min_lat,max_lon,max_lat")
+    try:
+        minx, miny, maxx, maxy = (float(p) for p in parts)
+    except ValueError as exc:
+        raise HTTPException(400, "bbox 必须是四个数字") from exc
+    if minx > maxx or miny > maxy:
+        raise HTTPException(400, "bbox 最小值必须小于最大值")
+    return minx, miny, maxx, maxy
+
+
+def _event_hits_bbox(event: dict, box: tuple[float, float, float, float]) -> bool:
+    minx, miny, maxx, maxy = box
+    geom = event.get("geometry")
+    if geom:
+        try:
+            bx0, by0, bx1, by1 = shape(geom).bounds
+            return not (bx1 < minx or bx0 > maxx or by1 < miny or by0 > maxy)
+        except Exception:  # noqa: BLE001 - 几何异常时退回中心点判断
+            pass
+    center = event.get("center_lonlat")
+    if isinstance(center, (list, tuple)) and len(center) >= 2:
+        try:
+            return minx <= float(center[0]) <= maxx and miny <= float(center[1]) <= maxy
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
+def _events_version() -> int:
+    return cache.get_version("yantai:events")
+
+
+def _overview_with_cache(run: str | None) -> dict:
+    key = f"yantai:overview:{run or '-:all'}:v{_events_version()}"
+    cached = cache.get_json(key)
+    if cached is not None:
+        return cached
+    payload = _overview(run)
+    cache.set_json(key, payload, 300)
+    return payload
+
+
+def warm_query_caches() -> None:
+    """启动后预热常用查询，避免重启后首个用户请求走冷查询。"""
+    try:
+        _overview_with_cache(None)
+        events(region="yantai", priority=None, domain=None, status=None,
+               verification_tier=None, year=None, run=None,
+               include_geometry=False, bbox=None, limit=None, offset=0)
+    except Exception as exc:  # noqa: BLE001 - 预热失败不影响服务
+        print(f"[yantai] 预热查询缓存失败：{exc}", flush=True)
+
+
 @router.get("/overview")
 def overview(run: str | None = Query(default=None, max_length=64)):
-    return _overview(run)
+    return _overview_with_cache(run)
 
 
 @router.get("/workspace")
@@ -1603,6 +2011,8 @@ def release_rollback(run_id: str, request: Request):
     case_api._require_role(user, "admin")
     try:
         latest_doc = yantai_release.rollback(run_id, actor=user)
+    except yantai_release.ReleaseBlocked as exc:
+        raise HTTPException(503, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except LookupError as exc:
@@ -1619,6 +2029,8 @@ def release_rollback(run_id: str, request: Request):
 def release_detail(run_id: str):
     try:
         item = yantai_release.get_release(run_id)
+    except yantai_release.ReleaseBlocked as exc:
+        raise HTTPException(503, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except LookupError as exc:
@@ -1702,7 +2114,7 @@ def layer_job(job_id: str):
 @router.get("/layers/procurement.zip")
 def layers_procurement():
     try:
-        payload, filename = yantai_layer_pipeline.build_procurement_package(20)
+        payload, filename = yantai_layer_pipeline.build_procurement_package(25)
     except yantai_layer_pipeline.PipelineError as exc:
         raise HTTPException(404, str(exc)) from exc
     return StreamingResponse(
@@ -2329,49 +2741,134 @@ def events(region: str = Query(default="yantai"),
            priority: str | None = Query(default=None),
            domain: str | None = Query(default=None),
            status: str | None = Query(default=None),
-           run: str | None = Query(default=None, max_length=64)):
+           verification_tier: str | None = Query(default=None),
+           year: int | None = Query(default=None, ge=2000, le=2100),
+           run: str | None = Query(default=None, max_length=64),
+           include_geometry: bool = Query(default=False),
+           bbox: str | None = Query(default=None, max_length=80),
+           limit: int | None = Query(default=None, ge=1, le=5000),
+           offset: int = Query(default=0, ge=0)):
     region = (region or "yantai").strip().lower()
     if region not in (*REGIONS, "all"):
         raise HTTPException(400, "region 只能是 yantai、hengzhou 或 all")
     if run and run not in ("all", "base") and not multisource.RUN_ID_RE.fullmatch(run):
         raise HTTPException(400, "run 只能是 all、base 或合法 run_id")
-    items = _events(region, run)
-    if priority:
-        items = [e for e in items if e.get("priority") == priority]
-    if domain:
-        items = [e for e in items if e.get("domain") == domain]
-    if status:
-        items = [e for e in items if e.get("activity_status") == status]
-    items.sort(key=lambda e: _PRIORITY_ORDER.get(e.get("priority", "Q"), 9))
-    source = {
-        "yantai": "烟台试点事件台账（人工研判 + 影像证据）",
-        "hengzhou": "横州郁江样区基准事件（公开元数据 + 基准多边形）",
-        "all": "烟台试点 + 横州郁江样区事件台账",
-    }[region]
-    run_id = run if run and run not in ("all", "base") else {
-        "yantai": "yt-events-2026-11-15",
-        "hengzhou": "hz-events-2026-11-15",
-        "all": "yt+hz-events-2026-11-15",
-    }[region]
-    derived_as_of = (max([str(e.get("observed_at") or "") for e in items])
-                     if items else "2026-11-15")
-    contract = {
-        "as_of": "2026-11-15" if not run else derived_as_of,
-        "region": region,
-        "source_age_hours": None,
-        "analysis_run_id": run_id,
-        "run_id": run_id,
-        "run_filter": run,
-        "model_version": ("yantai-evidence-v2-multisource"
-                          if run and run.startswith("multisource-")
-                          else ("yantai-evidence-v1" if region == "yantai" else "benchmark-v1")),
-        "source": source,
-        "event_store": "warning_events",
-        "quality": {"status": "curated" if region == "yantai" else "benchmark",
-                    "label_quality": "rule_score_uncalibrated"},
-        "limitations": ["事件证据完备度不等同违法认定", "规则证据分未校准" if region == "yantai" else "横州未做本地变化检测"],
+    if verification_tier and verification_tier not in VERIFICATION_TIERS:
+        raise HTTPException(400, "verification_tier 只能是 "
+                                 + "/".join(VERIFICATION_TIERS))
+    box = _parse_bbox(bbox)
+    cache_key = None
+    core = None
+    if not include_geometry:
+        # 缓存“过滤后完整列表”，分页只切内存；键含版本号，写库后自动失效。
+        raw = json.dumps([region, priority, domain, status, verification_tier,
+                          year, run, bbox], ensure_ascii=False, sort_keys=True)
+        digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+        cache_key = f"yantai:events:{digest}:v{_events_version()}"
+        core = cache.get_json(cache_key)
+    if core is None:
+        items = _events(region, run, include_geometry=include_geometry)
+        if verification_tier:
+            items = [e for e in items if e.get("verification_tier") == verification_tier]
+        if year:
+            items = [e for e in items if year in _event_years(e)]
+        if priority:
+            items = [e for e in items if e.get("priority") == priority]
+        if domain:
+            items = [e for e in items if e.get("domain") == domain]
+        if status:
+            items = [e for e in items if e.get("activity_status") == status]
+        if box:
+            items = [e for e in items if _event_hits_bbox(e, box)]
+        items.sort(key=_queue_sort_key)
+        source = {
+            "yantai": "烟台试点事件台账（人工研判 + 影像证据）",
+            "hengzhou": "横州郁江样区基准事件（公开元数据 + 基准多边形）",
+            "all": "烟台试点 + 横州郁江样区事件台账",
+        }[region]
+        run_id = run if run and run not in ("all", "base") else {
+            "yantai": "yt-events-2026-11-15",
+            "hengzhou": "hz-events-2026-11-15",
+            "all": "yt+hz-events-2026-11-15",
+        }[region]
+        derived_as_of = (max([str(e.get("observed_at") or "") for e in items])
+                         if items else "2026-11-15")
+        contract = {
+            "as_of": "2026-11-15" if not run else derived_as_of,
+            "region": region,
+            "source_age_hours": None,
+            "analysis_run_id": run_id,
+            "run_id": run_id,
+            "run_filter": run,
+            "include_geometry": include_geometry,
+            "bbox": box,
+            "model_version": ("yantai-evidence-v2-multisource"
+                              if run and run.startswith("multisource-")
+                              else ("yantai-evidence-v1" if region == "yantai" else "benchmark-v1")),
+            "source": source,
+            "event_store": "warning_events",
+            "quality": {"status": "curated" if region == "yantai" else "benchmark",
+                        "label_quality": "rule_score_uncalibrated"},
+            "limitations": ["事件证据完备度不等同违法认定", "规则证据分未校准" if region == "yantai" else "横州未做本地变化检测"],
+        }
+        core = {"items": items, "counts": _counts(items), "contract": contract}
+        if cache_key:
+            cache.set_json(cache_key, core, 300)
+    items = core["items"]
+    contract = core["contract"]
+    total = len(items)
+    page = items[offset:offset + limit] if limit else items[offset:]
+    return {
+        **contract,
+        "data_contract": contract,
+        "items": page,
+        "counts": core["counts"],
+        "total": total,
+        "count": total,
+        "offset": offset,
+        "limit": limit,
+        "page_count": ((total + limit - 1) // limit) if limit else 1,
     }
-    return {**contract, "data_contract": contract, "items": items, "counts": _counts(items)}
+
+
+AOI_BBOX = {
+    "p07": P07_BBOX,
+    "p01": [120.07, 37.41, 120.12, 37.45],
+    "dagujia": [121.108, 37.086, 121.192, 37.154],
+}
+
+
+def _aoi_for_point(lon: float, lat: float) -> str | None:
+    for aoi, bbox in AOI_BBOX.items():
+        if bbox[0] <= lon <= bbox[2] and bbox[1] <= lat <= bbox[3]:
+            return aoi
+    return None
+
+
+def _event_terrain_fields(event: dict) -> dict:
+    """事件的空间归属、地形清单与米制重算面积；缺数据时显式降级。"""
+    center = event.get("center_lonlat")
+    aoi = None
+    if center and len(center) == 2:
+        aoi = _aoi_for_point(center[0], center[1])
+    brief = _terrain_brief(aoi) if aoi else None
+    out = {
+        "aoi_id": aoi,
+        "terrain_manifest_url": brief["manifest_url"] if brief else None,
+        "fallback_mode": None if brief else "neutral_terrain",
+        "data_state": "ok" if brief else "missing_imagery",
+        "terrain_brief": brief,
+    }
+    geom = event.get("geometry")
+    if geom:
+        try:
+            utm_geom = transform_geom("EPSG:4326", "EPSG:32651", geom)
+            out["geometry_utm"] = utm_geom
+            out["area_ha_original"] = event.get("area_ha")
+            out["area_ha"] = round(shape(utm_geom).area / 10000.0, 4)
+        except Exception:  # noqa: BLE001
+            out["geometry_utm"] = None
+    return out
 
 
 @router.get("/events/{event_id}")
@@ -2380,6 +2877,7 @@ def event_detail(event_id: str, request: Request):
     for item in _events("all"):
         if item["id"] == event_id:
             detail = dict(item)
+            detail.update(_event_terrain_fields(detail))
             case = warning_store.get_case_by_warning_event(event_id)
             if case and user:
                 try:
@@ -2411,24 +2909,88 @@ def event_detail(event_id: str, request: Request):
     raise HTTPException(404, "事件不存在")
 
 
+def _assist_rate_limit(user: dict) -> tuple[str, int]:
+    """独立限流桶：每用户 6 次/分钟、全局 20 次/分钟（可配置）。"""
+    per_user = max(1, int(os.getenv("POLICE_RATE_ASSIST_PER_USER_PER_MIN", "6")))
+    global_limit = max(1, int(os.getenv("POLICE_RATE_ASSIST_GLOBAL_PER_MIN", "20")))
+    who = str(user.get("id") or user.get("username") or "unknown")
+    if cache.incr(f"rate:assist:user:{who}", 60) > per_user:
+        return "per_user", 60
+    if cache.incr("rate:assist:global", 60) > global_limit:
+        return "global", 60
+    return "", 0
+
+
+def _assist_budget_ok() -> tuple[bool, int, int]:
+    """按 UTC 自然日计数的调用预算；超限熔断，人工流程不受影响。"""
+    limit = max(1, int(os.getenv("POLICE_ASSIST_DAILY_BUDGET", "200")))
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    key = f"assist:budget:{day}"
+    used = cache.get_int(key, 0)
+    if used >= limit:
+        return False, used, limit
+    cache.set_int(key, used + 1, ttl=90000)
+    return True, used + 1, limit
+
+
+def assist_budget_snapshot() -> dict:
+    """只读预算快照，不递增计数；供健康页与系统说明展示。"""
+    limit = max(1, int(os.getenv("POLICE_ASSIST_DAILY_BUDGET", "200")))
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    used = cache.get_int(f"assist:budget:{day}", 0)
+    return {"used": used, "limit": limit, "remaining": max(0, limit - used), "day_utc": day}
+
+
 @router.post("/events/{event_id}/assist")
 async def assist_event(event_id: str, request: Request):
-    from app import agent_api, event_assist
+    from app import agent_api, agent_runtime, event_assist
 
     user = case_api.current_user(request)
+    if user.get("role") not in _ASSIST_ROLES:
+        obslog.emit("event_assist_blocked", event_id=event_id, role=user.get("role"),
+                    blocked_reason="role_denied")
+        raise HTTPException(403, "当前角色无辅助判读权限")
+    bucket, retry = _assist_rate_limit(user)
+    if bucket:
+        obslog.emit("event_assist_blocked", event_id=event_id, role=user.get("role"),
+                    blocked_reason=f"rate_{bucket}")
+        raise HTTPException(429, "辅助判读请求过于频繁，请稍后再试",
+                            headers={"Retry-After": str(retry)})
     events = await run_in_threadpool(_events, _region_of(event_id))
     event = next((e for e in events if e["id"] == event_id), None)
     if event is None:
         raise HTTPException(404, "事件不存在或不在当前可研判批次")
-    # inputs/studio 契约只传 query，因此对象标识也须进入实际送云的提问。
-    message = (f"请辅助判读事件 {event_id} 的遥感变化。先读取本事件及其分析批次，再检查干扰类型、"
-               "已有反证、相似人工反馈及缺失材料，给出下一步核对建议。缺观测时停止推断。")
-    result = await agent_api.chat(agent_api.ChatIn(event_id=event_id, message=message), user)
-    brief = event_assist.make_brief(event, result)
-    if not brief["agent_run_id"]:
-        raise HTTPException(503, "运行审计未保存，无法生成可引用的判读卡")
-    await run_in_threadpool(warning_store.save_event_assist, brief)
-    return brief
+    source_run_id = str(event.get("run_id") or "")
+    lock_name = f"assist:{event_id}:{source_run_id}"
+    token = cache.acquire_lock(lock_name, ttl=int(agent_runtime.outer_chat_timeout_s()) + 30)
+    if not token:
+        obslog.emit("event_assist_blocked", event_id=event_id, source_run_id=source_run_id,
+                    role=user.get("role"), blocked_reason="inflight")
+        raise HTTPException(429, "该事件正在生成辅助判读，请勿重复提交")
+    started = time.monotonic()
+    try:
+        allowed, used, limit = _assist_budget_ok()
+        if not allowed:
+            obslog.emit("event_assist_blocked", event_id=event_id, source_run_id=source_run_id,
+                        role=user.get("role"), blocked_reason="daily_budget")
+            raise HTTPException(
+                429, f"今日辅助判读预算已用完（{used}/{limit}），人工研判与复核照常可用")
+        # inputs/studio 契约只传 query，因此对象标识也须进入实际送云的提问。
+        message = (f"请辅助判读事件 {event_id} 的遥感变化。先读取本事件及其分析批次，再检查干扰类型、"
+                   "已有反证、相似人工反馈及缺失材料，给出下一步核对建议。缺观测时停止推断。")
+        result = await agent_api.chat(agent_api.ChatIn(event_id=event_id, message=message), user)
+        brief = event_assist.make_brief(event, result)
+        brief["latency_ms"] = int((time.monotonic() - started) * 1000)
+        if not brief["agent_run_id"]:
+            raise HTTPException(503, "运行审计未保存，无法生成可引用的判读卡")
+        await run_in_threadpool(warning_store.save_event_assist, brief)
+        obslog.emit("event_assist", agent_run_id=brief["agent_run_id"], event_id=event_id,
+                    source_run_id=brief["source_run_id"], execution_env=brief["execution_env"],
+                    gate=brief["gate"], latency_ms=brief["latency_ms"],
+                    role=user.get("role"), tool_count=len(brief.get("tools") or []))
+        return brief
+    finally:
+        cache.release_lock(lock_name, token)
 
 
 @router.get("/events/{event_id}/assists/{run_id}")
@@ -2453,12 +3015,26 @@ def regions():
 
 @router.post("/events/{event_id}/review")
 def review(event_id: str, body: ReviewIn, request: Request):
-    if not any(e["id"] == event_id for e in _events("all")):
+    event = next((e for e in _events("all") if e["id"] == event_id), None)
+    if not event:
         raise HTTPException(404, "事件不存在")
+    from app import review_planner
+
+    current_digest = review_planner.stable_digest({
+        key: event.get(key) for key in
+        ("id", "run_id", "observed_at", "window", "observation_status",
+         "activity_status", "compliance_status", "change_state", "area_ha",
+         "center_lonlat", "bbox", "quality")
+    })
+    if body.snapshot_digest and body.snapshot_digest != current_digest:
+        raise HTTPException(409, "事件快照已变化，请刷新后重新研判")
     user = case_api.current_user(request)
     try:
         entry = warning_store.record_warning_review(
-            user, event_id, body.decision, body.note, body.basis
+            user, event_id, body.decision, body.note, body.basis,
+            idempotency_key=body.idempotency_key,
+            snapshot_digest=body.snapshot_digest or current_digest,
+            expected_version=body.expected_version,
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
@@ -2466,7 +3042,8 @@ def review(event_id: str, body: ReviewIn, request: Request):
         raise HTTPException(403, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"ok": True, "review": entry, "event": event_detail(event_id, request)}
+    return {"ok": True, "review": entry, "snapshot_digest": current_digest,
+            "event": event_detail(event_id, request)}
 
 
 @router.get("/events/{event_id}/case")
@@ -2592,10 +3169,46 @@ def curate_feedback(feedback_id: str, body: "CurateIn", request: Request):
     }
 
 
+@router.post("/learning/memory/{version}/deactivate")
+def deactivate_memory_version(version: str, request: Request):
+    """按版本整批停用策展记忆；历史判读卡中的冻结引用保持不变。"""
+    user = case_api.current_user(request)
+    if user.get("role") not in ("admin", "reviewer"):
+        raise HTTPException(403, "只有审核员/管理员可以停用记忆版本")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", version):
+        raise HTTPException(400, "记忆版本号格式不合法")
+    count = warning_store.deactivate_memory_version(version)
+    obslog.emit("memory_version_deactivated", version=version, role=user.get("role"))
+    return {"ok": True, "version": version, "deactivated": count}
+
+
+@router.get("/learning/feedback-export")
+def feedback_export(request: Request, since: str | None = Query(default=None, max_length=40),
+                    until: str | None = Query(default=None, max_length=40),
+                    limit: int = Query(default=500, ge=1, le=2000)):
+    """导出本周需纠正/无法判定反馈摘要，供业务复盘；不含个人信息。"""
+    user = case_api.current_user(request)
+    if user.get("role") not in ("admin", "reviewer"):
+        raise HTTPException(403, "只有审核员/管理员可以导出反馈清单")
+    items = warning_store.export_review_feedback(since=since, until=until, limit=limit)
+    return {
+        "items": items,
+        "count": len(items),
+        "note": "仅含脱敏事件号、分析批次、原因码与复核说明；不含复核人姓名与附件。",
+    }
+
+
 @router.get("/learning/metrics")
 def learning_metrics(request: Request):
     case_api.current_user(request)
     return warning_store.learning_metrics()
+
+
+@router.get("/learning/runtime-stats")
+def learning_runtime_stats(request: Request, days: int = Query(default=7, ge=1, le=30)):
+    """近 N 天智能体运行统计（需登录）；只读聚合，不含提问正文。"""
+    case_api.current_user(request)
+    return warning_store.runtime_stats(days=days)
 
 
 @router.get("/labels")
@@ -2653,6 +3266,35 @@ def asset(name: str):
                         headers={"Cache-Control": "private, max-age=3600"})
 
 
+VERIFIED_EVIDENCE_DIR = config.DATA / "yantai_verified_2025_2026"
+_EVIDENCE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
+
+
+@router.get("/evidence/{event_id}")
+def evidence_pack(event_id: str):
+    if not _EVIDENCE_NAME_RE.fullmatch(event_id):
+        raise HTTPException(404, "证据包不存在")
+    path = VERIFIED_EVIDENCE_DIR / event_id / "evidence.json"
+    if not path.is_file():
+        raise HTTPException(404, "证据包不存在")
+    return _read_json(path, {})
+
+
+@router.get("/evidence/{event_id}/{name}")
+def evidence_asset(event_id: str, name: str):
+    if not (_EVIDENCE_NAME_RE.fullmatch(event_id) and _EVIDENCE_NAME_RE.fullmatch(name)):
+        raise HTTPException(404, "证据文件不存在")
+    path = VERIFIED_EVIDENCE_DIR / event_id / name
+    if not path.is_file():
+        raise HTTPException(404, "证据文件不存在")
+    suffix = path.suffix.lower()
+    media = {".png": "image/png", ".json": "application/json",
+             ".csv": "text/csv; charset=utf-8", ".geojson": "application/geo+json",
+             ".tif": "image/tiff"}.get(suffix, "application/octet-stream")
+    return FileResponse(path, media_type=media,
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
 _REGION_ASSET_FILES = {"before.png", "after.png", "overlay.png", "diff_bsi.png"}
 
 
@@ -2668,29 +3310,347 @@ def region_asset(region_id: str, kind: str):
                         headers={"Cache-Control": "private, max-age=3600"})
 
 
-_GSCLOUD_ASSET_KINDS = {"before_hr.png", "after_hr.png", "side_by_side.png", "meta.json"}
+_GSCLOUD_ASSET_KINDS = {"before_hr.png", "after_hr.png", "side_by_side.png",
+                        "preannotated.png", "meta.json"}
+
+
 _EVENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_HIGHRES_RUN_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+_HIGHRES_DOMAINS = {"mining", "river"}
+_STRENGTH_CHOICES = {0.0, 0.33, 0.67, 1.0}
+_REASON_CODES = {
+    "mining": {"MINE_PIT", "MINE_STOCKPILE", "MINE_ROAD_EXPAND", "MINE_REMINING"},
+    "river": {"RIVER_SAND_BEACH", "RIVER_SAND_DREDGER", "RIVER_ENCROACH",
+              "RIVER_WATER_POLLUTION"},
+    "negative": {"AGRI_CLEARING", "GREENHOUSE", "CONSTRUCTION", "NATURAL_BARE",
+                 "HYDRO_LOW_WATER", "LEGAL_DREDGING"},
+}
+
+
+def _highres_runs() -> list[dict]:
+    from mining_watch import highres_state
+
+    out: list[dict] = []
+    if not GSCLOUD_DIR.is_dir():
+        return out
+    for directory in sorted(GSCLOUD_DIR.iterdir(), reverse=True):
+        if not directory.is_dir():
+            continue
+        if not (directory / highres_state.STATE_FILE).is_file() \
+                and not (directory / "patches").is_dir():
+            continue
+        manifest = multisource.read_json(directory / "manifest.json", {})
+        state = highres_state.summary(directory)
+        out.append({
+            "run_id": directory.name,
+            "status": manifest.get("status") or (
+                "awaiting_review" if state.get("awaiting_review") else "planned"),
+            "as_of": manifest.get("as_of"),
+            "scenes": (manifest.get("counts") or {}).get("scenes"),
+            "patches": (manifest.get("counts") or {}).get("patches"),
+            "review_state": state.get("counts") or {},
+            "reviewed_count": state.get("reviewed", 0),
+            "total": state.get("total", 0),
+            "committed_l7_version": None,
+        })
+    return out
+
+
+def _highres_run_dir(run_id: str) -> Path:
+    if not _HIGHRES_RUN_RE.fullmatch(str(run_id or "")):
+        raise HTTPException(404, "高分批次不存在")
+    directory = GSCLOUD_DIR / run_id
+    if not directory.is_dir():
+        raise HTTPException(404, "高分批次不存在")
+    return directory
+
+
+def _highres_meta(directory: Path, event_id: str) -> dict:
+    return multisource.read_json(directory / "patches" / event_id / "meta.json", {})
+
+
+def _highres_urls(run_id: str, event_id: str, meta: dict) -> dict:
+    patches = meta.get("patches") or {}
+    base = f"/api/yantai/asset/gscloud/{event_id}"
+    urls = {"meta": f"{base}/meta.json?run_id={run_id}"}
+    if (patches.get("before") or {}).get("png"):
+        urls["before_hr"] = f"{base}/before_hr.png?run_id={run_id}"
+    if (patches.get("after") or {}).get("png"):
+        urls["after_hr"] = f"{base}/after_hr.png?run_id={run_id}"
+    if (patches.get("side_by_side") or {}).get("png"):
+        urls["side_by_side"] = f"{base}/side_by_side.png?run_id={run_id}"
+    if (patches.get("preannotated") or {}).get("png"):
+        urls["preannotated"] = f"{base}/preannotated.png?run_id={run_id}"
+    return urls
+
+
+def _highres_item(directory: Path, event_id: str, record: dict) -> dict:
+    meta = _highres_meta(directory, event_id)
+    after = (meta.get("patches") or {}).get("after") or {}
+    before = (meta.get("patches") or {}).get("before") or {}
+    return {
+        "event_id": event_id,
+        "run_id": directory.name,
+        "status": record.get("status") or "awaiting_review",
+        "domain": record.get("domain") or meta.get("domain") or "mining",
+        "center_lonlat": record.get("center_lonlat")
+                         or meta.get("center_lonlat"),
+        "label": record.get("label"),
+        "reason_code": record.get("reason_code"),
+        "sensor": record.get("sensor") or after.get("sensor"),
+        "sensor_gsd_m": record.get("sensor_gsd_m", after.get("sensor_gsd_m")),
+        "capture_date_before": record.get("capture_date_before")
+                               or before.get("capture_date"),
+        "capture_date_after": record.get("capture_date") or after.get("capture_date"),
+        "f07_allowed": bool(meta.get("f07_allowed")),
+        "registration": meta.get("registration") or record.get("registration"),
+        "pre_annotations": meta.get("pre_annotations") or record.get("pre_annotations"),
+        "urls": _highres_urls(directory.name, event_id, meta),
+        "review": record,
+    }
+
+
+def _find_highres_run(event_id: str, run_id: str | None = None) -> tuple[Path, dict]:
+    from mining_watch import highres_state
+
+    if run_id:
+        directory = _highres_run_dir(run_id)
+        record = (highres_state.read(directory).get("items") or {}).get(event_id)
+        if record is None:
+            raise HTTPException(404, "该批次没有此事件")
+        return directory, record
+    for summary in _highres_runs():
+        directory = GSCLOUD_DIR / summary["run_id"]
+        record = (highres_state.read(directory).get("items") or {}).get(event_id)
+        if record is not None:
+            return directory, record
+    raise HTTPException(404, "没有该事件的高分复核记录")
+
+
+class HighresReviewIn(BaseModel):
+    run_id: str = Field(min_length=1, max_length=80)
+    status: Literal["review_draft", "reviewed"] = "reviewed"
+    factors: dict[str, float | None] = Field(default_factory=dict)
+    label: Literal["confirmed", "excluded", "inconclusive"] | None = None
+    reason_code: str | None = Field(default=None, max_length=64)
+    note: str | None = Field(default=None, max_length=2000)
+    write_to_samples: bool = True
+    domain: Literal["mining", "river"] | None = None
+
+
+@router.get("/highres/runs")
+def highres_runs(request: Request):
+    case_api.current_user(request)
+    items = _highres_runs()
+    return {"status": "ok", "count": len(items), "items": items,
+            "note": "高分批次是数据产品；只有 reviewed 项提交后才进入 L7 与评分。"}
+
+
+@router.get("/highres/queue")
+def highres_queue(request: Request, run_id: str | None = None,
+                  domain: str | None = None,
+                  status: str | None = None):
+    from mining_watch import highres_state
+
+    case_api.current_user(request)
+    if domain not in (None, "mining", "river"):
+        raise HTTPException(400, "domain 只能是 mining/river")
+    if status not in (None, "awaiting_review", "review_draft", "reviewed",
+                      "committed_l7"):
+        raise HTTPException(400, "status 取值非法")
+    runs = _highres_runs()
+    if run_id:
+        runs = [item for item in runs if item["run_id"] == run_id]
+        if not runs:
+            raise HTTPException(404, "高分批次不存在")
+    items = []
+    for summary in runs:
+        directory = GSCLOUD_DIR / summary["run_id"]
+        state = highres_state.read(directory)
+        for event_id, record in (state.get("items") or {}).items():
+            item = _highres_item(directory, event_id, record)
+            if domain and item["domain"] != domain:
+                continue
+            if status and item["status"] != status:
+                continue
+            items.append(item)
+    items.sort(key=lambda x: (x["status"] != "awaiting_review", x["event_id"]))
+    counts: dict[str, int] = {}
+    for item in items:
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+    return {"status": "ok", "count": len(items), "counts": counts, "items": items,
+            "note": "待复核仅展示、不参与评分；提交入 L7 后才进入证据融合。"}
+
+
+@router.get("/highres/items/{event_id}")
+def highres_item(event_id: str, request: Request, run_id: str | None = None):
+    case_api.current_user(request)
+    if not _EVENT_ID_RE.fullmatch(event_id or ""):
+        raise HTTPException(404, "事件不存在")
+    directory, record = _find_highres_run(event_id, run_id)
+    payload = _highres_item(directory, event_id, record)
+    related = None
+    try:
+        active = yantai_release.latest().get("active_run_id")
+        if active:
+            detail = yantai_release.get_release(active)
+            event = next((e for e in (detail.get("events") or {}).get("items") or []
+                          if e.get("id") == event_id), None)
+            if event:
+                related = {key: event.get(key) for key in
+                           ("id", "domain", "area_ha", "observed_at",
+                            "evidence_tier", "evidence_priority", "evidence_score",
+                            "activity_status", "change_state")}
+                related["multisource_note"] = (
+                    "L1–L6 仅作辅助；高分因子需人工确认后提交 L7 才计分。")
+    except (ValueError, LookupError):
+        related = None
+    payload["related"] = related
+    payload["data_contract"] = {
+        "open_highres": True,
+        "f07_rule": "F07 仅在 sensor_gsd_m<=1.0 m 时允许填写；否则保持 null。",
+        "sample_rule": "confirmed→positive、excluded→negative；inconclusive 不入训练表。",
+    }
+    return payload
+
+
+@router.post("/highres/items/{event_id}/review")
+def highres_review(event_id: str, body: HighresReviewIn, request: Request):
+    from mining_watch import highres_labels, highres_state
+
+    user = case_api.current_user(request)
+    case_api._require_role(user, *_REVIEW_ROLES)
+    if not _EVENT_ID_RE.fullmatch(event_id or ""):
+        raise HTTPException(404, "事件不存在")
+    directory = _highres_run_dir(body.run_id)
+    meta = _highres_meta(directory, event_id)
+    if not meta:
+        raise HTTPException(404, "该批次没有此事件的高分切片")
+    clean: dict[str, float] = {}
+    for fid, value in (body.factors or {}).items():
+        fid = str(fid).upper()
+        if fid not in {"F02", "F04", "F05", "F06", "F07", "F13"}:
+            raise HTTPException(400, f"不支持的因子：{fid}")
+        if value is None:
+            continue
+        try:
+            strength = float(value)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"{fid} 强度必须是数值或 null")
+        if strength not in _STRENGTH_CHOICES:
+            raise HTTPException(400, f"{fid} 强度只能是 0 / 0.33 / 0.67 / 1.0")
+        if fid == "F07" and not meta.get("f07_allowed"):
+            raise HTTPException(
+                400, "该事件 sensor_gsd_m > 1.0 m 或未知，禁止填写 F07；请保持 null")
+        clean[fid] = strength
+    if body.status == "reviewed" and body.label is None:
+        raise HTTPException(400, "status=reviewed 必须给出判读结论 label")
+    if body.reason_code:
+        allowed = (_REASON_CODES["mining"] | _REASON_CODES["river"]
+                   | _REASON_CODES["negative"])
+        if body.reason_code not in allowed:
+            raise HTTPException(400, "reason_code 不在允许枚举内")
+    domain = body.domain or meta.get("domain") or "mining"
+    reviewer = user.get("display_name") or user.get("username") or "未知用户"
+    record = highres_state.upsert_item(directory, event_id, {
+        "domain": domain,
+        "sensor": (meta.get("patches") or {}).get("after", {}).get("sensor"),
+        "sensor_gsd_m": (meta.get("patches") or {}).get("after", {}).get("sensor_gsd_m"),
+        "capture_date": (meta.get("patches") or {}).get("after", {}).get("capture_date"),
+        "capture_date_before": (meta.get("patches") or {}).get("before", {}).get(
+            "capture_date"),
+        "registration": meta.get("registration"),
+        "f07_allowed": bool(meta.get("f07_allowed")),
+        "reviewer": reviewer,
+        "reviewer_id": user.get("id"),
+        "label": body.label,
+        "reason_code": body.reason_code,
+        "note": body.note,
+        "factors_json": clean,
+        "saved_at": multisource.now_iso(),
+    }, status=body.status)
+    samples = None
+    if body.write_to_samples and body.status == "reviewed" and body.label:
+        samples = highres_labels.upsert_verified_labels([{
+            "event_id": event_id,
+            "sensor": record.get("sensor"),
+            "sensor_gsd_m": record.get("sensor_gsd_m"),
+            "capture_date": record.get("capture_date"),
+            "label": body.label,
+            "stratum": "highres_review",
+            "reason_code": body.reason_code,
+            "reviewer": reviewer,
+            "note": body.note,
+            "domain": domain,
+        }], config.DATA / "yantai_samples" / "verified_labels.csv")
+    try:
+        from app import case_store
+
+        case_store.record_audit(user, "highres_review", "highres_event", event_id, {
+            "run_id": body.run_id, "status": body.status, "label": body.label,
+            "factors": clean, "reason_code": body.reason_code,
+        })
+    except Exception:  # noqa: BLE001 - 审计失败不回滚已保存判读
+        pass
+    return {"ok": True, "item": _highres_item(directory, event_id, record),
+            "samples": samples}
+
+
+@router.post("/highres/runs/{run_id}/commit", status_code=202)
+def highres_commit(run_id: str, request: Request):
+    user = case_api.current_user(request)
+    case_api._require_role(user, *_REVIEW_ROLES)
+    _highres_run_dir(run_id)
+    try:
+        item = yantai_layer_pipeline.start_highres_commit(run_id, actor=user)
+    except yantai_layer_pipeline.PipelineError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, "job": item, "data_contract": _layer_contract(
+        item.get("job_id") or "highres-commit", as_of=item.get("started_at"))}
 
 
 @router.get("/asset/gscloud/{event_id}/{kind}")
-def gscloud_asset(event_id: str, kind: str):
-    """高分复核切片：严格白名单 + 目录边界校验，防路径穿越。"""
+def gscloud_asset(event_id: str, kind: str,
+                  run_id: str | None = Query(default=None)):
+    """高分复核切片：严格白名单 + 目录边界校验，防路径穿越。
+
+    查找顺序：指定 run_id → 当前激活 L7 不可变版本 → 最新平台运行 → 其他运行
+    （支持 awaiting_review 阶段在线预览）。
+    """
     if not _EVENT_ID_RE.fullmatch(event_id or "") or kind not in _GSCLOUD_ASSET_KINDS:
         raise HTTPException(404, "切片不存在")
-    runs = []
+    if run_id is not None and not _HIGHRES_RUN_RE.fullmatch(run_id):
+        raise HTTPException(404, "切片不存在")
+    bases: list[Path] = []
+    if run_id:
+        bases.append(GSCLOUD_DIR / run_id / "patches" / event_id)
+    try:
+        l7 = yantai_layers.active_entry("L7_highres_verify")
+        if l7:
+            bases.append(Path(l7["directory"]) / "patches" / event_id)
+    except Exception:  # noqa: BLE001 - 槽位不可用不阻断平台运行回退
+        pass
     latest = _latest_platform_run("gscloud")
     if latest:
-        runs.append(latest)
+        bases.append(latest / "patches" / event_id)
     if GSCLOUD_DIR.is_dir():
         for directory in sorted(GSCLOUD_DIR.iterdir(), reverse=True):
-            if directory.is_dir() and directory not in runs:
-                runs.append(directory)
-    for run in runs:
-        base = (run / "patches" / event_id).resolve()
-        path = (base / kind).resolve()
-        if not path.is_relative_to(base) or not path.is_file():
+            if directory.is_dir():
+                bases.append(directory / "patches" / event_id)
+    seen: set[Path] = set()
+    for base in bases:
+        try:
+            resolved_base = base.resolve()
+        except OSError:
             continue
-        media = "application/json; charset=utf-8" if kind.endswith(".json") else "image/png"
+        if resolved_base in seen:
+            continue
+        seen.add(resolved_base)
+        path = (resolved_base / kind).resolve()
+        if not path.is_relative_to(resolved_base) or not path.is_file():
+            continue
+        media = "application/json; charset=utf-8" if kind.endswith(".json") \
+            else "image/png"
         return FileResponse(path, media_type=media,
                             headers={"Cache-Control": "private, max-age=600"})
     raise HTTPException(404, "切片不存在")
@@ -2887,6 +3847,21 @@ def _p07_state(run_id: str | None = None) -> dict:
     with _DETECT_LOCK:
         active = _DETECT_ACTIVE
         job = dict(_DETECT_JOBS[active]) if active and active in _DETECT_JOBS else None
+    brief = _terrain_brief("p07")
+    if not summary:
+        data_state = "missing_data"
+    elif not brief or not brief.get("scenes"):
+        data_state = "missing_imagery"
+    elif not changes:
+        data_state = "no_change"
+    else:
+        data_state = "ok"
+    terrain = {"id": "p07_site", "url": "/assets/terrain/p07_site.json"}
+    if brief:
+        terrain["manifest_url"] = brief["manifest_url"]
+        terrain["grid_resolution_m"] = brief.get("grid_resolution_m")
+        terrain["elev_min_m"] = brief.get("elev_min_m")
+        terrain["elev_max_m"] = brief.get("elev_max_m")
     return {
         "status": "ok",
         "aoi": {
@@ -2897,7 +3872,10 @@ def _p07_state(run_id: str | None = None) -> dict:
                        round((bbox[1] + bbox[3]) / 2, 6)],
             "window_km2": round((ub[2] - ub[0]) * (ub[3] - ub[1]) / 1_000_000, 3),
         },
-        "terrain": {"id": "p07_site", "url": "/assets/terrain/p07_site.json"},
+        "data_state": data_state,
+        "terrain": terrain,
+        "terrain_manifest_url": brief["manifest_url"] if brief else None,
+        "imagery_manifest": brief,
         "source": {
             "id": source_id,
             "kind": source_kind,
@@ -3178,6 +4156,9 @@ def p07_real_state():
         "aoi": [120.205, 37.135, 120.245, 37.165],
         "imagery": "Esri World Imagery z18 · 约 0.5 m",
         "terrain": "Copernicus GLO-30 · 30 m",
+        "is_prototype": True,
+        "building_height_source": "rule_estimated_from_footprint",
+        "elevation_note": "建筑高度为面积与用途规则估算，仅作布局原型，非实测高程",
         "note": "建筑轮廓由 0.5 m 正射影像自动提取，用于态势研判，不作为产权或测绘依据。",
     }
 
@@ -3188,3 +4169,856 @@ def p07_real_model():
     if not path.is_file():
         raise HTTPException(404, "实景模型尚未生成")
     return FileResponse(path, media_type="model/gltf-binary", filename="p07_real.glb")
+
+
+# ------------------------------------------------------------ 班次补查计划
+class ReviewPlanIn(BaseModel):
+    run_id: str | None = Field(default=None, max_length=80)
+    event_ids: list[str] = Field(default_factory=list, max_length=60)
+    image_scenes: int = Field(default=1, ge=0, le=50)
+    analyst_minutes: int = Field(default=30, ge=0, le=480)
+    field_hours: float = Field(default=0, ge=0, le=24)
+    deadline: str | None = Field(default=None, max_length=40)
+    use_agent: bool = False
+    note: str | None = Field(default=None, max_length=500)
+
+
+class ReviewConfirmIn(BaseModel):
+    version: int = Field(ge=1)
+    idempotency_key: str = Field(min_length=8, max_length=80)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class ReviewReceiptIn(BaseModel):
+    action_id: str = Field(min_length=1, max_length=120)
+    evidence_version: str = Field(min_length=1, max_length=120)
+    source_class: Literal["live_return", "historical_observation",
+                          "public_register_excerpt", "controlled_fixture"]
+    captured_at: str | None = Field(default=None, max_length=40)
+    provider_date: str | None = Field(default=None, max_length=40)
+    outcomes_by_gap: dict[str, Literal["resolved", "unresolved", "needs_review"]]
+    actual_resources: dict[str, float] = Field(default_factory=dict)
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class ReviewCancelIn(BaseModel):
+    version: int = Field(ge=1)
+    note: str | None = Field(default=None, max_length=500)
+
+
+def _plan_contract(plan: dict) -> dict:
+    return {
+        "as_of": (plan.get("snapshot_summary") or {}).get("as_of"),
+        "run_id": plan.get("run_id"),
+        "plan_id": plan.get("plan_id"),
+        "version": plan.get("version"),
+        "snapshot_digest": plan.get("snapshot_digest"),
+        "policy_version": plan.get("policy_version"),
+        "workflow_version": plan.get("workflow_version"),
+        "rule": "计划只排序补查动作，不认定违法；确认与回执都不自动派单或立案。",
+        "limitations": [
+            "证据适配分是专家档位，不是概率。",
+            "高分报价为估计值，正式采购另走授权流程。",
+            "许可台账未取得时保持“许可待核”。",
+        ],
+    }
+
+
+def _public_plan(plan: dict) -> dict:
+    payload = {key: value for key, value in plan.items() if key != "snapshot"}
+    payload["data_contract"] = _plan_contract(payload)
+    return payload
+
+
+
+
+class MaterialAckIn(BaseModel):
+    event_id: str = Field(min_length=1, max_length=80)
+    decision: str = Field(pattern="^(request_review|reuse|hold)$")
+    note: str | None = Field(default=None, max_length=500)
+    expected_version: int = Field(ge=0)
+    idempotency_key: str = Field(min_length=8, max_length=80)
+    execution_id: str | None = Field(default=None, max_length=80)
+    snapshot_digest: str | None = Field(default=None, max_length=80)
+
+
+def _material_store_readonly():
+    from app import agent_tools, material_impact
+
+    status = agent_tools.material_store_status()
+    if not status["connected"]:
+        return None
+    path = agent_tools.material_store_path()
+    if not path.exists():
+        return None
+    return material_impact.ImpactStore(path)
+
+
+@router.get("/material-status")
+def material_status():
+    """资料源与演练开关；页面据此决定默认真实模式，不靠下拉框冒充授权数据。"""
+    from app import agent_tools
+
+    status = agent_tools.material_store_status()
+    return {
+        "ok": True,
+        "mode": status.get("mode"),
+        "demo_enabled": status.get("mode") == "demo",
+        "connected": bool(status.get("connected")),
+        "reason": status.get("reason"),
+        "source_whitelist_count": len(status.get("source_whitelist") or []),
+        "read_only": True,
+    }
+
+
+@router.get("/material-revisions")
+def material_revisions(request: Request, run_id: str | None = None,
+                       region: str = "yantai", event_ids: str | None = None,
+                       asset: str | None = None, as_of: str | None = None,
+                       limit: int = Query(default=20, ge=1, le=50)):
+    """工作台只读：当前范围内可见的更正列表（由登录用户授权过滤）。"""
+    from app import review_scope
+
+    user = case_api.current_user(request)
+    wanted = [item.strip() for item in (event_ids or "").split(",") if item.strip()]
+    try:
+        scope = review_scope.resolve_scope(user, region=region, run_id=run_id,
+                                          event_ids=wanted, require_selection=True)
+    except review_scope.ScopeError as exc:
+        raise HTTPException(400, exc.message) from exc
+    store = _material_store_readonly()
+    if store is None:
+        from app import agent_tools
+
+        material = agent_tools.material_store_status()
+        return {"ok": True, "total": 0, "items": [],
+                "material": material,
+                "scope": review_scope.scope_summary(scope),
+                "note": material.get("reason") or "没有可读取的更正资料记录。"}
+    visible = set(scope["event_ids"])
+    items = []
+    from app import material_impact
+
+    for change_id, revision in store.state["revisions"].items():
+        if revision.get("region") != scope.get("region"):
+            continue
+        if asset and str(revision.get("asset")) != asset:
+            continue
+        if as_of and str(revision.get("available_at") or "") > as_of:
+            continue
+        explanation = material_impact.explain_revision(
+            store=store, change_id=change_id, region=scope.get("region"),
+            business_run_id=scope.get("run_id"),
+            event_ids=sorted(visible), as_of=as_of)
+        coverage = explanation.get("coverage") or {}
+        decisions = explanation.get("decisions") or []
+        counts = {"needs_review": 0, "missing_basis": 0, "recompute_only": 0,
+                  "referenced_unaffected": 0, "unreferenced": 0}
+        for row in decisions:
+            status = str(row.get("assessment") or "")
+            if status in (material_impact.SUPPORT_CHANGED, material_impact.SUPPORT_LOST):
+                counts["needs_review"] += 1
+            elif status in (material_impact.SUPPORT_UNDETERMINED, material_impact.SUPPORT_BLOCKED):
+                counts["missing_basis"] += 1
+            elif status == material_impact.SUPPORT_RECOMPUTE:
+                counts["recompute_only"] += 1
+            elif status == material_impact.SUPPORT_REUSABLE:
+                counts["referenced_unaffected"] += 1
+            elif status == material_impact.SUPPORT_UNRELATED:
+                counts["unreferenced"] += 1
+            else:
+                counts["missing_basis"] += 1
+        judgement = next((key for key in ("needs_review", "missing_basis", "recompute_only",
+                                          "referenced_unaffected", "unreferenced")
+                          if counts[key]), "no_rows" if not decisions else "unreferenced")
+        actionable = [item for item in decisions
+                      if item.get("assessment") not in
+                      (material_impact.SUPPORT_UNRELATED, material_impact.SUPPORT_REUSABLE)]
+        # 只有全部对象都明确未引用且覆盖完整时才从候选列表隐藏；
+        # “已引用但未受影响”必须保留，供复核员核对可沿用的依据。
+        if not actionable and coverage.get("coverage_complete") and not counts["referenced_unaffected"]:
+            continue
+        items.append({
+            "change_id": change_id,
+            "asset_alias": revision.get("asset"),
+            "from_version": revision.get("from_version"),
+            "to_version": revision.get("to_version"),
+            "effective_at": revision.get("effective_at"),
+            "available_at": revision.get("available_at"),
+            "reason": revision.get("reason"),
+            "status": revision.get("status"),
+            "assessment": explanation.get("status"),
+            "judgement": judgement,
+            "needs_review_count": counts["needs_review"],
+            "unaffected_count": counts["referenced_unaffected"],
+            "missing_count": counts["missing_basis"],
+            "unreferenced_count": counts["unreferenced"],
+            "recompute_count": counts["recompute_only"],
+            "coverage_complete": bool(coverage.get("coverage_complete")),
+            "mask_ref": revision.get("mask_ref"),
+            "object_key": revision.get("object_key"),
+            "visible_event_count": len(decisions),
+        })
+    items.sort(key=lambda item: (str(item.get("available_at") or ""),
+                                 str(item.get("change_id") or "")))
+    return {"ok": True, "total": len(items), "items": items[:limit],
+            "scope": review_scope.scope_summary(scope),
+            "read_only": True}
+
+
+@router.get("/material-revisions/{change_id}/impact")
+def material_revision_impact(change_id: str, request: Request,
+                             run_id: str | None = None, region: str = "yantai",
+                             event_ids: str | None = None):
+    """工作台只读：某次更正对当前范围事件的影响与依据差异。"""
+    from app import review_scope
+
+    user = case_api.current_user(request)
+    wanted = [item.strip() for item in (event_ids or "").split(",") if item.strip()]
+    try:
+        scope = review_scope.resolve_scope(user, region=region, run_id=run_id,
+                                          event_ids=wanted, require_selection=True)
+    except review_scope.ScopeError as exc:
+        raise HTTPException(400, exc.message) from exc
+    store = _material_store_readonly()
+    if store is None:
+        from app import agent_tools
+
+        material = agent_tools.material_store_status()
+        return {"ok": True, "found": False, "change_id": change_id,
+                "items": [], "decisions": [], "objects": [], "acks": [],
+                "material": material,
+                "scope": review_scope.scope_summary(scope),
+                "read_only": True,
+                "note": material.get("reason") or "没有可读取的更正资料记录。"}
+    revision = (store.state["revisions"].get(change_id) if store else None)
+    if not revision or revision.get("region") != scope.get("region"):
+        raise HTTPException(404, "没有该更正记录或无权读取")
+    impact = store.impact(change_id, visible_events=set(scope["event_ids"]))
+    from app import material_impact
+
+    explanation = material_impact.explain_revision(
+        store=store, change_id=change_id, region=scope.get("region"),
+        business_run_id=scope.get("run_id"),
+        event_ids=sorted(scope["event_ids"]))
+    acks = warning_store.list_material_acks(change_id=change_id)
+    snapshot = revision.get("snapshot") or {}
+    fact_rows = [fact for fact in snapshot.get("facts") or []
+                 if str(fact.get("event_id")) in set(scope["event_ids"])]
+    has_geometry = any(isinstance(fact.get("geometry"), dict) and
+                       str(fact["geometry"].get("type") or "") in ("Polygon", "MultiPolygon")
+                       for fact in fact_rows)
+    prefixes = sorted({str(cell).split(":", 1)[0] for cell in
+                       (explanation.get("removed_cells") or [])
+                       if ":" in str(cell)})
+    spatial = {
+        "available": has_geometry,
+        "reason": None if has_geometry else "no_authorized_layer",
+        "grid_prefixes": prefixes,
+        "cell_count": len(explanation.get("removed_cells") or []),
+        "note": ("有受控几何，可按该事件与事实读取裁剪图层。" if has_geometry
+                 else "没有受控空间图层：只列格号与事实，不画推测边界。"),
+    }
+    return {
+        "ok": True,
+        "change_id": change_id,
+        "region": revision.get("region"),
+        "asset_alias": revision.get("asset"),
+        "from_version": revision.get("from_version"),
+        "to_version": revision.get("to_version"),
+        "status": revision.get("status"),
+        "source": revision.get("source"),
+        "assessment": explanation.get("status"),
+        "mask_ref": revision.get("mask_ref"),
+        "object_key": revision.get("object_key"),
+        "items": impact["items"],
+        "decisions": explanation.get("decisions") or [],
+        "coverage": explanation.get("coverage") or {},
+        "snapshot_digest": explanation.get("snapshot_digest"),
+        "removed_cells": explanation.get("removed_cells") or [],
+        "added_cells": explanation.get("added_cells") or [],
+        "acks": acks,
+        "spatial": spatial,
+        "grid": {"prefixes": prefixes,
+                 "definition": "按更正单与引用快照登记的格号；未登记投影时不解释为地理坐标。"},
+        "scope": review_scope.scope_summary(scope),
+        "read_only": True,
+        "note": "只读影响与依据差异；人工确认只记录结论，不改写事件或计划。",
+    }
+
+
+@router.get("/material-revisions/{change_id}/layer")
+def material_revision_layer(change_id: str, request: Request,
+                            event_id: str, fact_id: str | None = None,
+                            region: str = "yantai", run_id: str | None = None):
+    """受控空间图层：只返回该事件与事实的快照几何；没有就不画。
+
+    服务端重新核对登录用户、范围与快照；不返回对象存储路径或签名。
+    """
+    from app import review_scope
+
+    user = case_api.current_user(request)
+    try:
+        scope = review_scope.resolve_scope(user, region=region, run_id=run_id,
+                                           event_ids=[event_id],
+                                           require_selection=True)
+    except review_scope.ScopeError as exc:
+        raise HTTPException(400, exc.message) from exc
+    store = _material_store_readonly()
+    revision = store.state["revisions"].get(change_id) if store else None
+    if not revision or revision.get("region") != scope.get("region"):
+        raise HTTPException(404, "没有该更正记录或无权读取")
+    snapshot = revision.get("snapshot") or {}
+    facts = [fact for fact in snapshot.get("facts") or []
+             if str(fact.get("event_id")) == str(event_id) and
+             (not fact_id or str(fact.get("fact_id")) == str(fact_id))]
+    if not facts:
+        return {"ok": True, "available": False, "reason": "no_citation",
+                "event_id": event_id, "fact_id": fact_id,
+                "note": "该事件没有登记原始引用，不能画相交区域。"}
+    features = []
+    for fact in facts:
+        geometry = fact.get("geometry")
+        if isinstance(geometry, dict) and str(geometry.get("type") or "") in (
+                "Polygon", "MultiPolygon"):
+            features.append({
+                "type": "Feature",
+                "geometry": geometry,
+                "properties": {"event_id": event_id, "fact_id": fact.get("fact_id"),
+                               "version": fact.get("referenced_version") or
+                               snapshot.get("from_version")},
+            })
+    if not features:
+        return {"ok": True, "available": False, "reason": "no_authorized_layer",
+                "event_id": event_id, "fact_id": fact_id,
+                "cells": [cell for fact in facts for cell in fact.get("used_cells") or []],
+                "note": "有文字依据但无受控几何；只列格号与事实，不画推测边界。"}
+    return {"ok": True, "available": True,
+            "type": "FeatureCollection", "features": features,
+            "snapshot_digest": snapshot.get("index_digest"),
+            "read_only": True}
+
+
+@router.get("/material-revisions/{change_id}/counterfactual")
+def material_revision_counterfactual(change_id: str, request: Request,
+                                     run_id: str | None = None,
+                                     region: str = "yantai",
+                                     event_ids: str | None = None,
+                                     cells: str | None = None,
+                                     as_of: str | None = None):
+    """T09-A 只读假设对照：补哪类材料会/不会改变建议；不可签收。"""
+    from app import review_counterfactual, review_scope
+
+    user = case_api.current_user(request)
+    wanted = [item.strip() for item in (event_ids or "").split(",") if item.strip()]
+    try:
+        scope = review_scope.resolve_scope(user, region=region, run_id=run_id,
+                                          event_ids=wanted, require_selection=True)
+    except review_scope.ScopeError as exc:
+        raise HTTPException(400, exc.message) from exc
+    store = _material_store_readonly()
+    if store is None or change_id not in store.state["revisions"]:
+        raise HTTPException(404, "没有该更正记录或无权读取")
+    scenarios = None
+    if cells:
+        # 允许调用方固定“只补这些格”，其余条件仍按三种默认场景。
+        fixed = [item.strip() for item in cells.split(",") if item.strip()]
+        scenarios = [{**item, "cells": fixed}
+                     for item in review_counterfactual.DEFAULT_SCENARIOS]
+    result = review_counterfactual.compare(
+        store=store, change_id=change_id, region=scope.get("region"),
+        business_run_id=scope.get("run_id"),
+        event_ids=sorted(scope["event_ids"]), scenarios=scenarios, as_of=as_of)
+    return {"ok": True, **result, "scope": review_scope.scope_summary(scope),
+            "read_only": True}
+
+
+@router.post("/material-revisions/{change_id}/acks", status_code=201)
+def material_revision_ack(change_id: str, body: MaterialAckIn,
+                          request: Request, region: str = "yantai",
+                          run_id: str | None = None):
+    """人工确认/退回更正影响：权限、乐观版本与幂等；MCP 不暴露此接口。"""
+    from app import review_scope
+
+    user = case_api.current_user(request)
+    case_api._require_role(user, *_REVIEW_ROLES)
+    store = _material_store_readonly()
+    if store is None or change_id not in store.state["revisions"]:
+        raise HTTPException(404, "没有该更正记录或无权读取")
+    try:
+        scope = review_scope.resolve_scope(user, region=region, run_id=run_id,
+                                          event_ids=[body.event_id],
+                                          require_selection=True)
+    except review_scope.ScopeError as exc:
+        raise HTTPException(400, exc.message) from exc
+    impact = store.impact(change_id, visible_events=set(scope["event_ids"]))
+    if not any(str(item.get("event_id")) == body.event_id for item in impact["items"]):
+        raise HTTPException(400, "该事件不在本次更正影响清单内")
+    # 后端重新计算允许动作：界面上能点的不等于服务端允许写。
+    from app import material_impact
+
+    explanation = material_impact.explain_revision(
+        store=store, change_id=change_id, region=scope.get("region"),
+        business_run_id=scope.get("run_id"), event_ids=[body.event_id])
+    decision = next((item for item in explanation.get("decisions") or []
+                     if str(item.get("event_id")) == body.event_id), None)
+    allowed = list((decision or {}).get("allowed_actions") or [])
+    if body.decision not in allowed:
+        raise HTTPException(
+            409, "服务端不允许对该对象使用此动作；当前允许：" +
+            ("、".join(allowed) if allowed else "无（依据不完整，需先补资料）"))
+    if not (explanation.get("coverage") or {}).get("coverage_complete"):
+        raise HTTPException(409, "本次更正引用不完整，暂不能签收；请先补齐资料。")
+    if body.execution_id:
+        from app import review_execution
+
+        try:
+            execution = review_execution.store().get(body.execution_id, user)
+        except review_execution.ExecutionError as exc:
+            raise HTTPException(exc.status_code, exc.message) from exc
+        expected = (execution.get("result") or {}).get("snapshot_digest") \
+            or execution.get("scope_digest")
+        if body.snapshot_digest and str(body.snapshot_digest) != str(expected):
+            raise HTTPException(409, "执行快照与签收快照不一致，请重新读取本次结果")
+    try:
+        result = warning_store.record_material_ack(
+            change_id=change_id, event_id=body.event_id, decision=body.decision,
+            note=body.note, expected_version=body.expected_version,
+            idempotency_key=body.idempotency_key, actor=user,
+            region=region, run_id=run_id, execution_id=body.execution_id,
+            snapshot_digest=body.snapshot_digest or explanation.get("snapshot_digest"))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, **result}
+
+@router.get("/review-plans")
+def review_plan_list(request: Request, run_id: str | None = None,
+                     limit: int = Query(default=20, ge=1, le=100)):
+    case_api.current_user(request)
+    items = warning_store.list_review_plans(run_id, limit)
+    return {"items": items, "count": len(items),
+            "note": "计划状态只描述补查草案与回执，不代表预警或案件结论。"}
+
+
+@router.post("/review-plans", status_code=201)
+def review_plan_create(body: ReviewPlanIn, request: Request):
+    user = case_api.current_user(request)
+    case_api._require_role(user, *_REVIEW_ROLES)
+    if not body.event_ids:
+        raise HTTPException(400, "必须选定至少一条候选")
+    # C01：批次解析与 MCP 工具共用 review_scope，避免两条路径取到不同 release_id。
+    from app import review_scope
+
+    try:
+        scope = review_scope.resolve_scope(
+            user, region="yantai", run_id=body.run_id,
+            event_ids=[str(event_id) for event_id in body.event_ids],
+            require_selection=True)
+    except review_scope.ScopeError as exc:
+        raise HTTPException(400, exc.message) from exc
+    selected = scope["events"]
+    run_id = scope["run_id"]
+    # S1：release_id 必须取自所选事件所在批次；全局活动槽位可能指向另一
+    # 产品（如全域 layers），用它覆盖矿带会串批。
+    release_id = scope["release_id"]
+    try:
+        snapshot = review_planner.plan_snapshot(
+            selected, run_id=run_id, release_id=release_id,
+            slot_snapshot=yantai_layers.snapshot(),
+        )
+        plan = review_planner.build_plan(
+            selected, run_id=run_id, release_id=snapshot.get("release_id"),
+            budget={"image_scenes": body.image_scenes,
+                    "analyst_minutes": body.analyst_minutes,
+                    "field_hours": body.field_hours},
+            deadline=body.deadline,
+            slot_snapshot=snapshot.get("layer_snapshot"),
+            created_by=str(user.get("display_name") or user.get("username") or ""),
+        )
+    except review_planner.PlanError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if body.use_agent:
+        payload, meta = review_planner.request_agent_gaps(selected, user)
+        if payload:
+            # B4：只接受本次已选事件范围内的建议；AI 失败或全被拒时保留原规则疑点。
+            plan["gaps"], report = review_planner.merge_agent_gaps(
+                plan["gaps"], payload, {str(event.get("id")) for event in selected})
+            meta = {**meta, **report}
+            # S2：同一快照再算一份“经校验建议”草案，只记录差异，默认展示规则版。
+            overrides = {
+                gap["gap_id"]: {key: gap[key] for key in
+                                ("test_question", "expected_finding",
+                                 "next_if_positive", "next_if_negative",
+                                 "material_refs") if key in gap}
+                for gap in plan["gaps"]
+            }
+            advice_plan = review_planner.build_plan(
+                selected, run_id=run_id, release_id=snapshot.get("release_id"),
+                budget=plan["budget"], deadline=plan["deadline"],
+                slot_snapshot=snapshot.get("layer_snapshot"),
+                created_by=plan.get("created_by"),
+                gap_overrides=overrides)
+            plan["suggestion_diff"] = review_planner.compare_selection(
+                plan, advice_plan)
+        plan["agent"] = meta
+    stored = warning_store.create_review_plan(plan, snapshot, user)
+    try:
+        from app import case_store
+
+        case_store.record_audit(user, "review_plan_create", "review_plan",
+                                plan["plan_id"], {
+                                    "run_id": run_id,
+                                    "snapshot_digest": plan["snapshot_digest"],
+                                    "event_count": len(selected),
+                                    "budget": plan["budget"],
+                                })
+    except Exception:  # noqa: BLE001 - 审计失败不回滚草案
+        pass
+    obslog.emit("review_plan_create", plan_id=plan["plan_id"], run_id=run_id,
+                event_count=len(selected), snapshot_digest=plan["snapshot_digest"],
+                selected=len(plan.get("selected") or []), role=user.get("role"))
+    return _public_plan(stored)
+
+
+@router.get("/review-plans/{plan_id}")
+def review_plan_detail(plan_id: str, request: Request,
+                       version: int | None = Query(default=None, ge=1)):
+    case_api.current_user(request)
+    try:
+        plan = warning_store.get_review_plan(plan_id, version)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return _public_plan(plan)
+
+
+@router.post("/review-plans/{plan_id}/confirm")
+def review_plan_confirm(plan_id: str, body: ReviewConfirmIn, request: Request):
+    user = case_api.current_user(request)
+    case_api._require_role(user, *_REVIEW_ROLES)
+    try:
+        plan, created = warning_store.confirm_review_plan(
+            plan_id, body.version, body.idempotency_key, user, body.note)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except warning_store.PlanVersionConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except warning_store.PlanStateError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if created:
+        try:
+            from app import case_store
+
+            case_store.record_audit(user, "review_plan_confirm", "review_plan",
+                                    plan_id, {
+                                        "version": body.version,
+                                        "idempotency_key": body.idempotency_key,
+                                        "reserved": (plan.get("confirmed") or {}).get(
+                                            "ledger_reserved"),
+                                    })
+        except Exception:  # noqa: BLE001
+            pass
+    plan.pop("snapshot", None)
+    plan["current_version"] = plan.get("version")
+    plan["current_status"] = plan.get("status")
+    return {"ok": True, "created": created, "plan": _public_plan(plan)}
+
+
+@router.post("/review-plans/{plan_id}/receipts")
+def review_plan_receipt(plan_id: str, body: ReviewReceiptIn, request: Request):
+    user = case_api.current_user(request)
+    case_api._require_role(user, *_REVIEW_ROLES)
+    try:
+        current = warning_store.get_review_plan(plan_id, include_snapshot=True)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    duplicate = next(
+        (item for item in current.get("receipts") or []
+         if item["action_id"] == body.action_id
+         and item["evidence_version"] == body.evidence_version), None)
+    if duplicate:
+        current.pop("snapshot", None)
+        return {"ok": True, "created": False, "receipt": duplicate,
+                "plan": _public_plan(current)}
+    if current.get("current_status") not in ("confirmed", "executing", "partial"):
+        raise HTTPException(409, "计划尚未确认，或已结束；不能追加回执")
+    actions = {item["action_id"]: item for item in current.get("actions") or []}
+    planner_receipts = []
+    for item in current.get("receipts") or []:
+        action = actions.get(item["action_id"])
+        if action:
+            planner_receipts.append({**item, "action": action})
+    snapshot = current.get("snapshot") or {}
+    try:
+        new_plan = review_planner.apply_receipt(
+            current, snapshot.get("events") or [], planner_receipts,
+            body.model_dump(),
+            budget=current.get("budget") or {},
+            deadline=current.get("deadline"),
+            slot_snapshot=snapshot.get("layer_snapshot"),
+        )
+    except review_planner.PlanError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    clean = (new_plan.get("receipts_summary") or [{}])[-1]
+    head, stored, created = warning_store.add_review_receipt(
+        plan_id, clean, new_plan, user)
+    updated = warning_store.get_review_plan(plan_id)
+    obslog.emit("review_plan_receipt", plan_id=plan_id,
+                action_id=body.action_id, created=created,
+                new_version=updated.get("current_version"),
+                status=updated.get("current_status"), role=user.get("role"))
+    return {"ok": True, "created": created, "receipt": stored,
+            "replanned": bool(new_plan), "plan": _public_plan(updated)}
+
+
+@router.post("/review-plans/{plan_id}/cancel")
+def review_plan_cancel(plan_id: str, body: ReviewCancelIn, request: Request):
+    user = case_api.current_user(request)
+    case_api._require_role(user, *_REVIEW_ROLES)
+    try:
+        warning_store.cancel_review_plan(plan_id, body.version, user, body.note)
+        plan = warning_store.get_review_plan(plan_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (warning_store.PlanVersionConflict, warning_store.PlanStateError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, "plan": _public_plan(plan)}
+
+
+@router.get("/review-plans/{plan_id}/replay")
+def review_plan_replay(plan_id: str, request: Request,
+                       version: int | None = Query(default=None, ge=1)):
+    user = case_api.current_user(request)
+    try:
+        current = warning_store.get_review_plan(plan_id, include_snapshot=True)
+        target = warning_store.get_review_plan(plan_id, version)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    snapshot = current.get("snapshot") or {}
+    replayed = review_planner.replay(
+        snapshot, budget=target.get("budget") or {},
+        deadline=target.get("deadline"),
+        resolved_gap_ids=target.get("resolved_gap_ids") or [])
+    expected = sorted(item["action_id"] for item in target.get("selected") or [])
+    actual = sorted(item["action_id"] for item in replayed.get("selected") or [])
+    comparison = review_planner.compare_replay(target, replayed)
+    try:
+        from app import case_store
+
+        case_store.record_audit(user, "review_plan_replay", "review_plan",
+                                plan_id, {"version": target.get("version"),
+                                          "match": comparison["match"]})
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "ok": True,
+        "plan_id": plan_id,
+        "version": target.get("version"),
+        "snapshot_digest": target.get("snapshot_digest"),
+        "policy_version": target.get("policy_version"),
+        "workflow_version": target.get("workflow_version"),
+        "match": comparison["match"],
+        "diff_fields": comparison["diff_fields"],
+        "expected_selected": expected,
+        "replayed_selected": actual,
+        "comparison": comparison,
+        "replayed_ledger": replayed.get("ledger"),
+    }
+
+
+@router.get("/review-plans/{plan_id}/export")
+def review_plan_export(plan_id: str, request: Request,
+                       version: int | None = Query(default=None, ge=1)):
+    user = case_api.current_user(request)
+    try:
+        plan = warning_store.get_review_plan(plan_id, version)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    exported = {
+        "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "plan_id": plan.get("plan_id"),
+        "release_id": plan.get("release_id"),
+        "run_id": plan.get("run_id"),
+        "snapshot_digest": plan.get("snapshot_digest"),
+        "policy_version": plan.get("policy_version"),
+        "workflow_version": plan.get("workflow_version"),
+        "version": plan.get("version"),
+        "status": plan.get("status"),
+        "budget": plan.get("budget"),
+        "ledger": plan.get("ledger"),
+        "coverage": plan.get("coverage"),
+        "agent": plan.get("agent"),
+        "gaps": [
+            {key: gap.get(key) for key in
+             ("gap_id", "event_id", "question_type", "label", "status",
+              "weight", "resolved_by")}
+            for gap in plan.get("gaps") or []
+        ],
+        "selected": [
+            {
+                "action_id": action.get("action_id"),
+                "type": action.get("type"),
+                "asset_key": action.get("asset_key"),
+                "event_ids": action.get("event_ids"),
+                "gap_links": action.get("gap_links"),
+                "resource_quote": action.get("resource_quote"),
+                "source_class": action.get("source_class"),
+                "acceptance_checks": action.get("acceptance_checks"),
+            }
+            for action in plan.get("selected") or []
+        ],
+        "receipts": plan.get("receipts") or [],
+        "data_contract": _plan_contract(plan),
+    }
+    try:
+        from app import case_store
+
+        case_store.record_audit(user, "review_plan_export", "review_plan",
+                                plan_id, {"version": plan.get("version")})
+    except Exception:  # noqa: BLE001
+        pass
+    filename = f"{plan_id}-v{plan.get('version')}.json"
+    return Response(
+        content=json.dumps(exported, ensure_ascii=False, indent=1),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _rs_free_latest_dir() -> Path | None:
+    base = config.ROOT / "outputs" / "rs_free"
+    if not base.is_dir():
+        return None
+    dirs = sorted(
+        [p for p in base.iterdir() if p.is_dir() and (p / "run_manifest.json").is_file()],
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if dirs:
+        return dirs[0]
+    dirs = sorted([p for p in base.iterdir() if p.is_dir()],
+                  key=lambda p: p.stat().st_mtime, reverse=True)
+    return dirs[0] if dirs else None
+
+
+def _rs_free_read_jsonl(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+@router.get("/rs-free/latest")
+def rs_free_latest():
+    """只读：返回最新零费用自动补数隔离试运行摘要、三图层配置与非空间待办。"""
+    rdir = _rs_free_latest_dir()
+    if rdir is None:
+        return {"available": False, "run_id": None, "note": "尚未生成 outputs/rs_free 试运行产物"}
+    return {
+        "available": True,
+        "run_id": rdir.name,
+        "isolated": True,
+        "manifest": _read_json(rdir / "run_manifest.json", {}),
+        "progress": _read_json(rdir / "progress.json", {}),
+        "gate_report": _read_json(rdir / "gate_report.json", {}),
+        "map_layers": _read_json(rdir / "map_layers.json", {}),
+        "map_consistency": _read_json(rdir / "map_consistency.json", {}),
+        "comparison": _read_json(rdir / "comparison.json", {}),
+        "nonspatial_gaps": _rs_free_read_jsonl(rdir / "gap_tasks_nonspatial.jsonl"),
+        "receipts": _rs_free_read_jsonl(rdir / "gap_receipts.jsonl")[-5:],
+        "sampling_frame": _read_json(rdir / "sampling_frame.json", {}),
+        "baseline_comparison": _read_json(rdir / "mining_baseline_comparison.json", {}),
+        "ablation_summary": _read_json(rdir / "mining_ablation_report.json", {}),
+        "nrt_update": _read_json(rdir / "mining_nrt_update/nrt_update_report.json", {}),
+        "sea_sand": _read_json(rdir / "sea_sand_longkou/sea_sand_report.json", {}),
+        "wanghe_multisource": _read_json(rdir / "wanghe_multisource_report.json", {}),
+        "rainfall_correlation": _read_json(rdir / "river_rainfall_correlation.json", {}),
+        "rebuilt_audit": _read_json(rdir / "rebuilt_equivalence_audit.json", {}),
+    }
+
+
+_RS_FREE_LAYERS = {
+    "candidates": "candidates.geojson",
+    "coverage": "coverage.geojson",
+    "gaps": "gaps.geojson",
+    "s5_3_bank": "river_s5_3_bank_excavation.geojson",
+    "s5_4_sea": "sea_sand_longkou/sea_sand_candidates.geojson",
+    "nrt_candidates": "mining_nrt_update/nrt_candidates.geojson",
+}
+
+
+@router.get("/rs-free/layer/{layer_name}")
+def rs_free_layer(layer_name: str):
+    """只读：返回零费用试运行三张核心地图图层及扩展实验图层（GeoJSON）。"""
+    rel_name = _RS_FREE_LAYERS.get(layer_name)
+    if not rel_name:
+        raise HTTPException(404, "图层不存在")
+    rdir = _rs_free_latest_dir()
+    if rdir is None:
+        raise HTTPException(404, "尚未生成零费用试运行产物")
+    path = rdir / rel_name
+    if not path.is_file():
+        return {"type": "FeatureCollection", "features": [], "run_id": rdir.name}
+    data = _read_json(path, {"type": "FeatureCollection", "features": []})
+    if isinstance(data, dict):
+        data["run_id"] = rdir.name
+    return data
+
+
+@router.get("/rs-free/evidence/{event_id}")
+def rs_free_evidence(event_id: str):
+    """只读：返回试运行单条线索的完整证据包、时间线、反证与前后预览图路径。"""
+    if not _EVIDENCE_NAME_RE.fullmatch(event_id or ""):
+        raise HTTPException(404, "事件不存在")
+    rdir = _rs_free_latest_dir()
+    if rdir is None:
+        raise HTTPException(404, "尚未生成零费用试运行产物")
+    ev_dir = rdir / "evidence" / event_id
+    if not ev_dir.is_dir():
+        raise HTTPException(404, "试运行证据目录不存在")
+    ev = _read_json(ev_dir / "event.json", {})
+    ch = _read_json(ev_dir / "changes_metrics.json", {})
+    tl = _read_json(ev_dir / "timeline.json", {})
+    mf = _read_json(ev_dir / "evidence_manifest.json", {})
+    previews = []
+    for name in ("baseline_preview.png", "target_preview.png"):
+        if (ev_dir / name).is_file():
+            previews.append({
+                "name": name,
+                "url": f"/api/yantai/rs-free/evidence/{event_id}/{name}",
+            })
+    return {
+        "run_id": rdir.name,
+        "event_id": event_id,
+        "event": ev,
+        "changes": ch,
+        "timeline": tl,
+        "manifest": mf,
+        "previews": previews,
+    }
+
+
+@router.get("/rs-free/evidence/{event_id}/{filename}")
+def rs_free_evidence_asset(event_id: str, filename: str):
+    """只读：返回试运行事件证据目录内图片或文件。"""
+    if not (_EVIDENCE_NAME_RE.fullmatch(event_id or "") and _EVIDENCE_NAME_RE.fullmatch(filename or "")):
+        raise HTTPException(404, "文件不存在")
+    rdir = _rs_free_latest_dir()
+    if rdir is None:
+        raise HTTPException(404, "试运行目录不存在")
+    path = rdir / "evidence" / event_id / filename
+    if not path.is_file():
+        raise HTTPException(404, "文件不存在")
+    suffix = path.suffix.lower()
+    media = {".png": "image/png", ".json": "application/json",
+             ".geojson": "application/geo+json"}.get(suffix, "application/octet-stream")
+    return FileResponse(path, media_type=media,
+                        headers={"Cache-Control": "private, max-age=3600"})

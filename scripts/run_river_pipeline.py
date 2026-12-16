@@ -295,6 +295,8 @@ def main(argv: list[str] | None = None) -> int:
                         default=True,
                         help="自动生成 Top 20 高分复核采购清单（默认开）")
     parser.add_argument("--allow-partial", action="store_true")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="隔离试运行：禁用外部队列、注册表写入、DB 同步与外部通知")
     args = parser.parse_args(argv)
 
     if not multisource.run_id_ok(args.run_id):
@@ -308,6 +310,18 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     out_dir = args.out or (RIVER_BASE / args.run_id)
+    if args.dry_run:
+        resolved = out_dir.resolve()
+        allowed_roots = [(ROOT / "outputs" / "rs_free").resolve(),
+                         (ROOT / ".tmp" / "rs_free").resolve()]
+        if not any(r == resolved or r in resolved.parents for r in allowed_roots):
+            print(f"dry-run 输出必须位于 outputs/rs_free 或 .tmp/rs_free 内：{out_dir}",
+                  file=sys.stderr)
+            return 2
+        if args.sync_db or args.gscloud_queue:
+            print("dry-run 自动关闭 --sync-db 与高分采购队列", file=sys.stderr)
+            args.sync_db = False
+            args.gscloud_queue = False
     out_dir.mkdir(parents=True, exist_ok=True)
     whitelist = river_models.load_whitelist(str(args.whitelist))
     prior_features: list[dict] = []
@@ -414,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
                 rain = float(np.nanmean(
                     _read_named(rain_paths, ["rain"], reference=reference)["rain"]))
         wind = args.wind_ms
-        if rain is None or wind is None:
+        if (rain is None or wind is None) and not args.dry_run:
             from mining_watch import environment_gates
 
             auto = environment_gates.river_weather(seg_id, args.target_date)
@@ -576,6 +590,7 @@ def main(argv: list[str] | None = None) -> int:
         "observations": observations,
         "water_balance": balances,
         "whitelist": {"dir": str(args.whitelist), "features": len(whitelist)},
+        "dry_run": bool(args.dry_run),
         "limitations": limitations,
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
@@ -609,7 +624,7 @@ def main(argv: list[str] | None = None) -> int:
 
     _write_split(out_dir, all_features, all_authorized, args.run_id)
 
-    if args.gscloud_queue and all_features:
+    if args.gscloud_queue and all_features and not args.dry_run:
         try:
             from scripts import yantai_gscloud_ingest as gscloud
 
@@ -625,12 +640,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"高分复核清单生成失败：{exc}", file=sys.stderr)
         multisource.write_json(out_dir / "manifest.json", manifest)
 
-    multisource.register_run(RIVER_BASE, {
-        "run_id": args.run_id, "platform": "river", "status": manifest["status"],
-        "as_of": as_of, "counts": manifest["counts"], "directory": str(out_dir),
-    })
+    if not args.dry_run:
+        multisource.register_run(RIVER_BASE, {
+            "run_id": args.run_id, "platform": "river", "status": manifest["status"],
+            "as_of": as_of, "counts": manifest["counts"], "directory": str(out_dir),
+        })
 
-    if args.sync_db and not failed:
+    if args.sync_db and not failed and not args.dry_run:
         try:
             from app import warning_store
 
