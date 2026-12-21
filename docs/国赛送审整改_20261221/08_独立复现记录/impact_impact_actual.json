@@ -1,0 +1,139 @@
+{
+  "schema": "impact-replay-v1",
+  "results": [
+    {
+      "id": "I01",
+      "status": "ok",
+      "visible_unique_review": [
+        "B"
+      ],
+      "visible_new_count": 1,
+      "change_statuses": [
+        "ok"
+      ],
+      "pending": []
+    },
+    {
+      "id": "I02",
+      "status": "duplicate_ignored",
+      "visible_unique_review": [
+        "B"
+      ],
+      "visible_new_count": 1,
+      "change_statuses": [
+        "ok",
+        "duplicate_ignored"
+      ],
+      "pending": []
+    },
+    {
+      "id": "I03",
+      "status": "ok",
+      "visible_unique_review": [
+        "A",
+        "B"
+      ],
+      "visible_new_count": 2,
+      "change_statuses": [
+        "ok"
+      ],
+      "pending": []
+    },
+    {
+      "id": "I04",
+      "status": "wait_predecessor",
+      "visible_unique_review": [],
+      "visible_new_count": 0,
+      "change_statuses": [
+        "wait_predecessor"
+      ],
+      "pending": [
+        "cx3"
+      ]
+    },
+    {
+      "id": "I05",
+      "status": "ok",
+      "visible_unique_review": [
+        "A",
+        "B"
+      ],
+      "visible_new_count": 2,
+      "change_statuses": [
+        "ok",
+        "ok"
+      ],
+      "pending": []
+    },
+    {
+      "id": "I06",
+      "status": "version_conflict",
+      "visible_unique_review": [
+        "B"
+      ],
+      "visible_new_count": 1,
+      "change_statuses": [
+        "ok",
+        "version_conflict"
+      ],
+      "pending": []
+    },
+    {
+      "id": "I07",
+      "status": "ok",
+      "visible_unique_review": [
+        "C"
+      ],
+      "visible_new_count": 1,
+      "change_statuses": [
+        "ok"
+      ],
+      "pending": []
+    },
+    {
+      "id": "I08",
+      "status": "insufficient_mask",
+      "visible_unique_review": [],
+      "visible_new_count": 0,
+      "change_statuses": [
+        "insufficient_mask"
+      ],
+      "pending": []
+    },
+    {
+      "id": "I09",
+      "status": "ok",
+      "visible_unique_review": [],
+      "visible_new_count": 0,
+      "change_statuses": [
+        "ok"
+      ],
+      "pending": []
+    },
+    {
+      "id": "I10",
+      "status": "ok",
+      "visible_unique_review": [],
+      "visible_new_count": 0,
+      "change_statuses": [
+        "ok"
+      ],
+      "pending": []
+    },
+    {
+      "id": "I11",
+      "status": "reconciled",
+      "visible_unique_review": [
+        "A",
+        "B"
+      ],
+      "visible_new_count": 2,
+      "change_statuses": [
+        "wait_predecessor",
+        "ok"
+      ],
+      "pending": []
+    }
+  ],
+  "index_unknown": []
+}

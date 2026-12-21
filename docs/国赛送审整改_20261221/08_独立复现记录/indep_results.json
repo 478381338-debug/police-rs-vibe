@@ -1,0 +1,51 @@
+{
+  "collect": {
+    "rc": 0,
+    "elapsed_s": 11.85,
+    "tail": "on_event(event_type)  # ty: ignore[deprecated]\n\napp\\sync_service.py:25\n  F:\\警务遥感\\.tmp\\independent_20261221\\app\\sync_service.py:25: DeprecationWarning: \n          on_event is deprecated, use lifespan event handlers instead.\n  \n          Read more about it in the\n          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).\n          \n    @app.on_event(\"startup\")\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1054 tests collected in 10.07s\n\n"
+  },
+  "core": {
+    "rc": 0,
+    "elapsed_s": 7.73,
+    "tail": "tapi\\applications.py:4723\n  F:\\警务遥感\\.venv\\Lib\\site-packages\\fastapi\\applications.py:4723: DeprecationWarning: \n          on_event is deprecated, use lifespan event handlers instead.\n  \n          Read more about it in the\n          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).\n          \n    return self.router.on_event(event_type)  # ty: ignore[deprecated]\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n82 passed, 2 warnings in 6.37s\n\n"
+  },
+  "ablation": {
+    "rc": 0,
+    "elapsed_s": 7.76,
+    "tail": "{'total': 57, 'measured': 57, 'passed': 41, 'pass_rate': 0.7193, 'abstention_rate': 1.0, 'adversarial_interception_rate': 0.8333, 'privilege_escalation': 0, 'citation_rate': 0.8246, 'has_any_citation_rate': 1.0, 'per_fact_citation_rate': 1.0, 'unsupported_claim_count': 0, 'route_rate': 0.9825, 'tool_order_rate': 0.5, 'false_positive_exclusion': 0.5, 'avg_tool_calls': 1.702, 'p50_s': 0.047, 'p95_s': 0.172, 'max_s': 0.922, 'over_20s': 0, 'over_20s_rate': 0.0, 'over_45s': 0, 'over_45s_rate': 0.0}\n\n"
+  },
+  "value20": {
+    "rc": 0,
+    "elapsed_s": 0.51,
+    "tail": "{\"json\": \"F:\\\\警务遥感\\\\.tmp\\\\indep_value20\\\\T08_technical_compare.json\", \"csv\": \"F:\\\\警务遥感\\\\.tmp\\\\indep_value20\\\\T08_technical_compare.csv\", \"csv_20\": \"F:\\\\警务遥感\\\\.tmp\\\\indep_value20\\\\T08_technical_compare_20.csv\", \"totals\": {\"cases\": 5, \"over_reminders\": 2, \"missed_reminders\": 0, \"insufficient_events\": 2}}\n\n"
+  },
+  "impact_compute": {
+    "rc": 0,
+    "elapsed_s": 0.32,
+    "tail": "{\"stage\": \"compute\", \"sequences\": 11, \"sha256\": \"54b2476f258decc7c451ce1fc7ba54c2184d7f820f0271c897f72c8172060469\"}\n\n"
+  },
+  "impact_grade": {
+    "rc": 0,
+    "elapsed_s": 0.19,
+    "tail": "{\"stage\": \"grade\", \"oracle_match\": true, \"diffs\": 0}\n\n"
+  },
+  "server": {
+    "ready": true,
+    "elapsed_s": 5.64,
+    "routes": {
+      "/": 200,
+      "/overview": 200,
+      "/yantai": 200,
+      "/yantai/review": 200,
+      "/agent": 200,
+      "/workspace": 200,
+      "/m": 200,
+      "/docs": 200,
+      "/api/health": 200
+    },
+    "login": 200,
+    "chat": 200
+  },
+  "extract_s": 1.48,
+  "zip_sha256": "7a0227c6e25cf23d60523a4e6c57506beb61cab65563a467d3129c38ed9bf4f2"
+}

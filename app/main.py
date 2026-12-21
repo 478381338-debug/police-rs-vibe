@@ -56,7 +56,7 @@ from app import yantai_api, yantai_imagery
 ROOT = config.ROOT
 DATA = config.DATA
 WEB = config.WEB
-APP_VERSION = os.getenv("POLICE_VERSION", "1.2.0")
+APP_VERSION = os.getenv("POLICE_VERSION", "1.2.1")
 APP_STARTED = time.time()
 
 
@@ -162,6 +162,9 @@ _LAST_REFRESH: dict = {
 # ---------------------------------------------------------------------------
 # 不再把整个 data/ 目录静态暴露：核查样本、原始缓存、任务文件都留在服务端。
 # 前端只读取以下已公开的底图/边界数据。
+# 从源码包独立运行时，首次启动先补齐静态挂载所需目录，避免导入即报目录不存在。
+for _required_dir in (DATA / "zhangqiu", DATA / "external", DATA / "thumbs", DATA / "cache"):
+    Path(_required_dir).mkdir(parents=True, exist_ok=True)
 app.mount("/data/zhangqiu", StaticFiles(directory=str(DATA / "zhangqiu")), name="data-zhangqiu")
 app.mount("/data/external", StaticFiles(directory=str(DATA / "external")), name="data-external")
 for mount_path, directory, name in (

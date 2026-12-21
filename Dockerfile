@@ -14,15 +14,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --system --uid 10001 --create-home appuser
 
-COPY --chown=appuser:appuser app ./app
-COPY --chown=appuser:appuser crawler ./crawler
-COPY --chown=appuser:appuser mining_watch ./mining_watch
-COPY --chown=appuser:appuser mcp_server ./mcp_server
-COPY --chown=appuser:appuser scripts ./scripts
-COPY --chown=appuser:appuser web ./web
-COPY --chown=appuser:appuser matlab ./matlab
-COPY --chown=appuser:appuser arcgis ./arcgis
-COPY --chown=appuser:appuser config_yantai_evidence.yaml ./config_yantai_evidence.yaml
+COPY --chown=appuser:appuser . .
 
 RUN mkdir -p /app/instance /app/logs /app/data/cache /app/data/thumbs /app/data/zhangqiu /app/data/external \
     && chown -R appuser:appuser /app/instance /app/logs /app/data

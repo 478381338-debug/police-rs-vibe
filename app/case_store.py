@@ -404,6 +404,22 @@ def _ensure_schema_columns(conn: db.Connection) -> None:
             cache_cols[table].add(col)
 
 
+_FALLBACK_DEMO_PASSWORDS: dict[str, str] = {}
+
+
+def demo_password(role: str) -> str:
+    """本地演示口令：优先使用环境变量；未显式配置时生成进程内临时口令。"""
+    role = role.strip().lower()
+    env_key = "POLICE_DEMO_PASSWORD_" + role.upper()
+    shared = os.getenv("POLICE_DEMO_PASSWORD", "").strip()
+    value = os.getenv(env_key, "").strip() or shared
+    if value:
+        return value
+    if role not in _FALLBACK_DEMO_PASSWORDS:
+        _FALLBACK_DEMO_PASSWORDS[role] = secrets.token_urlsafe(12)
+    return _FALLBACK_DEMO_PASSWORDS[role]
+
+
 def init_db() -> None:
     _ensure_dirs()
     with write_conn(lock_key=db.PG_LOCK_KEY + 1) as conn:
@@ -420,10 +436,10 @@ def init_db() -> None:
             demo_mode = os.getenv("POLICE_DEMO_MODE", "1") != "0"
             if demo_mode:
                 demo_users = [
-                    ("admin", "系统管理员", "admin", "Admin@12345"),
-                    ("commander", "指挥员", "commander", "Commander@12345"),
-                    ("officer", "现场民警", "officer", "Officer@12345"),
-                    ("reviewer", "审核员", "reviewer", "Reviewer@12345"),
+                    ("admin", "系统管理员", "admin", demo_password("admin")),
+                    ("commander", "指挥员", "commander", demo_password("commander")),
+                    ("officer", "现场民警", "officer", demo_password("officer")),
+                    ("reviewer", "审核员", "reviewer", demo_password("reviewer")),
                 ]
                 for username, display_name, role, password in demo_users:
                     pw_hash, salt = hash_password(password)
@@ -465,10 +481,17 @@ def public_user(row: db.Row | dict) -> dict:
 
 
 def authenticate(username: str, password: str) -> dict | None:
-    with read_conn() as conn:
-        row = conn.execute(
-            "SELECT * FROM users WHERE username=? AND active=1", (username.strip(),)
-        ).fetchone()
+    sql = "SELECT * FROM users WHERE username=? AND active=1"
+    try:
+        with read_conn() as conn:
+            row = conn.execute(sql, (username.strip(),)).fetchone()
+    except Exception as exc:
+        # 首次从源码包启动时可能尚未建表；自动执行一次幂等初始化再重试。
+        if "no such table" not in str(exc).lower() and "does not exist" not in str(exc).lower():
+            raise
+        init_db()
+        with read_conn() as conn:
+            row = conn.execute(sql, (username.strip(),)).fetchone()
     if not row or not verify_password(password, row["password_hash"], row["salt"]):
         return None
     return public_user(row)

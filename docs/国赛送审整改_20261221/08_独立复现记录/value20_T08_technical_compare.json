@@ -1,0 +1,931 @@
+{
+  "schema": "review-value-compare.v2",
+  "cases": [
+    {
+      "case": "cx2",
+      "asset": "X",
+      "whole_scene_review": [
+        "A",
+        "B"
+      ],
+      "per_cell_review": [
+        "B"
+      ],
+      "expected_review": [
+        "B"
+      ],
+      "insufficient": [],
+      "unrelated": [
+        "C"
+      ],
+      "over_reminders": [
+        "A"
+      ],
+      "missed_reminders": [],
+      "extra_reminders": [],
+      "pending_mismatch": [],
+      "over_count": 1,
+      "missed_count": 0,
+      "extra_count": 0,
+      "pending_mismatch_count": 0,
+      "per_cell_detail": {
+        "A": {
+          "assessment": "reusable",
+          "affected": 0,
+          "used": 2,
+          "remaining": 2
+        },
+        "B": {
+          "assessment": "support_lost",
+          "affected": 2,
+          "used": 2,
+          "remaining": 0
+        },
+        "C": {
+          "assessment": "unrelated",
+          "affected": 0,
+          "used": 0,
+          "remaining": 0
+        }
+      }
+    },
+    {
+      "case": "cx3",
+      "asset": "X",
+      "whole_scene_review": [
+        "A",
+        "B"
+      ],
+      "per_cell_review": [
+        "A"
+      ],
+      "expected_review": [
+        "A"
+      ],
+      "insufficient": [],
+      "unrelated": [
+        "C"
+      ],
+      "over_reminders": [
+        "B"
+      ],
+      "missed_reminders": [],
+      "extra_reminders": [],
+      "pending_mismatch": [],
+      "over_count": 1,
+      "missed_count": 0,
+      "extra_count": 0,
+      "pending_mismatch_count": 0,
+      "per_cell_detail": {
+        "A": {
+          "assessment": "support_lost",
+          "affected": 2,
+          "used": 2,
+          "remaining": 0
+        },
+        "B": {
+          "assessment": "reusable",
+          "affected": 0,
+          "used": 2,
+          "remaining": 2
+        },
+        "C": {
+          "assessment": "unrelated",
+          "affected": 0,
+          "used": 0,
+          "remaining": 0
+        }
+      }
+    },
+    {
+      "case": "cy2",
+      "asset": "Y",
+      "whole_scene_review": [
+        "C"
+      ],
+      "per_cell_review": [
+        "C"
+      ],
+      "expected_review": [
+        "C"
+      ],
+      "insufficient": [],
+      "unrelated": [
+        "A",
+        "B"
+      ],
+      "over_reminders": [],
+      "missed_reminders": [],
+      "extra_reminders": [],
+      "pending_mismatch": [],
+      "over_count": 0,
+      "missed_count": 0,
+      "extra_count": 0,
+      "pending_mismatch_count": 0,
+      "per_cell_detail": {
+        "A": {
+          "assessment": "unrelated",
+          "affected": 0,
+          "used": 0,
+          "remaining": 0
+        },
+        "B": {
+          "assessment": "unrelated",
+          "affected": 0,
+          "used": 0,
+          "remaining": 0
+        },
+        "C": {
+          "assessment": "support_changed",
+          "affected": 1,
+          "used": 2,
+          "remaining": 1
+        }
+      }
+    },
+    {
+      "case": "cx_unknown",
+      "asset": "X",
+      "whole_scene_review": [
+        "A",
+        "B"
+      ],
+      "per_cell_review": [],
+      "expected_review": [],
+      "insufficient": [
+        "A",
+        "B"
+      ],
+      "unrelated": [
+        "C"
+      ],
+      "over_reminders": [],
+      "missed_reminders": [],
+      "extra_reminders": [],
+      "pending_mismatch": [],
+      "over_count": 0,
+      "missed_count": 0,
+      "extra_count": 0,
+      "pending_mismatch_count": 0,
+      "per_cell_detail": {
+        "A": {
+          "assessment": "undetermined",
+          "affected": 0,
+          "used": 2,
+          "remaining": 2
+        },
+        "B": {
+          "assessment": "undetermined",
+          "affected": 0,
+          "used": 2,
+          "remaining": 2
+        },
+        "C": {
+          "assessment": "unrelated",
+          "affected": 0,
+          "used": 0,
+          "remaining": 0
+        }
+      }
+    },
+    {
+      "case": "revokeX",
+      "asset": "X",
+      "whole_scene_review": [
+        "A",
+        "B"
+      ],
+      "per_cell_review": [
+        "A",
+        "B"
+      ],
+      "expected_review": [
+        "A",
+        "B"
+      ],
+      "insufficient": [],
+      "unrelated": [
+        "C"
+      ],
+      "over_reminders": [],
+      "missed_reminders": [],
+      "extra_reminders": [],
+      "pending_mismatch": [],
+      "over_count": 0,
+      "missed_count": 0,
+      "extra_count": 0,
+      "pending_mismatch_count": 0,
+      "per_cell_detail": {
+        "A": {
+          "assessment": "support_lost",
+          "affected": 2,
+          "used": 2,
+          "remaining": 0
+        },
+        "B": {
+          "assessment": "support_lost",
+          "affected": 2,
+          "used": 2,
+          "remaining": 0
+        },
+        "C": {
+          "assessment": "unrelated",
+          "affected": 0,
+          "used": 0,
+          "remaining": 0
+        }
+      }
+    }
+  ],
+  "cumulative": {
+    "scenario": "先 cx2 后 cx3，B 未处置",
+    "whole_scene_review": [
+      "A",
+      "B"
+    ],
+    "per_cell_review": [
+      "A",
+      "B"
+    ],
+    "over_count": 0,
+    "missed_count": 0
+  },
+  "totals": {
+    "cases": 5,
+    "over_reminders": 2,
+    "missed_reminders": 0,
+    "insufficient_events": 2
+  },
+  "extended_20": {
+    "schema": "review-value-compare-20.v1",
+    "scenarios": [
+      {
+        "seq": 1,
+        "case": "S01_part_x1",
+        "desc": "局部单格撤销",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 1,
+        "insufficient_count": 0,
+        "over_count": 3,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E1"
+        ],
+        "expected_review": [
+          "E1"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 2,
+        "case": "S02_part_x3",
+        "desc": "跨对象重叠格撤销",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 2,
+        "insufficient_count": 0,
+        "over_count": 2,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E2",
+          "E4"
+        ],
+        "expected_review": [
+          "E2",
+          "E4"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E1",
+          "E3"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 3,
+        "case": "S03_part_x4",
+        "desc": "单对象局部撤销",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 1,
+        "insufficient_count": 0,
+        "over_count": 3,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E2"
+        ],
+        "expected_review": [
+          "E2"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E1",
+          "E3",
+          "E4"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 4,
+        "case": "S04_part_x5x6",
+        "desc": "局部双格全失效",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 1,
+        "insufficient_count": 0,
+        "over_count": 3,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E3"
+        ],
+        "expected_review": [
+          "E3"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E1",
+          "E2",
+          "E4"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 5,
+        "case": "S05_part_x7",
+        "desc": "边缘单格撤销",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 1,
+        "insufficient_count": 0,
+        "over_count": 3,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E4"
+        ],
+        "expected_review": [
+          "E4"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E1",
+          "E2",
+          "E3"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 6,
+        "case": "S06_idle_x8x9",
+        "desc": "同景未引用格撤销",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 0,
+        "insufficient_count": 0,
+        "over_count": 4,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [],
+        "expected_review": [],
+        "insufficient": [],
+        "over_reminders": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 7,
+        "case": "S07_part_x1x4",
+        "desc": "离散双格撤销",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 2,
+        "insufficient_count": 0,
+        "over_count": 2,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E1",
+          "E2"
+        ],
+        "expected_review": [
+          "E1",
+          "E2"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E3",
+          "E4"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 8,
+        "case": "S08_part_x2",
+        "desc": "邻接双对象格撤销",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 2,
+        "insufficient_count": 0,
+        "over_count": 2,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E1",
+          "E4"
+        ],
+        "expected_review": [
+          "E1",
+          "E4"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E2",
+          "E3"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 9,
+        "case": "S09_part_x6",
+        "desc": "单格局部撤销",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 1,
+        "insufficient_count": 0,
+        "over_count": 3,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E3"
+        ],
+        "expected_review": [
+          "E3"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E1",
+          "E2",
+          "E4"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 10,
+        "case": "S10_part_x2x5",
+        "desc": "跨块三对象格撤销",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 3,
+        "insufficient_count": 0,
+        "over_count": 1,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E1",
+          "E3",
+          "E4"
+        ],
+        "expected_review": [
+          "E1",
+          "E3",
+          "E4"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E2"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 11,
+        "case": "S11_part_y1",
+        "desc": "副景局部单格撤销",
+        "asset": "Y",
+        "whole_scene_count": 2,
+        "per_cell_count": 1,
+        "insufficient_count": 0,
+        "over_count": 1,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E5",
+          "E6"
+        ],
+        "per_cell_review": [
+          "E5"
+        ],
+        "expected_review": [
+          "E5"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E6"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 12,
+        "case": "S12_part_y3y4",
+        "desc": "副景双格撤销",
+        "asset": "Y",
+        "whole_scene_count": 2,
+        "per_cell_count": 1,
+        "insufficient_count": 0,
+        "over_count": 1,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E5",
+          "E6"
+        ],
+        "per_cell_review": [
+          "E6"
+        ],
+        "expected_review": [
+          "E6"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E5"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 13,
+        "case": "S13_idle_y5",
+        "desc": "副景未引用格撤销",
+        "asset": "Y",
+        "whole_scene_count": 2,
+        "per_cell_count": 0,
+        "insufficient_count": 0,
+        "over_count": 2,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E5",
+          "E6"
+        ],
+        "per_cell_review": [],
+        "expected_review": [],
+        "insufficient": [],
+        "over_reminders": [
+          "E5",
+          "E6"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 14,
+        "case": "S14_part_y2",
+        "desc": "副景单格撤销",
+        "asset": "Y",
+        "whole_scene_count": 2,
+        "per_cell_count": 1,
+        "insufficient_count": 0,
+        "over_count": 1,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E5",
+          "E6"
+        ],
+        "per_cell_review": [
+          "E5"
+        ],
+        "expected_review": [
+          "E5"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E6"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 15,
+        "case": "S15_withdraw_X",
+        "desc": "主景整景撤回",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 4,
+        "insufficient_count": 0,
+        "over_count": 0,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "expected_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "insufficient": [],
+        "over_reminders": [],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 16,
+        "case": "S16_withdraw_Y",
+        "desc": "副景整景撤回",
+        "asset": "Y",
+        "whole_scene_count": 2,
+        "per_cell_count": 2,
+        "insufficient_count": 0,
+        "over_count": 0,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E5",
+          "E6"
+        ],
+        "per_cell_review": [
+          "E5",
+          "E6"
+        ],
+        "expected_review": [
+          "E5",
+          "E6"
+        ],
+        "insufficient": [],
+        "over_reminders": [],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 17,
+        "case": "S17_unknown_X",
+        "desc": "主景掩膜缺失",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 0,
+        "insufficient_count": 4,
+        "over_count": 0,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [],
+        "expected_review": [],
+        "insufficient": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "over_reminders": [],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 18,
+        "case": "S18_unknown_Y",
+        "desc": "副景掩膜缺失",
+        "asset": "Y",
+        "whole_scene_count": 2,
+        "per_cell_count": 0,
+        "insufficient_count": 2,
+        "over_count": 0,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E5",
+          "E6"
+        ],
+        "per_cell_review": [],
+        "expected_review": [],
+        "insufficient": [
+          "E5",
+          "E6"
+        ],
+        "over_reminders": [],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 19,
+        "case": "S19_prefix_cross",
+        "desc": "跨景前缀格不误求交",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 0,
+        "insufficient_count": 0,
+        "over_count": 4,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [],
+        "expected_review": [],
+        "insufficient": [],
+        "over_reminders": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      },
+      {
+        "seq": 20,
+        "case": "S20_part_x1x2x3",
+        "desc": "多对象连续区域撤销",
+        "asset": "X",
+        "whole_scene_count": 4,
+        "per_cell_count": 3,
+        "insufficient_count": 0,
+        "over_count": 1,
+        "missed_count": 0,
+        "extra_count": 0,
+        "pending_mismatch_count": 0,
+        "whole_scene_review": [
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "per_cell_review": [
+          "E1",
+          "E2",
+          "E4"
+        ],
+        "expected_review": [
+          "E1",
+          "E2",
+          "E4"
+        ],
+        "insufficient": [],
+        "over_reminders": [
+          "E3"
+        ],
+        "missed_reminders": [],
+        "extra_reminders": [],
+        "pending_mismatch": []
+      }
+    ],
+    "totals": {
+      "scenario_count": 20,
+      "whole_scene_reminders_total": 68,
+      "per_cell_reminders_total": 26,
+      "insufficient_held_total": 6,
+      "over_reminders_eliminated": 36,
+      "missed_reminders": 0,
+      "extra_reminders": 0,
+      "pending_mismatch_total": 0,
+      "over_reminder_reduction_rate_on_known_masks": 0.5806
+    }
+  },
+  "boundaries": [
+    "合成 20 米格网，仅比较方法差异，不外推全市准确率。",
+    "逐格法结果只说明本次更正是否改变原依据，不评价建议本身对错。",
+    "资料不足单列，不并入可沿用或漏提醒。",
+    "人机对照需要真实复核人员与独立裁定，本轮未开展。"
+  ]
+}

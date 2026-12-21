@@ -321,13 +321,7 @@ def gate_login(request: Request, response: Response):
 def demo_login(body: DemoLoginIn, request: Request, response: Response):
     if os.getenv("POLICE_DEMO_MODE", "1") == "0":
         raise HTTPException(403, "演示模式已关闭")
-    passwords = {
-        "admin": "Admin@12345",
-        "commander": "Commander@12345",
-        "officer": "Officer@12345",
-        "reviewer": "Reviewer@12345",
-    }
-    user = store.authenticate(body.username, passwords[body.username])
+    user = store.authenticate(body.username, store.demo_password(body.username))
     if not user:
         raise HTTPException(401, "演示账号不可用")
     token, expires = store.create_session(user["id"], request.headers.get("user-agent"))

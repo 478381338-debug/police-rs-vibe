@@ -1,0 +1,6 @@
+﻿case,asset,whole_scene,per_cell,insufficient,over_reminders,missed_reminders
+cx2,X,A|B,B,,1,0
+cx3,X,A|B,A,,1,0
+cy2,Y,C,C,,0,0
+cx_unknown,X,A|B,,A|B,0,0
+revokeX,X,A|B,A|B,,0,0

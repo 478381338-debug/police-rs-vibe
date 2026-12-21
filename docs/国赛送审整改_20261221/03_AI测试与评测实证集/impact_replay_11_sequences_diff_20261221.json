@@ -1,0 +1,6 @@
+{
+  "schema": "impact-diff-v1",
+  "oracle_match": true,
+  "diffs": [],
+  "actual_sha256": "54b2476f258decc7c451ce1fc7ba54c2184d7f820f0271c897f72c8172060469"
+}
