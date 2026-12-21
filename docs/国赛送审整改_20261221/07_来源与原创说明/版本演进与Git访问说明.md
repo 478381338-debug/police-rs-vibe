@@ -2,7 +2,8 @@
 
 ## 评审仓库
 
-- 地址：https://github.com/478381338-debug/police-rs-vibe/tree/huawei-ict
+- 分支地址：https://github.com/478381338-debug/police-rs-vibe/tree/huawei-ict
+- 本次补齐上传：2026-12-21，远端 `huawei-ict` 从 `484e9bc` 更新到 `a117fa5`；批次明细见 `09_Git分段上传记录.md`
 - 访问状态：2026-12-21 检查为 public（无需登录可读）
 - 工作区当前分支：`feature/huawei-cloud`
 - 工作区当前 HEAD：`194f57584195d611fff697b267720234fc5a45f1`（2026-12-07）
