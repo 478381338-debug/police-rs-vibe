@@ -372,7 +372,7 @@ def main() -> int:
     if not args.skip_c4 or args.inject_faults:
         from app import case_store
 
-        user = case_store.authenticate("reviewer", "Reviewer@12345")
+        user = case_store.authenticate("reviewer", case_store.demo_password("reviewer"))
         if not user:
             print("[ablation] 演示账号不可用，无法实跑 C4。", file=sys.stderr)
             return 2

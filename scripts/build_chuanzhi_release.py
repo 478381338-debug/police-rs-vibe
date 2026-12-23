@@ -161,6 +161,17 @@ def build_source_zip(dst_zip: Path) -> int:
                         zf.writestr(f"eco-police-rs-v1.3.0/{rel}", old_zf.read(info.filename))
                     seen.add(rel)
                     count += 1
+        # 评测夹具（不含内部方案文档）：干净目录复跑 6 模块核心测试与 20 场景/11 序列所需。
+        fixture_dir = "docs/比赛方案/华为云AgentArts业务增强实施方案_20261213"
+        for rel in (
+            f"{fixture_dir}/02_更正回放输入.json",
+            f"{fixture_dir}/03_仅供评分_禁止入模.json",
+        ):
+            p = ROOT / rel
+            if p.is_file() and rel not in seen:
+                zf.write(p, f"eco-police-rs-v1.3.0/{rel}")
+                seen.add(rel)
+                count += 1
     return count
 
 
@@ -521,9 +532,10 @@ python -m venv .venv
             f"# v1.3.0 独立复现核验说明\n\n"
             f"- 代码版本：`v1.3.0`（`main` Commit `{sha}`）\n"
             f"- 启动方式：`python scripts/seed_material_demo.py` 后运行 `python scripts/local_demo.py --port 8000`（口令进程内随机生成，不写入文件与日志）\n"
-            f"- 已验证产物：7 个源码残留文件通过 `python -m py_compile`（`exit=0`）且二次扫描 0 残留；`test_eval_truth.py` 复跑 `14 passed in 0.19s`；C4 本地 57 题 `57/57 (100.0%)`、`n=34/57`；20 场景 `62→26 (58.06%)`；11 序列回放 `diffs=0`。\n"
+            f"- 已验证产物：7 个源码残留文件通过 `python -m py_compile`（`exit=0`）且二次扫描 0 残留；测试收集 `1,054` 项；6 个核心 AI 回归模块 `82 passed`；隔离目录 C4 本地 57 题 `41/57 (71.9%)`、逐事实引用率 `100.0% (n=22/57)`（16 题失败边界见 `03_AI测试与评测实证集/eval_c4_57tasks_20261221.md`，与 2026-12-21 隔离版本一致）；20 场景 `62→26 (58.06%)`；11 序列回放 `diffs=0`。\n"
+            f"- 口径说明：隔离源码包不含生产数据库与完整演示数据，开发工作区历史实测 `57/57 (n=34/57)` 仅作对照，不作为隔离复跑预期。\n"
             f"- 已剔除旧包中的 `local_demo_server.log`。\n"
-            f"- 宿主一键全量重跑脚本见源码包 `scripts/finish_v131_release.ps1`。\n"
+            f"- 宿主一键复跑与重封包脚本见源码包 `scripts/finish_v131_release.ps1`。\n"
         ),
         encoding="utf-8",
     )
