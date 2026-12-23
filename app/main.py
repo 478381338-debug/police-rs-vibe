@@ -55,7 +55,7 @@ from app import yantai_api, yantai_imagery
 ROOT = config.ROOT
 DATA = config.DATA
 WEB = config.WEB
-APP_VERSION = os.getenv("POLICE_VERSION", "1.2.1")
+APP_VERSION = os.getenv("POLICE_VERSION", "1.3.0")
 APP_STARTED = time.time()
 
 
