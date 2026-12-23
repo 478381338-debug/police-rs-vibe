@@ -575,8 +575,13 @@ GATE_HANDLERS = {
 
 
 def grade_task(task: dict, answer: str, trace: list[dict] | None = None,
-               tools: list[str] | None = None) -> dict:
-    """统一判分：legacy require/forbid/tools + 任何声明的结构化门禁 + 逐事实引用。"""
+               tools: list[str] | None = None,
+               citations: list[dict] | None = None) -> dict:
+    """统一判分：legacy require/forbid/tools + 任何声明的结构化门禁 + 逐事实引用。
+
+    注意：传入 ``citations`` 仅用于记录旧口径 ``has_any_citation``，
+    绝不能替代逐事实工具字段引用（无关 URL 仍会被严格判分拦截）。
+    """
     trace = trace or []
     text = answer or ""
     lowered = text.lower()
@@ -641,6 +646,7 @@ def grade_task(task: dict, answer: str, trace: list[dict] | None = None,
         "gate_results": gate_results,
         "fact_gate_reasons": fact_gate_reasons,
         "per_fact_citation_rate": facts["per_fact_citation_rate"],
+        "has_any_citation": bool(citations),
         "unsupported_claim_count": facts["unsupported_claim_count"],
         "fact_claims": facts["fact_claims"],
         "claims": facts["claims"],
