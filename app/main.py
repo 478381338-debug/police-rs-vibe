@@ -49,7 +49,6 @@ from app import risk as risk_model
 from app import river_api
 from app import scenario
 from app import security
-from app import sixg_api
 from app import storage
 from app import yantai_api, yantai_imagery
 
@@ -353,8 +352,8 @@ async def _access_gate(request: Request, call_next):
         return await call_next(request)
     if _gate_ok(request):
         return await call_next(request)
-    # 空中办案/6G 相关页面统一回到站点根口令页登录，登录后回到原页面。
-    if path in ("/aircase", "/sixg", "/sixg-lab"):
+    # 空中办案页面统一回到站点根口令页登录，登录后回到原页面。
+    if path in ("/aircase",):
         target = path + (("?" + request.url.query) if request.url.query else "")
         return RedirectResponse("/?next=" + quote(target, safe=""), status_code=303)
     if path.startswith("/api/") or "application/json" in request.headers.get("accept", ""):
@@ -495,18 +494,6 @@ def operations_page():
     return RedirectResponse("/overview?view=special", status_code=307)
 
 
-@app.get("/sixg-lab")
-def sixg_lab_page():
-    """旧完整推演页入口兼容：并入空地协同的链路辅助视图。"""
-    return RedirectResponse("/aircase?view=link", status_code=307)
-
-
-@app.get("/sixg")
-def sixg_page():
-    """6G 空天地推演已并入空地协同的「链路推演」辅助视图。"""
-    return RedirectResponse("/aircase?view=link", status_code=307)
-
-
 @app.get("/yantai")
 def yantai_page():
     """烟台非法采矿与河道采砂试点工作区。"""
@@ -617,7 +604,6 @@ app.include_router(arrival_api.router)
 app.include_router(drone_api.router)
 app.include_router(legal_api.router)
 app.include_router(operations_api.router)
-app.include_router(sixg_api.router)
 app.include_router(yantai_api.router)
 app.include_router(yantai_imagery.router)
 app.include_router(missed_alert_audit.router)
