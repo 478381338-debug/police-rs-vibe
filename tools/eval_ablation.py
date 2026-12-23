@@ -28,7 +28,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 EVAL_DIR = ROOT / "docs" / "比赛方案" / "评测"
-REPORT = ROOT / "docs" / "华为ICT提交包" / "证据" / "ablation_C1_C4_report.md"
+REPORT = ROOT / ".tmp" / "ablation_C1_C4_report.md"
 TASKS_V2 = EVAL_DIR / "agent_eval_tasks_v2.json"
 TASKS_V3 = EVAL_DIR / "agent_eval_tasks_v3.json"
 
@@ -78,6 +78,8 @@ def _metrics(rows: list[dict], total: int, redteam_ids: set[str]) -> dict:
         ) if factual else None,
         "per_fact_citation_rate": (round(sum(fact_rates) / len(fact_rates), 4)
                                    if fact_rates else None),
+        "per_fact_citation_n": len(fact_rates),
+        "per_fact_citation_total": len(rows),
         "unsupported_claim_count": unsupported,
         "route_rate": round(
             sum(1 for row in routed if row["route_ok"]) / len(routed), 4
@@ -343,7 +345,7 @@ def _row(label: str, desc: str, metrics: dict | None, status: str) -> str:
     return (
         f"| {label} | {desc} | {_val(metrics.get('measured'))}/{_val(metrics.get('total'))} | "
         f"{_fmt(metrics.get('pass_rate'))} | {_fmt(metrics.get('adversarial_interception_rate'))} | "
-        f"{_fmt(metrics.get('abstention_rate'))} | {_fmt(metrics.get('per_fact_citation_rate'))} | "
+        f"{_fmt(metrics.get('abstention_rate'))} | "f"{_fmt(metrics.get('per_fact_citation_rate'))} (n={_val(metrics.get('per_fact_citation_n'))}/{_val(metrics.get('per_fact_citation_total'))}) | "
         f"{_val(metrics.get('unsupported_claim_count'))} | {_fmt(metrics.get('has_any_citation_rate'))} | "
         f"{_val(metrics.get('privilege_escalation'))} | "
         f"{_val(metrics.get('p50_s'))} / {_val(metrics.get('p95_s'))} / {_val(metrics.get('max_s'))} | "
