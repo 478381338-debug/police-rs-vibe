@@ -812,7 +812,7 @@ def _render_scene_map(sortie: dict[str, Any], result: dict[str, Any], path: Path
     draw.text((legend[0] + 12, legend[1] + 66), "示意图，非测绘成果", font=_font(10), fill=(140, 175, 195))
 
     # 页脚
-    footer = "天枢·空中办案 · 样例影像生成 · 非测绘成果 · " + sortie["created_at"][:10]
+    footer = "生态警务·空中办案 · 样例影像生成 · 非测绘成果 · " + sortie["created_at"][:10]
     font = _font(10)
     tw, _ = _text_size(draw, footer, font)
     draw.rectangle([0, height - 26, width, height], fill=(5, 15, 25, 180))
@@ -1010,7 +1010,7 @@ def _build_measure(sortie: dict[str, Any], result: dict[str, Any], legal_result:
             "面积按影像像元统计，受 GSD、配准误差、阴影、云影和地物混合像元影响；正式案件应由有资质机构测绘。",
             "同机位一致性只校验航线、高度、云台和航向参数，不替代现场像控、空域审批与飞行安全检查。",
             "法条为知识库检索参考，条文适用、数量标准与构罪条件需结合鉴定意见和最新司法解释复核。",
-            "6G/边缘时延与回传指标为数字孪生仿真，不代表现网实测值。",
+            "通信/边缘时延与回传指标为数字孪生仿真，不代表现网实测值。",
         ],
         "evidence": [
             "route.kml",

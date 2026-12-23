@@ -1,7 +1,7 @@
-"""生成官方 Word《信息收集表》初稿（按赛题 2：创新性 60% + 应用价值 40%）。
+"""生成 Word《信息收集表》初稿（历史归档脚本，按当前生态警务平台口径中性化）。
 
 数据来源：
-  outputs/赛题2复核_20261206/复算结果_clean.json（优先生成版）
+  .tmp/release_audit/复算结果_clean.json（优先生成版）
   docs/比赛方案/评测/ablation_C1_C4_report_v3_20261206.md
   docs/比赛方案/评测/arms_ABCD_20261206.md
 
@@ -18,12 +18,12 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt
 
 ROOT = Path(__file__).resolve().parents[1]
-AUDIT = ROOT / "outputs" / "赛题2复核_20261206" / "复算结果_clean.json"
-OUT = ROOT / "docs" / "华为ICT提交包" / "【模板】信息收集表_烟台生态警务遥感线索复核助手.docx"
+AUDIT = ROOT / ".tmp" / "release_audit" / "复算结果_clean.json"
+OUT = ROOT / ".tmp" / "release_audit" / "【模板】信息收集表_烟台生态警务遥感线索复核助手.docx"
 
 
 def _audit() -> dict:
-    path = AUDIT if AUDIT.is_file() else ROOT / "outputs" / "赛题2复核_20261206" / "复算结果.json"
+    path = AUDIT if AUDIT.is_file() else ROOT / ".tmp" / "release_audit" / "复算结果.json"
     if not path.is_file():
         return {}
     return json.loads(path.read_text(encoding="utf-8"))
@@ -59,14 +59,14 @@ def main() -> int:
 
     title = doc.add_heading("【模板】信息收集表", level=0)
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    doc.add_paragraph("华为 ICT 大赛创新赛 · 赛题 2：基于华为云 AgentArts 智能体开发平台的 Agent 设计和应用").alignment = WD_ALIGN_PARAGRAPH.CENTER
+    doc.add_paragraph("生态警务遥感预警与 AI 智能复核平台 · 信息收集表").alignment = WD_ALIGN_PARAGRAPH.CENTER
     doc.add_paragraph("（本文件为按官方模板结构填写的初稿；提交前请把官方模板的表头与字段名对齐，内容可直接复用。）")
 
     doc.add_heading("一、作品基本信息", level=1)
     _table(doc, [
         ("作品名称", "烟台生态警务遥感线索复核助手"),
         ("平台名称", "mining-watch-orchestrator"),
-        ("参赛赛题", "赛题 2：基于华为云 AgentArts 智能体开发平台的 Agent 设计和应用"),
+        ("平台定位", "生态警务遥感预警与 AI 智能复核平台"),
         ("作品定位", "面向市县两级公安环食药侦的遥感线索复核助手：只做物理变化线索复核，不判违法、不自动立案、不替代现场执法"),
         ("试点区域", "山东省烟台市（P07 试点 + 莱州、龙口、蓬莱、栖霞、招远等 AOI；河道：界河、五龙河、大沽夹河）"),
         ("跨区对照", "广西南宁横州郁江样区（仅作跨区迁移对照，不进入烟台业务口径）"),
@@ -175,7 +175,7 @@ def main() -> int:
     for item in (
         "本《信息收集表》Word",
         "4 分钟一镜到底演示视频（含执行环境徽章、反事实对照、gap_stop、安全拒答）",
-        "docs/华为ICT提交包 12 份 Markdown 文档与证据索引",
+        ".tmp/release_audit 归档 Markdown 文档与证据索引",
         "复算结果_clean.json / 河道逐条核查_clean.csv / 评测报告 v3 / 4 臂对照报告",
         "60 点位双盲任务包与盲测协议（data/yantai_samples/blind60/）",
     ):

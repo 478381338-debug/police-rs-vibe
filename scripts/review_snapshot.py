@@ -30,10 +30,7 @@ DATA_GLOBS = ["data/yantai_rs/*.json", "data/yantai_rs/p07_2023b/patches.geojson
               "data/yantai_2025/summary.json", "data/yantai_2025_v2/*.json",
               "data/yantai_2025_v2/*.geojson",
               "data/hengzhou_rs/*", "data/yantai_stage2/**/report.json"]
-DOC_DIRS = ["docs/比赛方案/知识库", "docs/比赛方案/评测",
-            "docs/比赛方案/华为云AgentArts业务增强实施方案_20261213",
-            "docs/比赛方案/华为云AgentArts整改与验收_20261213",
-            "docs/华为ICT提交包"]
+DOC_DIRS = ["docs/比赛方案/知识库", "docs/比赛方案/评测"]
 ROOT_FILES = [".env.example", "Dockerfile", "pytest.ini", "dotenv_lite.py",
               "README.md", "AGENTS.md", "config_yantai.yaml", "config_yantai_evidence.yaml",
               "config_land_thresholds.json", "requirements.txt"]

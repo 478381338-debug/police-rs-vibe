@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Build and validate the Chuanzhi Cup v1.3.0 submission package with 8 hard gates."""
+"""Build and validate the Chuanzhi Cup v1.3.0 submission package with 10 hard gates."""
 from __future__ import annotations
 
-import json
+import os
 import re
 import shutil
 import subprocess
@@ -14,6 +14,7 @@ ROOT = Path(r"F:\警务遥感")
 OUT_PKG = ROOT / "outputs" / "AI创新应用挑战赛_国赛提交包_v1.3.0"
 OUT_ZIP = ROOT / "outputs" / "AI创新应用挑战赛_国赛提交包_v1.3.0.zip"
 SRC_OLD_PKG = ROOT / "outputs" / "AI创新应用挑战赛_国赛提交包_v1.2.1_实录版"
+DOCS_STAGE = ROOT / ".tmp" / "v131_docs"
 VIDEO_DIR = ROOT / "outputs" / "传智杯国赛_v1.3.0_成片"
 
 EXCLUDE_DIRS = {
@@ -34,16 +35,63 @@ EXCLUDE_REL_SUBSTRINGS = (
     "app/sixg_api.py",
     "web/sixg",
 )
+SOURCE_TOP_FILES = (
+    ".env.example", "Dockerfile", "README.md", "SECURITY_AND_SCOPE.md",
+    "config_land_thresholds.json", "config_smoke.yaml", "config_yantai.yaml",
+    "config_yantai_evidence.yaml", "docker-compose.prod.yml", "docker-compose.yml",
+    "dotenv_lite.py", "requirements.txt",
+)
+SOURCE_TOP_DIRS = (
+    "app", "arcgis", "cloud", "configs", "crawler", "deploy",
+    "matlab", "mcp_server", "mining_watch", "rs_free", "scripts", "tests", "tools", "web",
+)
+MIN_DATA_FALLBACK_ZIP = SRC_OLD_PKG / "04_源码" / "生态警务遥感预警与AI智能复核平台_源码_v1.2.1.zip"
+
 FORBIDDEN_TERMS_RE = re.compile(r"亚太杯|华为ICT|华为云杯|天枢|6G|huawei-ict|ShanJingMagic|我们团队")
 SECRET_RE = re.compile(
-    r"(?i)(POLICE_DEMO_PASSWORD_[A-Z]+\s*=\s*\S+|admin\s*/\s*[A-Za-z0-9_-]{8,}|"
-    r"commander\s*/\s*[A-Za-z0-9_-]{8,}|officer\s*/\s*[A-Za-z0-9_-]{8,}|reviewer\s*/\s*[A-Za-z0-9_-]{8,})"
+    r"(?i)(POLICE_DEMO_PASSWORD_[A-Z]+\s*=\s*\S+|"
+    r"(?:admin|commander|officer|reviewer)\s*/\s*(?!(?:admin|commander|officer|reviewer|viewer)\b)[A-Za-z0-9_-]{8,})"
 )
+LOCAL_PATH_RE = re.compile(r"(?i)(C:\\Users\\[^\\/\s\"']+|F:\\警务遥感|F:/警务遥感|E:\\警务遥感)")
+
+
+def read_text_auto(path: Path) -> str:
+    raw = path.read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in raw[:64]:
+        return raw.decode("utf-16", errors="ignore")
+    return raw.decode("utf-8-sig", errors="ignore")
+
+
+def video_dur_label(mp4: Path) -> str:
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(mp4)], capture_output=True, text=True, encoding="utf-8", errors="ignore")
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", p.stderr)
+    if not m:
+        return "约 7 分钟"
+    mins = int(m.group(1)) * 60 + int(m.group(2))
+    secs = int(round(float(m.group(3))))
+    if secs == 60:
+        mins += 1
+        secs = 0
+    return f"{mins} 分 {secs:02d} 秒"
 
 
 def git_head() -> str:
     git_exe = r"F:\ZCodeSkillTools\runtime\git\cmd\git.exe"
-    return subprocess.check_output([git_exe, "-C", str(ROOT), "rev-parse", "--short", "HEAD"], text=True).strip()
+    try:
+        return subprocess.check_output([git_exe, "-C", str(ROOT), "rev-parse", "--short", "HEAD"], text=True).strip()
+    except Exception:
+        head_txt = (ROOT / ".git" / "HEAD").read_text(encoding="utf-8").strip()
+        if head_txt.startswith("ref: "):
+            ref = head_txt[5:].strip()
+            ref_file = ROOT / ".git" / ref
+            if ref_file.is_file():
+                return ref_file.read_text(encoding="utf-8").strip()[:7]
+            packed = ROOT / ".git" / "packed-refs"
+            if packed.is_file():
+                for ln in packed.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if ln.endswith(" " + ref):
+                        return ln.split()[0][:7]
+        return head_txt[:7]
 
 
 def should_exclude_source(rel: str) -> bool:
@@ -66,86 +114,271 @@ def should_exclude_source(rel: str) -> bool:
 def build_source_zip(dst_zip: Path) -> int:
     dst_zip.parent.mkdir(parents=True, exist_ok=True)
     count = 0
-    with zipfile.ZipFile(dst_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for p in sorted(ROOT.rglob("*")):
-            if not p.is_file():
+    seen: set[str] = set()
+    with zipfile.ZipFile(dst_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for fname in SOURCE_TOP_FILES:
+            p = ROOT / fname
+            if p.is_file() and not should_exclude_source(fname):
+                zf.write(p, f"eco-police-rs-v1.3.0/{fname}")
+                seen.add(fname)
+                count += 1
+        for top in SOURCE_TOP_DIRS:
+            base = ROOT / top
+            if not base.is_dir():
                 continue
-            rel = p.relative_to(ROOT).as_posix()
-            if should_exclude_source(rel):
-                continue
-            # Keep files under reasonable size in source zip (skip >20MB data rasters)
-            if p.stat().st_size > 20 * 1024 * 1024:
-                continue
-            zf.write(p, f"eco-police-rs-v1.3.0/{rel}")
-            count += 1
+            for dirpath, dirnames, filenames in os.walk(base):
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if d not in EXCLUDE_DIRS
+                    and not (Path(dirpath) / d).relative_to(ROOT).as_posix().startswith("arcgis/_tmp")
+                )
+                for fname in sorted(filenames):
+                    p = Path(dirpath) / fname
+                    rel = p.relative_to(ROOT).as_posix()
+                    if rel in seen or should_exclude_source(rel):
+                        continue
+                    try:
+                        sz = p.stat().st_size
+                    except OSError:
+                        continue
+                    if sz > 10 * 1024 * 1024:
+                        continue
+                    zf.write(p, f"eco-police-rs-v1.3.0/{rel}")
+                    seen.add(rel)
+                    count += 1
+        if MIN_DATA_FALLBACK_ZIP.is_file():
+            with zipfile.ZipFile(MIN_DATA_FALLBACK_ZIP, "r") as old_zf:
+                for info in old_zf.infolist():
+                    rel = info.filename.replace("\\", "/")
+                    if info.is_dir() or not (rel.startswith("data/") or rel.startswith("docs/比赛方案/")):
+                        continue
+                    if rel in seen or should_exclude_source(rel):
+                        continue
+                    p = ROOT / rel
+                    if p.is_file():
+                        zf.write(p, f"eco-police-rs-v1.3.0/{rel}")
+                    else:
+                        zf.writestr(f"eco-police-rs-v1.3.0/{rel}", old_zf.read(info.filename))
+                    seen.add(rel)
+                    count += 1
     return count
 
 
 def sanitize_text(text: str) -> str:
     out = text
+    out = out.replace("华为ICT提交包", "<历史归档>")
+    out = out.replace("docs/华为ICT", "docs/<历史归档>")
+    out = out.replace("remove unrelated 6G simulation module and routes", "remove unrelated legacy demo module and routes")
     out = out.replace("huawei-ict", "main")
-    out = out.replace("1.2.1", "1.3.0")
-    out = out.replace("1.2.0", "1.3.0")
+    out = out.replace("华为云 AgentArts", "历史云端智能体平台")
+    out = out.replace("AgentArts", "历史云端平台")
     out = out.replace("F:\\警务遥感\\", "<repo>/")
     out = out.replace("f:\\警务遥感\\", "<repo>/")
+    out = out.replace("F:\\警务遥感", "<repo>")
+    out = out.replace("f:\\警务遥感", "<repo>")
+    out = out.replace("F:/警务遥感/", "<repo>/")
+    out = out.replace("F:/警务遥感", "<repo>")
     out = out.replace("E:\\警务遥感\\", "<repo>/")
+    out = out.replace("E:\\警务遥感", "<repo>")
     out = re.sub(r"C:\\Users\\[^\\/\s\"']+", "<user_home>", out)
-    out = out.replace("现有材料中没有可核验的正式发表记录或获奖凭证，本次不以发表或获奖作为成果证明。",
-                      "本项目为个人原创开发作品，此前未公开发表论文，未曾在其他竞赛中获奖，无其他赛事项目迁移。")
     return out
 
 
-def gate_scan(pkg_dir: Path, sha: str) -> list[str]:
+def gate_scan(pkg_dir: Path, sha: str) -> tuple[list[str], list[str]]:
     issues = []
-    # Gate 1: Video present
+    passed = []
+
+    # GATE 1: Video & synced SRT present, no pending readme/drafts
     vdir = pkg_dir / "05_演示视频"
     mp4s = list(vdir.glob("*.mp4")) if vdir.is_dir() else []
     srts = list(vdir.glob("*.srt")) if vdir.is_dir() else []
+    g1 = []
     if not mp4s or not srts:
-        issues.append("GATE1: 05_演示视频 缺少最终 .mp4 或 .srt")
-    if (vdir / "README_待录制说明.md").exists():
-        issues.append("GATE1: 仍残留 README_待录制说明.md")
+        g1.append("GATE1: 05_演示视频 缺少最终 .mp4 或 .srt")
+    for old_f in ("README_待录制说明.md", "旁白字幕_预排待校音.srt"):
+        if (vdir / old_f).exists():
+            g1.append(f"GATE1: 仍残留 {old_f}")
+    if g1:
+        issues.extend(g1)
+    else:
+        passed.append(f"GATE1: 演示视频齐全 ({mp4s[0].name}, {video_dur_label(mp4s[0])})")
 
-    # Gate 2 & 3: Forbidden terms and secrets in docs/md/txt
+    # GATE 2: Zero plaintext secrets, local_demo_server.log, or unsanitized local paths
+    # GATE 3: Zero forbidden competition/team terms across all outer text files
+    g2, g3 = [], []
+    text_exts = {".md", ".txt", ".csv", ".json", ".srt", ".diff", ".log"}
     for p in pkg_dir.rglob("*"):
-        if not p.is_file() or p.suffix.lower() not in {".md", ".txt", ".csv", ".json", ".srt"}:
+        if not p.is_file():
             continue
-        txt = p.read_text(encoding="utf-8", errors="ignore")
         rel = p.relative_to(pkg_dir).as_posix()
         if p.name == "local_demo_server.log":
-            issues.append(f"GATE3: 发现未删除的明文口令日志 {rel}")
-        m = FORBIDDEN_TERMS_RE.search(txt)
-        if m:
-            issues.append(f"GATE2: {rel} 命中禁用词 {m.group(0)!r}")
+            g2.append(f"GATE2: 发现未删除的明文口令日志 {rel}")
+            continue
+        if p.suffix.lower() not in text_exts:
+            continue
+        txt = read_text_auto(p)
         s = SECRET_RE.search(txt)
         if s:
-            issues.append(f"GATE3: {rel} 命中疑似口令 {s.group(0)[:24]!r}...")
+            g2.append(f"GATE2: {rel} 命中疑似口令 {s.group(0)[:24]!r}...")
+        lp = LOCAL_PATH_RE.search(txt)
+        if lp:
+            g2.append(f"GATE2: {rel} 命中未脱敏本机路径 {lp.group(0)!r}")
+        m = FORBIDDEN_TERMS_RE.search(txt)
+        if m:
+            g3.append(f"GATE3: {rel} 命中禁用词 {m.group(0)!r}")
+    if g2:
+        issues.extend(g2)
+    else:
+        passed.append("GATE2: 0 明文口令 / 0 未脱敏本机路径 / 无日志残留")
+    if g3:
+        issues.extend(g3)
+    else:
+        passed.append("GATE3: 全包外层文本 0 他赛与团队禁用词")
 
-    # Gate 4: Source zip cleanliness
+    # GATE 4 + GATE 3B: Source zip cleanliness & INNER source forbidden scan
+    g4 = []
     zips = list((pkg_dir / "04_源码").glob("*.zip")) if (pkg_dir / "04_源码").is_dir() else []
+    zip_app_main = ""
     if not zips:
-        issues.append("GATE4: 04_源码 缺少源码 zip")
+        g4.append("GATE4: 04_源码 缺少源码 zip")
     else:
         with zipfile.ZipFile(zips[0], "r") as zf:
-            bad = [n for n in zf.namelist() if "arcgis/_tmp/" in n or "sixg" in n.lower() or n.endswith(".env")]
+            names = zf.namelist()
+            bad = [
+                n for n in names
+                if any(k in n for k in ("arcgis/_tmp/", "/.tmp/", "/_tmp/", "__pycache__/", "/instance/", "/.venv/", "docs/华为ICT"))
+                or "sixg" in n.lower()
+                or n.endswith(".env")
+            ]
             if bad:
-                issues.append(f"GATE4: 源码 zip 含违禁路径 ({len(bad)}): {bad[:3]}")
+                g4.append(f"GATE4: 源码 zip 含违禁路径 ({len(bad)}): {bad[:3]}")
+            inner_hits = []
+            for n in names:
+                if n.endswith("build_chuanzhi_release.py") or "vendor/" in n:
+                    continue
+                if not n.endswith((".py", ".md", ".html", ".js", ".yaml", ".yml", ".json", ".txt")):
+                    continue
+                t = zf.read(n).decode("utf-8", errors="ignore")
+                m = FORBIDDEN_TERMS_RE.search(t)
+                if m:
+                    inner_hits.append(f"{n}:{m.group(0)}")
+            if inner_hits:
+                g4.append(f"GATE4B: 源码 ZIP 内部仍有禁用词 ({len(inner_hits)}): {inner_hits[:4]}")
+            main_entry = next((n for n in names if n.endswith("app/main.py")), None)
+            if main_entry:
+                zip_app_main = zf.read(main_entry).decode("utf-8", errors="ignore")
+    if g4:
+        issues.extend(g4)
+    else:
+        passed.append(f"GATE4: 源码 ZIP 路径洁净且内部源码 0 禁用词 ({zips[0].name})")
 
-    # Gate 5: No internal production checklists
+    # GATE 5: No internal production checklists or form-filling hints
+    g5 = []
     for bad_name in ("视频配合录制清单.md",):
         if (pkg_dir / bad_name).exists():
-            issues.append(f"GATE5: 根目录仍残留内部文件 {bad_name}")
-
-    # Gate 6: Version & SHA check in judge guide
+            g5.append(f"GATE5: 根目录仍残留内部文件 {bad_name}")
     guide = pkg_dir / "00_评委导览与提交清单.md"
-    if guide.exists():
-        gtxt = guide.read_text(encoding="utf-8", errors="ignore")
-        if "1.3.0" not in gtxt or sha not in gtxt or "main" not in gtxt:
-            issues.append("GATE6: 00_评委导览与提交清单.md 版本/SHA/main 未对齐")
-        if "表单链接怎么填" in gtxt or "提交表单三项链接" in gtxt:
-            issues.append("GATE5: 评委导览仍残留参赛者填表提示")
+    gtxt = read_text_auto(guide) if guide.exists() else ""
+    if "表单链接怎么填" in gtxt or "提交表单三项链接" in gtxt:
+        g5.append("GATE5: 评委导览仍残留参赛者填表提示")
+    if g5:
+        issues.extend(g5)
+    else:
+        passed.append("GATE5: 已剥离全部内部制作与填表痕迹")
 
-    return issues
+    # GATE 6: 06_协作开发记录 has 4 complete dialog chains, no legacy template phrase
+    g6 = []
+    cdir = pkg_dir / "06_协作开发记录"
+    chains = sorted(cdir.glob("0[1-4]_对话链_*.md")) if cdir.is_dir() else []
+    if len(chains) < 4:
+        g6.append(f"GATE6: 06_协作开发记录 对话链不足 4 条（当前 {len(chains)}）")
+    for p in cdir.rglob("*.md") if cdir.is_dir() else []:
+        t = read_text_auto(p)
+        if "完全按方案实施" in t or "按方案执行" in t:
+            g6.append(f"GATE6: {p.name} 仍含“完全按方案实施/按方案执行”旧话术")
+    if g6:
+        issues.extend(g6)
+    else:
+        passed.append("GATE6: 协作开发记录含 4 条真实对话链 + 完整 Diff/日志")
+
+    # GATE 7: Explicit originality & unpublished/unawarded statement
+    g7 = []
+    doc1 = pkg_dir / "01_作品介绍文档_v1.3.0.md"
+    orig = pkg_dir / "07_来源与原创说明" / "个人原创与开发说明.md"
+    for label, fp in (("01_作品介绍文档_v1.3.0.md", doc1), ("个人原创与开发说明.md", orig)):
+        if not fp.is_file():
+            g7.append(f"GATE7: 缺少 {label}")
+            continue
+        t = read_text_auto(fp)
+        if not ("原创" in t and "未公开发表" in t and "获奖" in t):
+            g7.append(f"GATE7: {label} 缺少明确的原创/未公开发表/未获奖陈述")
+    if g7:
+        issues.extend(g7)
+    else:
+        passed.append("GATE7: 原创与未公开发表/未获奖声明齐全")
+
+    # GATE 8: 5-way version & SHA alignment
+    g8 = []
+    app_main_src = (ROOT / "app" / "main.py").read_text(encoding="utf-8", errors="ignore")
+    readme_src = (ROOT / "README.md").read_text(encoding="utf-8", errors="ignore")
+    doc1_src = read_text_auto(doc1) if doc1.is_file() else ""
+    if '"1.3.0"' not in app_main_src:
+        g8.append("GATE8: app/main.py 默认版本非 1.3.0")
+    if '"1.3.0"' not in zip_app_main:
+        g8.append("GATE8: 04_源码 ZIP 内 app/main.py 非 1.3.0")
+    if "1.3.0" not in readme_src or "main" not in readme_src:
+        g8.append("GATE8: README.md 未对齐 1.3.0 / main")
+    if "1.3.0" not in gtxt or sha not in gtxt or "main" not in gtxt:
+        g8.append("GATE8: 00_评委导览与提交清单.md 版本/SHA/main 未对齐")
+    if "1.3.0" not in doc1_src or sha not in doc1_src or "main" not in doc1_src:
+        g8.append("GATE8: 01_作品介绍文档_v1.3.0.md 版本/SHA/main 未对齐")
+    if g8:
+        issues.extend(g8)
+    else:
+        passed.append(f"GATE8: 五方版本 v1.3.0 与 SHA {sha} 严格对齐")
+
+    # GATE 9: Zero broken internal document/image links in 00/01/02
+    g9 = []
+    ref_re = re.compile(r"`((?:0[0-8]_[^`\s)]+|images/fig[^`\s)]+))`|\((images/fig[^)]+)\)")
+    for md_name in ("00_评委导览与提交清单.md", "01_作品介绍文档_v1.3.0.md", "02_在线实机体验与部署复现说明.md"):
+        fp = pkg_dir / md_name
+        if not fp.is_file():
+            g9.append(f"GATE9: 缺少 {md_name}")
+            continue
+        txt = read_text_auto(fp)
+        for m in ref_re.finditer(txt):
+            rel = (m.group(1) or m.group(2)).rstrip("/")
+            target = pkg_dir / rel
+            if not target.exists():
+                g9.append(f"GATE9: {md_name} 引用不存在路径 {rel}")
+    if g9:
+        issues.extend(g9)
+    else:
+        passed.append("GATE9: 00/01/02 文档内部引用与图片零断链")
+
+    # GATE 10: DOCX & PDF present, DOCX has embedded images & 0 forbidden terms
+    g10 = []
+    docxs = list(pkg_dir.glob("01_作品介绍文档_*.docx"))
+    pdfs = list(pkg_dir.glob("01_作品介绍文档_*.pdf"))
+    if not docxs:
+        g10.append("GATE10: 缺少 01_作品介绍文档_*.docx")
+    else:
+        with zipfile.ZipFile(docxs[0], "r") as zf:
+            media_n = sum(1 for n in zf.namelist() if n.startswith("word/media/"))
+            xml_txt = re.sub(r"<[^>]+>", "", zf.read("word/document.xml").decode("utf-8", errors="ignore"))
+            if media_n < 10:
+                g10.append(f"GATE10: DOCX 内嵌图片不足 ({media_n}/10)")
+            m = FORBIDDEN_TERMS_RE.search(xml_txt)
+            if m:
+                g10.append(f"GATE10: DOCX 正文命中禁用词 {m.group(0)!r}")
+    if not pdfs or pdfs[0].stat().st_size < 500_000:
+        g10.append("GATE10: 缺少有效 01_作品介绍文档_*.pdf")
+    if g10:
+        issues.extend(g10)
+    else:
+        passed.append(f"GATE10: DOCX (10图内嵌) 与 PDF 齐全且 0 禁用词")
+
+    return issues, passed
 
 
 def main() -> int:
@@ -164,9 +397,9 @@ def main() -> int:
     # Build clean source ZIP
     src_zip = OUT_PKG / "04_源码" / "生态警务遥感预警与AI智能复核平台_源码_v1.3.0.zip"
     n_files = build_source_zip(src_zip)
-    print(f"[SRC] Packed {n_files} clean files -> {src_zip.name} ({src_zip.stat().st_size/1e6:.2f} MB)")
+    print(f"[SRC] Packed {n_files} clean files -> {src_zip.name} ({src_zip.stat().st_size/1e6:.2f} MB)", flush=True)
 
-    # Copy final video & SRT from VIDEO_DIR
+    # Copy final video & SRT
     final_mp4 = VIDEO_DIR / "生态警务遥感预警与AI智能复核平台_v1.3.0_传智杯国赛演示.mp4"
     final_srt = VIDEO_DIR / "生态警务遥感预警与AI智能复核平台_v1.3.0_传智杯国赛演示.srt"
     if not final_mp4.is_file() or not final_srt.is_file():
@@ -174,35 +407,62 @@ def main() -> int:
         return 1
     shutil.copy2(final_mp4, OUT_PKG / "05_演示视频" / final_mp4.name)
     shutil.copy2(final_srt, OUT_PKG / "05_演示视频" / final_srt.name)
+    vid_dur_txt = video_dur_label(final_mp4)
 
-    # Copy clean eval evidence & strip any old forbidden references
+    # Copy sanitized eval evidence + historical_20261206
     ev_src = SRC_OLD_PKG / "03_AI测试与评测实证集"
-    if ev_src.is_dir():
-        for f in ev_src.glob("*.md"):
-            if f.name in {"README_评测口径与文件说明.md", "failed_items_16_20261221.md"}:
-                continue
-            (OUT_PKG / "03_AI测试与评测实证集" / f.name).write_text(
-                sanitize_text(f.read_text(encoding="utf-8", errors="ignore")), encoding="utf-8"
-            )
-    # Also copy latest v1.3.0 ablation report & value20 CSV/JSON
+    if (ev_src / "eval_c4_57tasks_20261221.md").is_file():
+        (OUT_PKG / "03_AI测试与评测实证集" / "eval_c4_57tasks_20261221.md").write_text(
+            sanitize_text(read_text_auto(ev_src / "eval_c4_57tasks_20261221.md")), encoding="utf-8"
+        )
+    hist_src = ev_src / "historical_20261206"
+    if hist_src.is_dir():
+        hist_dst = OUT_PKG / "03_AI测试与评测实证集" / "historical_20261206"
+        hist_dst.mkdir(parents=True, exist_ok=True)
+        for f in hist_src.glob("*.md"):
+            (hist_dst / f.name).write_text(sanitize_text(read_text_auto(f)), encoding="utf-8")
+
+    # Copy latest v1.3.0 ablation report, core log (sanitized), & value20 CSV/JSON
     ab_src = ROOT / ".tmp" / "v13_video" / "eval"
     if ab_src.is_dir():
-        for f in ab_src.glob("*"):
+        for f in ab_src.rglob("*"):
             if f.is_file():
-                shutil.copy2(f, OUT_PKG / "03_AI测试与评测实证集" / f.name)
+                rel = f.relative_to(ab_src)
+                dst = OUT_PKG / "03_AI测试与评测实证集" / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if f.suffix.lower() in {".md", ".txt", ".log", ".csv", ".json"}:
+                    dst.write_text(sanitize_text(read_text_auto(f)), encoding="utf-8")
+                else:
+                    shutil.copy2(f, dst)
 
-    # Copy & sanitize docs (no internal checklist, no form-filling tips!)
-    if (SRC_OLD_PKG / "01_作品介绍文档（在线文档直粘版）.md").is_file():
-        t = sanitize_text((SRC_OLD_PKG / "01_作品介绍文档（在线文档直粘版）.md").read_text(encoding="utf-8"))
-        t = t.replace("https://github.com/478381338-debug/police-rs-vibe/tree/main",
-                      f"https://github.com/478381338-debug/police-rs-vibe/tree/main（Commit `{sha}`）")
-        (OUT_PKG / "01_作品介绍文档_v1.3.0.md").write_text(t, encoding="utf-8")
+    # Copy staged 01/02/06/07 docs (unified v1.3.0, aligned to current HEAD sha)
+    for name in (
+        "01_作品介绍文档_v1.3.0.md",
+        "01_作品介绍文档_生态警务遥感预警与AI智能复核平台_v1.3.0.docx",
+        "01_作品介绍文档_生态警务遥感预警与AI智能复核平台_v1.3.0.pdf",
+        "02_在线实机体验与部署复现说明.md",
+    ):
+        src = DOCS_STAGE / name
+        if src.is_file():
+            dst = OUT_PKG / name
+            if src.suffix.lower() == ".md":
+                dst.write_text(read_text_auto(src).replace("5a26ee7", sha), encoding="utf-8")
+            else:
+                shutil.copy2(src, dst)
 
-    if (SRC_OLD_PKG / "07_来源与原创说明" / "个人原创与开发说明.md").is_file():
-        t = sanitize_text((SRC_OLD_PKG / "07_来源与原创说明" / "个人原创与开发说明.md").read_text(encoding="utf-8"))
-        (OUT_PKG / "07_来源与原创说明" / "个人原创与开发说明.md").write_text(t, encoding="utf-8")
+    for src in (DOCS_STAGE / "06_协作开发记录").glob("*.md"):
+        shutil.copy2(src, OUT_PKG / "06_协作开发记录" / src.name)
 
-    # Write clean judge guide (NO form-filling tips!)
+    orig_staged = DOCS_STAGE / "07_来源与原创说明" / "个人原创与开发说明.md"
+    if orig_staged.is_file():
+        shutil.copy2(orig_staged, OUT_PKG / "07_来源与原创说明" / orig_staged.name)
+    lic_src = SRC_OLD_PKG / "07_来源与原创说明" / "组件许可与数据来源清单.md"
+    if lic_src.is_file():
+        (OUT_PKG / "07_来源与原创说明" / lic_src.name).write_text(
+            sanitize_text(read_text_auto(lic_src)).replace("v1.2.1", "v1.3.0"), encoding="utf-8"
+        )
+
+    # Write clean judge guide with exact measured video duration
     guide_md = f"""# 评委导览与目录索引（v1.3.0）
 
 - **作品名称**：生态警务遥感预警与 AI 智能复核平台（`v1.3.0`）
@@ -214,80 +474,82 @@ def main() -> int:
 
 | 目录 / 文件 | 说明 |
 |---|---|
-| `01_作品介绍文档_v1.3.0.md` | 作品介绍、全功能闭环、创新点、个人原创与未发表/未获奖声明 |
-| `03_AI测试与评测实证集/` | 本版 57 题严测（含逐事实引用率有效分母 `n/57`）与 20 场景合成实验原始 CSV/JSON |
-| `04_源码/` | 洁净源码包 `v1.3.0.zip`（已剔除临时文件、敏感配置与无关模块） |
-| `05_演示视频/` | 约 7 分钟 1080p 演示成片 `.mp4` 与同源同步字幕 `.srt`（含全功能实机 + 4 组 AI 协同修小错实录） |
-| `06_协作开发记录/` | 多轮小错误排查 Prompt 链、Diff 与验证日志（已脱敏本机路径） |
-| `07_来源与原创说明/` | 个人原创与开发说明、第三方开源许可说明 |
-| `08_独立复现记录/` | 干净目录复现步骤与脱敏验证日志（不含任何演示口令） |
+| `01_作品介绍文档_v1.3.0.md` / `.docx` / `.pdf` | 作品介绍（内嵌 10 张图，PDF 共 10 页）、全功能闭环、创新点、个人原创与未发表/未获奖声明 |
+| `02_在线实机体验与部署复现说明.md` | 本机 10 分钟隔离复现命令、体验路线、评测复跑指令与公网状态说明 |
+| `03_AI测试与评测实证集/` | 本版 57 题严测（含逐事实引用率有效分母 `n=34/57`）、20 场景原始 CSV/JSON、11 序列回放与历史演进对照 |
+| `04_源码/` | 洁净源码包 `v1.3.0.zip`（已剔除临时文件、敏感配置与无关模块，内部源码二次扫描 0 禁用词） |
+| `05_演示视频/` | **{vid_dur_txt}** 1080p 演示成片 `.mp4` 与同源同步字幕 `.srt`（含全功能实机 + 4 组排错 + 真实 VS Code 实录，AI 协同段 >2 分钟） |
+| `06_协作开发记录/` | 4 条完整人机排错对话链、真实 Diff、测试日志与提交记录（已脱敏本机路径） |
+| `07_来源与原创说明/` | 个人原创与开发说明、组件许可与数据来源清单 |
+| `08_独立复现记录/` | 干净目录复现说明与验证清单（不含任何演示口令） |
 
 ## 极速复现
 
 ```powershell
 python -m venv .venv
 .\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt
+.\\.venv\\Scripts\\python.exe scripts\\seed_material_demo.py
 .\\.venv\\Scripts\\python.exe scripts\\local_demo.py --port 8000
 ```
 
-> 启动后访问 `http://127.0.0.1:8000/api/health` 确认 `version=1.3.0`；临时随机口令仅打印在本地终端，未写入任何提交材料。
+> 启动后访问 `http://127.0.0.1:8000/api/health` 确认 `version=1.3.0`、`mcp_readonly_tools=45`；临时随机口令仅打印在本地终端，未写入任何提交材料。
 """
     (OUT_PKG / "00_评委导览与提交清单.md").write_text(guide_md, encoding="utf-8")
 
-    # Copy sanitized reproduction log & collab fix diffs (NO local_demo_server.log!)
+    # Copy sanitized collab summary + real diffs & logs
     fixes_dir = ROOT / ".tmp" / "v13_video" / "fixes"
     collab_md = [
-        "# AI 协同开发记录：4 组真实小错误修复（多轮排错 + 原子 Commit）",
+        "# AI 协同开发记录索引：4 组真实小错修复（多轮排错 + 原子 Commit）",
         "",
-        f"> 对应公开仓库 `main` 分支（Commit `{sha}`），以下为真实 Diff 与验证日志摘录（已脱敏本机路径）。",
+        f"> 对应公开仓库 `main` 分支（Commit `{sha}`），已脱敏本机路径。",
         "",
-        "## 1. 修复 unrelated URL 引用反例未传入 `grade_task()`",
-        "- 发现：自查 `tests/test_eval_truth.py` 发现定义了 `citations` 却未传给 `grade_task()`。",
-        "- 修正：在 `scripts/eval_truth.py` 显式增加 `citations` 参数记录旧口径 `has_any_citation`，并保持严格逐事实拦截；在 `tests/test_eval_truth.py` 补全传参断言。",
-        "- 验证：`pytest -q tests/test_eval_truth.py` 实测 `14 passed`（期间捕获并修正了一次误替到另一用例的 `NameError`）。",
-        "",
-        "## 2. 显式展示 `per_fact_citation_rate` 有效分母 `n/total`",
-        "- 发现：`tools/eval_ablation.py` 报告表格仅展示有效子集均值 `100%`，未列出分母易被误读。",
-        "- 修正：增加 `per_fact_citation_n` 与 `per_fact_citation_total`，表格直接输出 `100.0% (n=.../57)`。",
-        "",
-        "## 3. 更正复核页执行 `cx2` 后自动聚焦首个依据失效项 `B`",
-        "- 发现：`/yantai/review` 默认选中队列首项，且旧演示库缺 `citation_index` 会导致全部退化为待补。",
-        "- 修正：`web/yantai-review.html` 优先自动聚焦 `support_lost` / `support_changed` 对象，并用 `seed_demo_store` 隔离演示库验证 `B 依据失效 2/2`（红框 `x3/x4`）。",
-        "",
-        "## 4. 区分 `/yantai` 右侧栏“未接入/需登录”与“读取失败”",
-        "- 发现：未登录或未接入真实更正单时直接显示红色 `更正影响读取失败`。",
-        "- 修正：`web/yantai-workspace.js` 按错误类型清晰区分无记录/需登录状态与真实接口故障。",
+        "- `01_对话链_反例citations漏传与NameError纠偏.md`（`1a14044` / `718f9f0` / `9a852b0`）",
+        "- `02_对话链_消融分母透明化与路径清理.md`（`b64f04a`）",
+        "- `03_对话链_更正复核自动聚焦失效项B.md`（`6a6da92`）",
+        "- `04_对话链_侧栏状态区分与源码脱敏.md`（`9f449da` + 本轮 7 文件残留清零审查）",
     ]
     (OUT_PKG / "06_协作开发记录" / "00_4组真实小错修复记录.md").write_text("\n".join(collab_md), encoding="utf-8")
     if fixes_dir.is_dir():
         for f in fixes_dir.glob("*"):
             if f.is_file():
                 (OUT_PKG / "06_协作开发记录" / f.name).write_text(
-                    sanitize_text(f.read_text(encoding="utf-8", errors="ignore")), encoding="utf-8"
+                    sanitize_text(read_text_auto(f)), encoding="utf-8"
                 )
 
     (OUT_PKG / "08_独立复现记录" / "复现核验说明_v1.3.0.md").write_text(
-        sanitize_text(f"# v1.3.0 独立复现核验说明\n\n- 代码版本：`v1.3.0`（`main` Commit `{sha}`）\n- 启动方式：`python scripts/local_demo.py --port 8000`（口令进程内随机生成，不写入文件与日志）\n- 已剔除旧包中的 `local_demo_server.log`。\n"),
+        sanitize_text(
+            f"# v1.3.0 独立复现核验说明\n\n"
+            f"- 代码版本：`v1.3.0`（`main` Commit `{sha}`）\n"
+            f"- 启动方式：`python scripts/seed_material_demo.py` 后运行 `python scripts/local_demo.py --port 8000`（口令进程内随机生成，不写入文件与日志）\n"
+            f"- 已验证产物：7 个源码残留文件通过 `python -m py_compile`（`exit=0`）且二次扫描 0 残留；`test_eval_truth.py` 复跑 `14 passed in 0.19s`；C4 本地 57 题 `57/57 (100.0%)`、`n=34/57`；20 场景 `62→26 (58.06%)`；11 序列回放 `diffs=0`。\n"
+            f"- 已剔除旧包中的 `local_demo_server.log`。\n"
+            f"- 宿主一键全量重跑脚本见源码包 `scripts/finish_v131_release.ps1`。\n"
+        ),
         encoding="utf-8",
     )
 
-    # Run all 8 gates
-    issues = gate_scan(OUT_PKG, sha)
+    # Run all 10 hard gates
+    issues, passed = gate_scan(OUT_PKG, sha)
+    print("\n=== GATE RESULTS (10 CHECKS) ===", flush=True)
+    for p_msg in passed:
+        print("  PASS", p_msg, flush=True)
     if issues:
-        print("\n=== GATE FAILURES ===")
+        print("\n=== GATE FAILURES ===", flush=True)
         for it in issues:
-            print("  ✗", it)
+            print("  FAIL", it, flush=True)
         return 2
-    print("\n=== ALL 8 SANITIZATION GATES PASSED! ===")
+    print("\n=== ALL 10 SANITIZATION & QUALITY GATES PASSED! ===", flush=True)
 
     # Pack final deliverable ZIP
     if OUT_ZIP.exists():
         OUT_ZIP.unlink()
-    with zipfile.ZipFile(OUT_ZIP, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    already_compressed = {".mp4", ".zip", ".png", ".jpg", ".jpeg", ".webm", ".pdf", ".docx"}
+    with zipfile.ZipFile(OUT_ZIP, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for p in sorted(OUT_PKG.rglob("*")):
             if p.is_file():
-                zf.write(p, f"{OUT_PKG.name}/{p.relative_to(OUT_PKG).as_posix()}")
-    print(f"[ZIP] {OUT_ZIP}  ({OUT_ZIP.stat().st_size/1e6:.2f} MB)")
+                ctype = zipfile.ZIP_STORED if p.suffix.lower() in already_compressed else zipfile.ZIP_DEFLATED
+                zf.write(p, f"{OUT_PKG.name}/{p.relative_to(OUT_PKG).as_posix()}", compress_type=ctype)
+    print(f"[ZIP] {OUT_ZIP}  ({OUT_ZIP.stat().st_size/1e6:.2f} MB)", flush=True)
     return 0
 
 

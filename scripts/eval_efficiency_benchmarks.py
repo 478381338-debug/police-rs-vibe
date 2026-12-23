@@ -330,7 +330,7 @@ def render_markdown(report: dict) -> str:
             )
     lines.append("")
     lines.append("## 5. 待线下/外部补齐的基线项（明确边界）")
-    lines.append("- 纯人工基线（Arm A）需一线民警/法制审核员按 `docs/华为ICT提交包/证据/armA_human_baseline_template.csv` 独立计时，当前保持 `not_run`。")
+    lines.append("- 纯人工基线（Arm A）需一线民警/法制审核员按 `.tmp/release_audit/证据/armA_human_baseline_template.csv` 独立计时，当前保持 `not_run`。")
     lines.append("- 云端单次推理人民币账单需从华为云费用中心账单导出与实调 Token 数关联，本文档不以预估单价冒充账单。")
     return "\n".join(lines) + "\n"
 

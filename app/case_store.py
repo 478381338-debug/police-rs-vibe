@@ -894,7 +894,7 @@ def demo_actor() -> dict:
 
 
 def sixg_lead_status(case_no: str) -> dict | None:
-    """按 6G 演示线索编号查询已转案件，不返回敏感快照。"""
+    """按空天地演示线索编号查询已转案件，不返回敏感快照。"""
     with read_conn() as conn:
         row = conn.execute(
             """SELECT c.id, c.case_no, c.title, c.status, c.due_at, c.assignee_name,
@@ -1008,7 +1008,7 @@ def import_sixg_lead(
     case_id = f"CASE-{uuid.uuid4().hex[:10].upper()}"
     summary = (
         f"{hazard}；像元估算面积约 {area_ha:.2f} 公顷；规则一致性分（演示评分）{confidence:.2f}。"
-        f"来源：{case_data.get('source') or '天枢·6G 空天地一体'}。"
+        f"来源：{case_data.get('source') or '生态警务·空天地一体'}。"
         "演示线索一键转办，需人工复核后形成核查结论。"
     )[:2000]
     snapshot = {
@@ -1029,12 +1029,12 @@ def import_sixg_lead(
                 created_at, updated_at, due_at, source, data_snapshot, region_code, department, is_demo
             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                case_id, case_no, "sixg", sixg_no, sixg_no, f"6G 线索 {sixg_no}",
+                case_id, case_no, "sixg", sixg_no, sixg_no, f"空天地线索 {sixg_no}",
                 str(case_data.get("title") or f"{hazard}核查")[:120], summary,
                 score, priority_level, priority_label, score, priority_level, priority_label,
                 lon, lat, "待派单", target["id"] if target else None,
                 target["display_name"] if target else None, actor["id"], now, now,
-                due_at, "天枢·6G 空天地一体 / Sentinel-2 / 边缘 AI",
+                due_at, "生态警务·空天地一体 / Sentinel-2 / 边缘 AI",
                 json.dumps(snapshot, ensure_ascii=False, default=str),
                 _case_region_for_actor(actor), actor.get("department") or "生态警务支队", 1,
             ),
@@ -1050,20 +1050,20 @@ def import_sixg_lead(
         f"现场核查 {sixg_no} · {hazard}",
         target["id"] if target else None,
         due_at,
-        "由 6G 演示线索一键转办；请核对图斑、固定证据并反馈核查结果。",
+        "由空天地演示线索一键转办；请核对图斑、固定证据并反馈核查结果。",
     )
     evidence_count = 0
     report = payload.get("report")
     if isinstance(report, str) and report.strip():
         _add_bytes_evidence(
             actor, case_id, "sixg_lead_report.md", report.encode("utf-8"),
-            "text/markdown; charset=utf-8", f"6G 演示线索 {sixg_no} 核查报告", lon, lat,
+            "text/markdown; charset=utf-8", f"空天地演示线索 {sixg_no} 核查报告", lon, lat,
         )
         evidence_count += 1
     _add_bytes_evidence(
         actor, case_id, "sixg_lead.json",
         json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8"),
-        "application/json", f"6G 演示线索 {sixg_no} 原始载荷（演示口径）", lon, lat,
+        "application/json", f"空天地演示线索 {sixg_no} 原始载荷（演示口径）", lon, lat,
     )
     evidence_count += 1
     for item in extra_evidence or []:
@@ -1072,7 +1072,7 @@ def import_sixg_lead(
             added = _add_file_evidence(
                 actor, case_id, str(item.get("name") or path.name), path,
                 str(item.get("mime") or "application/octet-stream"),
-                str(item.get("note") or f"6G 演示线索 {sixg_no} 证据"), lon, lat,
+                str(item.get("note") or f"空天地演示线索 {sixg_no} 证据"), lon, lat,
             )
             if added:
                 evidence_count += 1

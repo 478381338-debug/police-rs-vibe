@@ -94,7 +94,7 @@ def verify_totp(secret: str, code: str, window: int = 1, now_ts: int | None = No
     return False
 
 
-def totp_uri(secret: str, username: str, issuer: str = "天枢生态警务") -> str:
+def totp_uri(secret: str, username: str, issuer: str = "生态警务遥感平台") -> str:
     label = quote(f"{issuer}:{username}")
     return f"otpauth://totp/{label}?secret={secret}&issuer={quote(issuer)}&algorithm=SHA1&digits=6&period=30"
 

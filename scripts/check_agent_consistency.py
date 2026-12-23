@@ -4,7 +4,7 @@
 1. agent_tools.TOOL_SPECS 与 mcp_core.tool_schemas() 工具集完全一致，且全部只读无写工具；
 2. agent_orchestrator.ROLE_TOOLS 完整覆盖 TOOL_SPECS，且单角色工具数 <= 6；
 3. docs/比赛方案/skills/skill-*/SKILL.md 与 mcp_core.list_prompts() 数量与边界一致；
-4. docs/华为ICT提交包 核心文档声明的本地工具数、知识库数、超时参数、云化形态与真相快照一致，无未加限定的旧口径矛盾表述。
+4. .tmp/release_audit 核心文档声明的本地工具数、知识库数、超时参数、云化形态与真相快照一致，无未加限定的旧口径矛盾表述。
 """
 from __future__ import annotations
 
@@ -208,7 +208,7 @@ def check_consistency(*, write_snapshot: bool = False) -> dict:
         errors.append(f"知识库文档不足 6 个: {kb_files}")
 
     env_timeouts = _env_example_timeouts()
-    pack_dir = ROOT / "docs" / "华为ICT提交包"
+    pack_dir = ROOT / ".tmp" / "release_audit"
     if pack_dir.is_dir():
         readme_text = (pack_dir / "README.md").read_text(encoding="utf-8")
         if "仍为 `401`（0/15 未重跑）" in readme_text:
