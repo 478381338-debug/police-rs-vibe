@@ -757,7 +757,10 @@
       const result = (data && data.result) || snap.result;
       state.cards = (result && result.cards) || [];
       if (!state.cards.some((card) => card.event_id === state.selected)) {
-        state.selected = state.cards.length ? state.cards[0].event_id : null;
+        const preferred = state.cards.find((card) => card.assessment === "support_lost")
+          || state.cards.find((card) => card.assessment === "support_changed")
+          || state.cards[0];
+        state.selected = preferred ? preferred.event_id : null;
       }
       state.cells = {};
       state.cards.forEach((card) => { state.cells[card.event_id] = []; });
