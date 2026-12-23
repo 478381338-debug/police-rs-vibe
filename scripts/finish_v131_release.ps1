@@ -38,13 +38,12 @@ try {
         Remove-Item "Env:POLICE_DEMO_PASSWORD_$r" -ErrorAction SilentlyContinue
     }
     New-Item -ItemType Directory -Force -Path ".tmp" | Out-Null
-    Run-Checked "pytest collect" @("-m", "pytest", "tests", "--collect-only", "-q")
-    Run-Checked "pytest core AI modules" @(
-        "-m", "pytest",
-        "tests/test_eval_truth.py", "tests/test_eval_scoring.py",
-        "tests/test_b_reasoning_gate.py", "tests/test_material_impact.py",
-        "tests/test_review_counterfactual.py", "tests/test_mcp_and_legal.py", "-q"
-    )
+    Write-Host ">>> pytest collect"
+    & $Py -m pytest tests --collect-only -q | Out-File -Encoding utf8 ".tmp\collect.log"
+    if ($LASTEXITCODE -ne 0) { throw "pytest collect failed with exit code $LASTEXITCODE" }
+    Write-Host ">>> pytest core AI modules"
+    & $Py -m pytest tests/test_eval_truth.py tests/test_eval_scoring.py tests/test_b_reasoning_gate.py tests/test_material_impact.py tests/test_review_counterfactual.py tests/test_mcp_and_legal.py -q | Out-File -Encoding utf8 ".tmp\core_ai.log"
+    if ($LASTEXITCODE -ne 0) { throw "pytest core AI modules failed with exit code $LASTEXITCODE" }
     Run-Checked "eval_ablation (clean dir)" @("tools\eval_ablation.py", "--inject-faults", "--out", ".tmp\ablation_clean.md")
     Run-Checked "review value eval (20 scenarios)" @("scripts\run_review_value_eval.py", "--batch-dir", ".tmp\value20")
     Run-Checked "material impact compute" @("scripts\run_material_impact_eval.py", "--stage", "compute", "--out", ".tmp\replay")
