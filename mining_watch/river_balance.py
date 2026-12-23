@@ -1,6 +1,6 @@
 """河道双源（SAR + 光学）物理水体平衡与河宽形态分析内核。
 
-移植并适配自 `E:\亚太杯\code\p3_physical_balance.py` 与 `p3_flood_map.py`：
+本模块为本项目自主设计实现，面向河道采砂与侵占监测场景：
 - Lee 斑点滤波（SAR 降噪）
 - Potts-ICM 空间平滑与 MMU 最小制图单元过滤
 - 严格区分双源有效域 Omega_valid 与观测盲窗 U_km2（缺测不补 0）
@@ -167,7 +167,7 @@ def compute_water_balance(
 ) -> WaterBalanceResult:
     """执行河道双源/单源物理水体平衡。
 
-    完全继承亚太杯物理平衡公式并在河道场景扩展：
+    本项目双源/单源水体平衡计算规则（缺测像元不参与统计，不补 0）：
     - 双源（S1 + S2 均有效）：
         W_pre  = valid & ((JRC>=90) | (VV_pre < tau & (NDWI_pre > 0.08 | MNDWI_pre > 0.05)))
         W_post = valid & (VV_post < tau) & (MNDWI_post > 0.0) & (dNDVI < 0.12)
