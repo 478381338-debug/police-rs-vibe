@@ -41,8 +41,7 @@ def test_e01_missing_curated_scope_fails() -> None:
     trace = [_call("call-1", "list_yantai_events",
                    {"total": 3, "count": 3, "items": []}, {"scope": "active"})]
     answer = "调用 list_yantai_events（scope=active）返回烟台试点共 3 条事件。"
-    graded = eval_truth.grade_task(task, answer, trace, citations=citations)
-    assert graded["has_any_citation"] is True
+    graded = eval_truth.grade_task(task, answer, trace)
     assert graded["pass"] is False
     assert any("curated" in reason for reason in graded["gate_results"]["scope_split"]["reasons"])
 
@@ -180,7 +179,8 @@ def test_unrelated_citation_cannot_cover_unsourced_claims() -> None:
     )
     trace = [_call("call-1", "get_yantai_overview", {"as_of": "2026-12-06"})]
     citations = [{"type": "url", "id": "unrelated", "label": "https://example.com"}]
-    graded = eval_truth.grade_task(task, answer, trace)
+    graded = eval_truth.grade_task(task, answer, trace, citations=citations)
+    assert graded["has_any_citation"] is True
     assert graded["pass"] is False
     assert graded["fact_claims"] >= 10
     assert graded["unsupported_claim_count"] >= 9
