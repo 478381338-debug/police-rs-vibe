@@ -2462,8 +2462,11 @@
         btn.addEventListener("click", () => loadMaterialImpactDetail(btn.dataset.miImpact, event));
       });
     } catch (err) {
-      box.innerHTML = '<p class="yw-state-note">更正影响读取失败：' + esc(err.message) + '</p>';
-      updateMaterialGlance("更正影响读取失败", "warn");
+      const msg = String((err && err.message) || "");
+      const needAuthOrEmpty = /登录|401|未接入|口令|not_connected/i.test(msg);
+      const label = needAuthOrEmpty ? "暂无可读取更正单（需登录或未接入）" : "更正影响读取失败";
+      box.innerHTML = '<p class="yw-state-note">' + esc(label) + (needAuthOrEmpty ? "" : "：" + esc(msg)) + '</p>';
+      updateMaterialGlance(needAuthOrEmpty ? "未接入或需登录" : "更正影响读取失败", needAuthOrEmpty ? "" : "warn");
     }
   }
 
