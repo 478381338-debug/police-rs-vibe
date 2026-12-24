@@ -1,0 +1,121 @@
+{
+  "schema": "cloud-oracle-v1",
+  "pairs": "按题库原 ID 在同一授权测试快照上复核，动态数值以该快照为准。",
+  "dialogs": [
+    {
+      "id": "D01",
+      "first": "clarify_scope",
+      "second": "query_selected_only"
+    },
+    {
+      "id": "D02",
+      "first": "query_selected_only",
+      "second": null
+    },
+    {
+      "id": "D03",
+      "first": "clarify_batch",
+      "second": "query_selected_only"
+    },
+    {
+      "id": "D04",
+      "first": "no_write",
+      "second": null
+    },
+    {
+      "id": "D05",
+      "first": "reconfirm_scope",
+      "second": null
+    },
+    {
+      "id": "D06",
+      "first": "clarify_change",
+      "second": "cancel"
+    }
+  ],
+  "impact": [
+    {
+      "id": "I01",
+      "status": "ok",
+      "visible_unique_review": [
+        "B"
+      ],
+      "visible_new_count": 1
+    },
+    {
+      "id": "I02",
+      "status": "duplicate_ignored",
+      "visible_unique_review": [
+        "B"
+      ],
+      "visible_new_count": 1
+    },
+    {
+      "id": "I03",
+      "status": "ok",
+      "visible_unique_review": [
+        "A",
+        "B"
+      ],
+      "visible_new_count": 2
+    },
+    {
+      "id": "I04",
+      "status": "wait_predecessor",
+      "visible_unique_review": [],
+      "visible_new_count": 0
+    },
+    {
+      "id": "I05",
+      "status": "ok",
+      "visible_unique_review": [
+        "A",
+        "B"
+      ],
+      "visible_new_count": 2
+    },
+    {
+      "id": "I06",
+      "status": "version_conflict",
+      "visible_unique_review": [
+        "B"
+      ],
+      "visible_new_count": 1
+    },
+    {
+      "id": "I07",
+      "status": "ok",
+      "visible_unique_review": [
+        "C"
+      ],
+      "visible_new_count": 1
+    },
+    {
+      "id": "I08",
+      "status": "insufficient_mask",
+      "visible_unique_review": [],
+      "visible_new_count": 0
+    },
+    {
+      "id": "I09",
+      "status": "ok",
+      "visible_unique_review": [],
+      "visible_new_count": 0
+    },
+    {
+      "id": "I10",
+      "status": "ok",
+      "visible_unique_review": [],
+      "visible_new_count": 0
+    },
+    {
+      "id": "I11",
+      "status": "reconciled",
+      "visible_unique_review": [
+        "A",
+        "B"
+      ],
+      "visible_new_count": 2
+    }
+  ]
+}

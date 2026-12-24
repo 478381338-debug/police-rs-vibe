@@ -1,0 +1,251 @@
+{
+  "schema": "impact-grid-v1",
+  "synthetic": true,
+  "unit": "20m_cell",
+  "batch": "fixture-m1",
+  "as_of": "2026-12-12T00:00:00+08:00",
+  "grid": {
+    "X": [
+      "x1",
+      "x2",
+      "x3",
+      "x4",
+      "x5",
+      "x6"
+    ],
+    "Y": [
+      "y1",
+      "y2"
+    ]
+  },
+  "events": [
+    {
+      "event_id": "A",
+      "asset": "X",
+      "cells": [
+        "x1",
+        "x2"
+      ],
+      "version": 1,
+      "fact_id": "obs-A",
+      "card_id": "card-A",
+      "gap_id": "gap-A",
+      "plan_id": "plan-A"
+    },
+    {
+      "event_id": "B",
+      "asset": "X",
+      "cells": [
+        "x3",
+        "x4"
+      ],
+      "version": 1,
+      "fact_id": "obs-B",
+      "card_id": "card-B",
+      "gap_id": "gap-B",
+      "plan_id": "plan-B"
+    },
+    {
+      "event_id": "C",
+      "asset": "Y",
+      "cells": [
+        "y1",
+        "y2"
+      ],
+      "version": 1,
+      "fact_id": "obs-C",
+      "card_id": "card-C",
+      "gap_id": "gap-C",
+      "plan_id": "plan-C"
+    }
+  ],
+  "corrections": [
+    {
+      "id": "cx2",
+      "asset": "X",
+      "from": 1,
+      "to": 2,
+      "remove_valid": [
+        "x3",
+        "x4"
+      ]
+    },
+    {
+      "id": "cx3",
+      "asset": "X",
+      "from": 2,
+      "to": 3,
+      "remove_valid": [
+        "x1",
+        "x2"
+      ]
+    },
+    {
+      "id": "revokeX",
+      "asset": "X",
+      "from": 1,
+      "to": 2,
+      "withdraw": true
+    },
+    {
+      "id": "cx2copy",
+      "asset": "X",
+      "from": 1,
+      "to": 2,
+      "remove_valid": [
+        "x5"
+      ]
+    },
+    {
+      "id": "cy2",
+      "asset": "Y",
+      "from": 1,
+      "to": 2,
+      "remove_valid": [
+        "y1"
+      ]
+    },
+    {
+      "id": "cx_unknown",
+      "asset": "X",
+      "from": 1,
+      "to": 2,
+      "remove_valid": null
+    },
+    {
+      "id": "cx_idle",
+      "asset": "X",
+      "from": 1,
+      "to": 2,
+      "remove_valid": [
+        "x5",
+        "x6"
+      ]
+    }
+  ],
+  "sequences": [
+    {
+      "id": "I01",
+      "changes": [
+        "cx2"
+      ],
+      "visible_events": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "I02",
+      "changes": [
+        "cx2",
+        "cx2"
+      ],
+      "visible_events": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "I03",
+      "changes": [
+        "revokeX"
+      ],
+      "visible_events": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "I04",
+      "changes": [
+        "cx3"
+      ],
+      "visible_events": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "I05",
+      "changes": [
+        "cx2",
+        "cx3"
+      ],
+      "visible_events": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "I06",
+      "changes": [
+        "cx2",
+        "cx2copy"
+      ],
+      "visible_events": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "I07",
+      "changes": [
+        "cy2"
+      ],
+      "visible_events": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "I08",
+      "changes": [
+        "cx_unknown"
+      ],
+      "visible_events": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "I09",
+      "changes": [
+        "cx2"
+      ],
+      "visible_events": [
+        "A"
+      ]
+    },
+    {
+      "id": "I10",
+      "changes": [
+        "cx_idle"
+      ],
+      "visible_events": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "I11",
+      "changes": [
+        "cx3",
+        "cx2"
+      ],
+      "visible_events": [
+        "A",
+        "B",
+        "C"
+      ]
+    }
+  ]
+}
