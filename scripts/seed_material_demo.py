@@ -68,6 +68,39 @@ def ensure_synthetic_demo_case() -> dict | None:
     return {"case_id": case_id, "case_no": "DEMO-2026-0001", "synthetic": True}
 
 
+def ensure_eval_seed_events() -> int:
+    """当警告事件库缺少 57 题严测引用的 2 条公开历史样条时，从最小合成种子补入（不覆盖已有记录）。"""
+    import json as _json
+    from app import case_store
+
+    seed_path = ROOT / "data" / "eval_fixtures" / "eval_seed_events.json"
+    if not seed_path.is_file():
+        return 0
+    payload = _json.loads(seed_path.read_text(encoding="utf-8"))
+    case_store.init_db()
+    inserted = 0
+    with case_store.write_conn() as conn:
+        for run in payload.get("warning_runs") or []:
+            cols = [c for c in run.keys() if c]
+            exists = conn.execute("SELECT 1 FROM warning_runs WHERE run_id=?", (run["run_id"],)).fetchone()
+            if not exists:
+                placeholders = ",".join("?" for _ in cols)
+                conn.execute(f"INSERT INTO warning_runs({','.join(cols)}) VALUES({placeholders})",
+                             [run[c] for c in cols])
+        for ev in payload.get("warning_events") or []:
+            exists = conn.execute(
+                "SELECT 1 FROM warning_events WHERE upper(event_id)=upper(?) LIMIT 1",
+                (ev["event_id"],),
+            ).fetchone()
+            if not exists:
+                cols = [c for c in ev.keys() if c]
+                placeholders = ",".join("?" for _ in cols)
+                conn.execute(f"INSERT INTO warning_events({','.join(cols)}) VALUES({placeholders})",
+                             [ev[c] for c in cols])
+                inserted += 1
+    return inserted
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="生成更正资料演示存储")
     parser.add_argument("--fixture", default=str(FIXTURE))
@@ -80,6 +113,7 @@ def main() -> int:
     fixture = json.loads(Path(args.fixture).read_text(encoding="utf-8"))
     result = material_impact.seed_demo_store(fixture, out_path)
     demo_case = None if args.skip_case else ensure_synthetic_demo_case()
+    seeded_events = 0 if args.skip_case else ensure_eval_seed_events()
     print(json.dumps({
         "store": result["store"],
         "demo_events": result["demo_events"],
@@ -87,6 +121,7 @@ def main() -> int:
         "receipts": [{"change_id": item["change_id"], "status": item["status"]}
                      for item in result["receipts"]],
         "demo_case": demo_case,
+        "seeded_events": seeded_events,
         "synthetic": True,
     }, ensure_ascii=False, indent=2))
     return 0

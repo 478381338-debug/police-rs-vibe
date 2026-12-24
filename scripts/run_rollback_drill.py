@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import case_store, db, material_impact, review_planner, warning_store  # noqa: E402
 
-PLAN = ROOT / "docs" / "比赛方案" / "华为云AgentArts业务增强实施方案_20261213"
+PLAN = ROOT / "data" / "eval_fixtures"
 
 
 def _digest(value) -> str:

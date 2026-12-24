@@ -11,8 +11,7 @@ sys.path.insert(0, str(ROOT))
 from app import material_impact  # noqa: E402
 from scripts import receive_normalized_revision as receiver  # noqa: E402
 
-FIXTURE = (ROOT / "docs" / "比赛方案" / "华为云AgentArts业务增强实施方案_20261213"
-           / "02_更正回放输入.json")
+FIXTURE = ROOT / "data" / "eval_fixtures" / "02_更正回放输入.json"
 
 
 def _payload(change_id="cx2", **overrides):

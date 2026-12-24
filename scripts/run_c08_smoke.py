@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-PLAN = ROOT / "docs" / "比赛方案" / "华为云AgentArts业务增强实施方案_20261213"
+PLAN = ROOT / "data" / "eval_fixtures"
 USER = {"id": 7, "username": "reviewer_a", "role": "reviewer", "active": True}
 OTHER = {"id": 8, "username": "reviewer_b", "role": "reviewer", "active": True}
 

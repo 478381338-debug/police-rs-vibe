@@ -55,7 +55,7 @@ def dry_run(batch_dir: Path, args) -> dict:
     manifest_path = batch_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) \
         if manifest_path.exists() else {}
-    fixture = ROOT / "docs" / "比赛方案" / "华为云AgentArts业务增强实施方案_20261213" / "02_更正回放输入.json"
+    fixture = ROOT / "data" / "eval_fixtures" / "02_更正回放输入.json"
     events = []
     if fixture.exists():
         events = [item["event_id"] for item in

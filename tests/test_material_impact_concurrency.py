@@ -11,8 +11,7 @@ import pytest
 from app import material_impact
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = (ROOT / "docs" / "比赛方案" / "华为云AgentArts业务增强实施方案_20261213"
-           / "02_更正回放输入.json")
+FIXTURE = ROOT / "data" / "eval_fixtures" / "02_更正回放输入.json"
 
 
 def _fixture() -> dict:

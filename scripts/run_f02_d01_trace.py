@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import cloud_dialog, material_impact, review_scope  # noqa: E402
 
-PLAN = ROOT / "docs" / "比赛方案" / "华为云AgentArts业务增强实施方案_20261213"
+PLAN = ROOT / "data" / "eval_fixtures"
 USER = {"id": 7, "username": "reviewer_a", "role": "reviewer", "active": True}
 
 
