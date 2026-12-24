@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>评委极速体验导航 · 生态警务遥感预警与 AI 智能复核平台 v1.3.0</title>
+  <style>
+    :root { --navy:#10223f; --blue:#1f5da8; --teal:#127468; --orange:#b95812; --bg:#f4f7fb; --card:#fff; --line:#dce4ef; --txt:#1c2433; --muted:#566275; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif; background:var(--bg); color:var(--txt); line-height:1.6; }
+    header { background:linear-gradient(120deg,#0f2342 0%,#1a4478 65%,#12695e 100%); color:#fff; padding:28px 24px 24px; }
+    .wrap { max-width:1120px; margin:0 auto; }
+    .badge { display:inline-block; background:rgba(255,255,255,.16); border:1px solid rgba(255,255,255,.28); border-radius:999px; padding:3px 12px; font-size:12px; margin-bottom:10px; }
+    h1 { margin:0 0 6px; font-size:26px; letter-spacing:.3px; }
+    .lead { margin:0; color:#dce8f8; font-size:14px; max-width:860px; }
+    main { padding:20px 24px 48px; }
+    .thesis { background:#fff; border-left:5px solid var(--orange); border-radius:10px; padding:14px 18px; margin-bottom:18px; box-shadow:0 2px 8px rgba(16,34,63,.06); font-size:15px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:14px; margin-bottom:20px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; box-shadow:0 2px 8px rgba(16,34,63,.04); display:flex; flex-direction:column; gap:8px; }
+    .card h3 { margin:0; font-size:16px; color:var(--navy); display:flex; align-items:center; gap:8px; }
+    .num { display:inline-flex; width:24px; height:24px; border-radius:50%; background:var(--blue); color:#fff; align-items:center; justify-content:center; font-size:12px; font-weight:700; flex-shrink:0; }
+    .card p { margin:0; font-size:13px; color:var(--muted); }
+    .meta { font-size:12px; background:#f2f6fb; border-radius:8px; padding:8px 10px; color:#2b3a50; }
+    .meta strong { color:var(--navy); }
+    .btn { margin-top:auto; display:inline-block; text-decoration:none; background:var(--blue); color:#fff; padding:8px 14px; border-radius:8px; font-size:13px; font-weight:600; text-align:center; }
+    .btn.teal { background:var(--teal); }
+    .btn.orange { background:var(--orange); }
+    .btn:hover { opacity:.92; }
+    h2 { font-size:18px; color:var(--navy); margin:24px 0 10px; border-bottom:2px solid var(--line); padding-bottom:6px; }
+    table { width:100%; border-collapse:collapse; background:#fff; border-radius:10px; overflow:hidden; border:1px solid var(--line); font-size:13px; }
+    th,td { padding:9px 12px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+    th { background:#eaf0f8; color:var(--navy); font-weight:600; }
+    .note { margin-top:16px; background:#fff8f1; border:1px solid #f0cfb1; border-radius:10px; padding:12px 16px; font-size:13px; color:#6b3410; }
+    code { background:#edf2f7; padding:1px 5px; border-radius:4px; font-size:12px; }
+    footer { text-align:center; font-size:12px; color:var(--muted); margin-top:26px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <div class="badge">第九届传智杯 · AI 创新应用挑战赛（个人） · v1.3.0 隔离演示导航</div>
+      <h1>生态警务遥感预警与 AI 智能复核平台</h1>
+      <p class="lead">本页专为评委 3–5 分钟极速体验设计。所有入口运行于本机受控隔离实例，使用公开遥感样区与纯合成演练数据；临时演示口令仅打印于启动终端，未写入任何公开文档。</p>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="thesis">
+      <strong>三条核心创新贯穿同一条业务主线：</strong>
+      哪些变化值得查？哪些证据还不足（<strong>观测缺口门控</strong>）？有引用链接是否真有出处（<strong>逐事实引用核验</strong>）？当依据发生改变，哪些判断必须重新复核（<strong>20m 逐格证据更正</strong>）？
+    </div>
+
+    <h2>一、评委推荐体验路线（按顺序点击）</h2>
+    <div class="grid">
+      <div class="card">
+        <h3><span class="num">1</span>烟台预警主工作区</h3>
+        <p>双期同月卷帘（2023-11-02 vs 2026-11-11）对比、河道三目标观测矩阵与缺测边界提示。</p>
+        <div class="meta"><strong>路径：</strong><code>/yantai</code><br><strong>账号：</strong>无需登录即可浏览（未登录右侧栏显示中性提示“未接入或需登录”）<br><strong>预期：</strong>定位 P07 样区并拖拽卷帘核对变化</div>
+        <a class="btn" href="/yantai">进入烟台预警</a>
+      </div>
+      <div class="card">
+        <h3><span class="num">2</span>观测缺口与智能协办</h3>
+        <p>分别提问 <code>YT-E-2026-002</code> 与 <code>YT-E-2026-003</code>，对照事实依据、反证、<code>gap_stop</code> 停判理由与缺失材料清单。</p>
+        <div class="meta"><strong>路径：</strong><code>/agent</code><br><strong>账号：</strong>无需外部大模型密钥（离线确定性工作流）<br><strong>预期：</strong>002 列出农田替代解释；003 触发缺口停判</div>
+        <a class="btn teal" href="/agent">进入智能协办</a>
+      </div>
+      <div class="card">
+        <h3><span class="num">3</span>20m 逐格证据更正</h3>
+        <p>选择“合成演练”，核对 <code>fixture-m1</code> 与 A/B/C，确认范围后执行 <code>cx2</code> 更正。</p>
+        <div class="meta"><strong>路径：</strong><code>/yantai/review</code><br><strong>账号：</strong>可匿名查看演练或用 <code>reviewer</code> 登录回执<br><strong>预期：</strong>自动聚焦红框失效项 B（2/2），A 可沿用，C 未引用</div>
+        <a class="btn orange" href="/yantai/review">进入逐格更正复核</a>
+      </div>
+      <div class="card">
+        <h3><span class="num">4</span>三维地形沙盘（真实 DEM）</h3>
+        <p>真实 Copernicus DEM 与卫星影像贴地三维交互，辅助分辨采掘台阶与农田/道路地形关系。</p>
+        <div class="meta"><strong>路径：</strong><code>/yantai/p07</code>（旧地址 <code>/p07-sandbox</code> 自动跳转）<br><strong>账号：</strong>无需登录<br><strong>预期：</strong>可拖拽旋转、切换双期对比</div>
+        <a class="btn" href="/yantai/p07">进入三维沙盘</a>
+      </div>
+      <div class="card">
+        <h3><span class="num">5</span>未告警区主动查漏盲审</h3>
+        <p>已预置纯合成演示批次 <code>MAA-de0020260001</code>（6 个盲审单元），用于检验漏报风险。</p>
+        <div class="meta"><strong>路径：</strong><code>/yantai/audit</code>（旧地址 <code>/yantai-audit</code> 自动跳转）<br><strong>账号：</strong><code>reviewer</code> / <code>admin</code> / <code>commander</code> 登录查看并提交回执<br><strong>预期：</strong>看到 6 个待审合成单元与双期对比预览</div>
+        <a class="btn teal" href="/yantai/audit">进入主动查漏</a>
+      </div>
+      <div class="card">
+        <h3><span class="num">6</span>案件冻结、外业与移动端</h3>
+        <p>查看合成演示案件 <code>DEMO-2026-0001</code> 的冻结快照、SHA-256 + SM3/SM2 双链校验、无人机航线与移动端。</p>
+        <div class="meta"><strong>路径：</strong><code>/workspace</code> · <code>/aircase</code> · <code>/m</code> · <code>/river-joint</code><br><strong>账号：</strong>写操作需对应角色登录后人工确认<br><strong>预期：</strong>AI 只读建议与执法写操作物理隔离</div>
+        <a class="btn" href="/workspace">进入案件工作台</a>
+      </div>
+    </div>
+
+    <h2>二、演示角色权限说明（口令仅在终端随机生成）</h2>
+    <table>
+      <thead><tr><th>角色</th><th>权限边界</th><th>适用体验环节</th></tr></thead>
+      <tbody>
+        <tr><td><code>reviewer</code></td><td>只读查阅 + 盲审队列回执 + 更正复核签收</td><td>主动查漏盲审（<code>/yantai/audit</code>）、逐格更正（<code>/yantai/review</code>）</td></tr>
+        <tr><td><code>officer</code></td><td>一线核查反馈与移动端回传</td><td>移动端核查（<code>/m</code>）、案件查阅（<code>/workspace</code>）</td></tr>
+        <tr><td><code>commander</code></td><td>创建主动查漏批次、派单审核与人工建案确认</td><td>创建新审计批次（<code>/yantai/audit</code>）、案件派单</td></tr>
+        <tr><td><code>admin</code></td><td>全部系统配置与演练管理权限</td><td>全链路管理与健康核验（<code>/api/health</code>）</td></tr>
+      </tbody>
+    </table>
+
+    <h2>三、关键核验接口与能力边界声明</h2>
+    <div class="note">
+      <strong>接口健康检查：</strong><a href="/api/health">/api/health</a>（预期 <code>status="ok"</code>、<code>version="1.3.0"</code>、<code>mcp_readonly_tools=45</code>）。<br>
+      <strong>真实边界：</strong>本地模式为离线确定性工作流（<code>POLICE_AGENT_LLM_ENABLED=0</code>），不代表开放大模型问答性能；现地核验样本当前为 <code>0/30</code>（M1 未晋级 M2）；规则分显式标注“未校准”，不是违法概率；法条库为草稿（<code>draft_requires_legal_review</code>）；平台不自动立案或替代人工执法决定。
+    </div>
+    <footer>作者：闫嘉祺（山东警察学院） · 第九届传智杯 AI 创新应用挑战赛 · 数据来源：公开遥感样例与纯合成演练</footer>
+  </main>
+</body>
+</html>

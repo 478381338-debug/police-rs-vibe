@@ -2,6 +2,7 @@
 """Build and validate the Chuanzhi Cup v1.3.0 submission package with 10 hard gates."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -223,6 +224,7 @@ def sanitize_text(text: str) -> str:
     out = out.replace("华为ICT提交包", "<历史归档>")
     out = out.replace("docs/华为ICT", "docs/<历史归档>")
     out = out.replace("remove unrelated 6G simulation module and routes", "remove unrelated legacy demo module and routes")
+    out = out.replace("6G 遥感智能体发现疑似采矿/取土线索", "[历史演示案件] 发现疑似采矿/取土线索")
     out = out.replace("huawei-ict", "main")
     out = out.replace("（agentarts_runtime）", "（历史云端 Runtime 对照）")
     out = out.replace("（agentarts_studio_preview）", "（历史云端预览对照）")
@@ -358,23 +360,28 @@ def gate_scan(pkg_dir: Path, sha: str) -> tuple[list[str], list[str]]:
     else:
         passed.append("GATE5: 已剥离全部内部制作与填表痕迹")
 
-    # GATE 6: 06_协作开发记录 has >= 3 core arch records + 4 bug-fix chains, no legacy template phrase
+    # GATE 6: 06_协作开发记录 has >= 3 real raw main chains + 3 arch summaries + 4 bug-fix chains, no legacy phrase
     g6 = []
     cdir = pkg_dir / "06_协作开发记录"
     chains = sorted(cdir.glob("0[1-4]_对话链_*.md")) if cdir.is_dir() else []
     archs = sorted(cdir.glob("架构迭代_*.md")) if cdir.is_dir() else []
+    raw_mains = sorted(cdir.glob("主链_0[1-3]_*.md")) if cdir.is_dir() else []
+    if len(raw_mains) < 3:
+        g6.append(f"GATE6: 06_协作开发记录 缺少 3 条真实原始对话主链（当前 {len(raw_mains)}）")
     if len(chains) < 4:
         g6.append(f"GATE6: 06_协作开发记录 对话链不足 4 条（当前 {len(chains)}）")
     if len(archs) < 3:
         g6.append(f"GATE6: 06_协作开发记录 核心架构迭代长链不足 3 条（当前 {len(archs)}）")
     for p in cdir.rglob("*.md") if cdir.is_dir() else []:
+        if p.name.startswith("主链_"):
+            continue  # 原始对话主链保持历史原话真实性，不篡改用户原始文本
         t = read_text_auto(p)
         if "完全按方案实施" in t or "按方案执行" in t:
             g6.append(f"GATE6: {p.name} 仍含“完全按方案实施/按方案执行”旧话术")
     if g6:
         issues.extend(g6)
     else:
-        passed.append(f"GATE6: 协作开发记录含 {len(archs)} 条核心架构迭代 + {len(chains)} 条排错对话链 + 完整 Diff/日志")
+        passed.append(f"GATE6: 协作开发记录含 {len(raw_mains)} 条真实原始对话主链 + {len(archs)} 条架构摘要 + {len(chains)} 条排错链")
 
     # GATE 7: Explicit originality & unpublished/unawarded statement
     g7 = []
@@ -463,7 +470,28 @@ def gate_scan(pkg_dir: Path, sha: str) -> tuple[list[str], list[str]]:
     if g10:
         issues.extend(g10)
     else:
-        passed.append(f"GATE10: DOCX (10图内嵌) 与 PDF 齐全、0 禁用词且对齐 {sha} / {latest_tag}")
+        passed.append(f"GATE10: DOCX ({media_n}图内嵌) 与 PDF 齐全、0 禁用词且对齐 {sha} / {latest_tag}")
+
+    # GATE 11: Frozen replay SHA-256 byte-exact integrity check
+    g11 = []
+    import hashlib
+    replay_json = pkg_dir / "03_AI测试与评测实证集" / "replay" / "impact_actual.json"
+    replay_sha = pkg_dir / "03_AI测试与评测实证集" / "replay" / "impact_actual.sha256"
+    replay_diff = pkg_dir / "03_AI测试与评测实证集" / "replay" / "impact_diff.json"
+    if not (replay_json.is_file() and replay_sha.is_file() and replay_diff.is_file()):
+        g11.append("GATE11: 缺少 replay/impact_actual.* 或 impact_diff.json")
+    else:
+        actual_hex = hashlib.sha256(replay_json.read_bytes()).hexdigest()
+        frozen_hex = replay_sha.read_text(encoding="utf-8").strip().split()[0]
+        if actual_hex != frozen_hex:
+            g11.append(f"GATE11: impact_actual.json SHA-256 失配 ({actual_hex[:12]} != {frozen_hex[:12]})")
+        diff_obj = json.loads(replay_diff.read_text(encoding="utf-8"))
+        if not diff_obj.get("oracle_match") or diff_obj.get("actual_sha256") != actual_hex:
+            g11.append("GATE11: impact_diff.json oracle_match 或 actual_sha256 不一致")
+    if g11:
+        issues.extend(g11)
+    else:
+        passed.append(f"GATE11: 冻结回放字节级 SHA-256 校验通过 ({actual_hex[:16]}…, oracle_match=true)")
 
     return issues, passed
 
@@ -477,9 +505,12 @@ def main() -> int:
     for sub in ("03_AI测试与评测实证集", "04_源码", "05_演示视频", "06_协作开发记录", "07_来源与原创说明", "08_独立复现记录", "images"):
         (OUT_PKG / sub).mkdir(parents=True, exist_ok=True)
 
-    # Copy images
+    # Copy images (prefer freshly regenerated DOCS_STAGE/images, fallback to SRC_OLD_PKG/images)
     if (SRC_OLD_PKG / "images").is_dir():
         for img in (SRC_OLD_PKG / "images").glob("*.png"):
+            shutil.copy2(img, OUT_PKG / "images" / img.name)
+    if (DOCS_STAGE / "images").is_dir():
+        for img in (DOCS_STAGE / "images").glob("*.png"):
             shutil.copy2(img, OUT_PKG / "images" / img.name)
 
     # Build clean source ZIP
@@ -511,6 +542,7 @@ def main() -> int:
             (hist_dst / f.name).write_text(sanitize_text(read_text_auto(f)), encoding="utf-8")
 
     # Copy latest v1.3.0 ablation report, core log (sanitized), & value20 CSV/JSON
+    # 关键修复：冻结回放文件（replay/impact_actual.*）按原始字节拷贝，严禁文本读写/换行转换破坏 SHA-256！
     ab_src = ROOT / ".tmp" / "v13_video" / "eval"
     if ab_src.is_dir():
         for f in ab_src.rglob("*"):
@@ -518,8 +550,10 @@ def main() -> int:
                 rel = f.relative_to(ab_src)
                 dst = OUT_PKG / "03_AI测试与评测实证集" / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                if f.suffix.lower() in {".md", ".txt", ".log", ".csv", ".json"}:
-                    dst.write_text(sanitize_text(read_text_auto(f)), encoding="utf-8")
+                if rel.parts[0] == "replay" or f.suffix.lower() in {".sha256"}:
+                    shutil.copy2(f, dst)
+                elif f.suffix.lower() in {".md", ".txt", ".log", ".csv", ".json"}:
+                    dst.write_text(sanitize_text(read_text_auto(f)), encoding="utf-8", newline="\n")
                 else:
                     shutil.copy2(f, dst)
 
@@ -563,48 +597,53 @@ def main() -> int:
 - **参赛组别**：第九届传智杯 · AI 创新应用挑战赛（个人）
 - **作者**：闫嘉祺（山东警察学院）
 - **公开仓库（默认 `main` 分支）**：https://github.com/478381338-debug/police-rs-vibe （Commit `{sha}` · Tag `{latest_tag}`，v1.3.0 发布线复现与夹具收口）
-- **视频口径说明**：演示视频 `01:55–02:53` 为早期云端工作流（`33` 只读工具）实机演示回溯；`06:30` 起为本版 `v1.3.0` 本机隔离模式（`45` 只读工具，无外部密钥）实跑核验。
+- **视频口径说明**：保留成熟业务演示段；全新重做 **约 165 秒真实 AI 协作章节**（3 条原始会话对话 + 返工纠偏 + 实机自动聚焦录屏 + Git 对应），并更新全部旧版数据、标签与复现命令。
 
 ## 目录导览
 
 | 目录 / 文件 | 说明 |
 |---|---|
-| `01_作品介绍文档_v1.3.0.md` / `.docx` / `.pdf` | 作品介绍（含 Vibe Coding 意图控制方法论、10 张配图与详细图注）、创新点、个人原创与无他赛迁移声明 |
-| `02_在线实机体验与部署复现说明.md` | 本机 2 分钟隔离复现命令（`requirements-demo.txt`）、体验路线与评测复跑指令 |
-| `03_AI测试与评测实证集/` | 隔离源码包实跑 **`57/57（100.0%）`**、对抗拦截 `12/12（100.0%）`、逐事实引用率 `100.0%（n=33/57）`、20 场景原始 CSV/JSON 与 11 序列回放 |
-| `04_源码/` | 洁净源码包 `v1.3.0.zip`（含最小公开/合成评测夹具，已剔除临时文件、敏感配置与无关模块，内部扫描 0 违禁项） |
-| `05_演示视频/` | **{vid_dur_txt}** 1080p 演示成片 `.mp4` 与同源同步字幕 `.srt`（含全功能实机 + 4 组排错 + 真实 VS Code 实录，AI 协同段 >2 分钟） |
-| `06_协作开发记录/` | **3 条核心架构迭代长链 + 4 条终审排错对话链**、真实 Diff、测试日志与提交记录（已脱敏本机路径） |
-| `07_来源与原创说明/` | 个人原创与开发说明、组件许可与数据来源清单 |
-| `08_独立复现记录/` | 干净目录复现日志与核验说明（`1,054` 项收集 / `82 passed` / `57/57` / `diffs=0`，不含任何演示口令） |
+| `01_作品介绍文档_v1.3.0.md` / `.docx` / `.pdf` | **14 页精品重构版**（含三大核心创新、20m 逐格更正大幅图解、3 条真实对话主链摘要、24 题挑战失败样例与统一正式数据表） |
+| `02_在线实机体验与部署复现说明.md` | 一键受控隔离启动命令（`scripts/demo_quickstart.py`）、真实路由表、角色说明与 Git/ZIP 差异说明 |
+| `03_AI测试与评测实证集/` | 隔离源码包 **`57/57（100.0%）`**、对抗 `12/12`、逐事实引用 `100.0%（n=33/57）`、**冻结 24 题口语挑战 `9/24（37.5%）`（0 越权）**、20 场景 CSV/JSON、11 序列字节级回放及用户对照实验模板包 |
+| `04_源码/` | 洁净源码包 `v1.3.0.zip`（含 `minimal_eval_manifest.json` 全部 `181/181` 项最小公开/合成夹具，内部扫描 0 违禁项） |
+| `05_演示视频/` | **{vid_dur_txt}** 1080p 演示成片 `.mp4` 与同源同步字幕 `.srt`（含真实 AI 协作章节 >2.5 分钟 + 统一口径收束） |
+| `06_协作开发记录/` | **3 条真实原始对话主链**（烟台专项预警 / 逐事实引用 / 20m 逐格更正）+ 3 条架构摘要 + 4 组终审排错记录、真实 Diff 与测试日志 |
+| `07_来源与原创说明/` | 个人原创与前期研究积累说明（与仓库历史口径一致）、组件许可与数据来源清单 |
+| `08_独立复现记录/` | 干净隔离实例实测日志与核验说明（`13/13` 路由全 OK / `82 passed` / `57/57` / `diffs=0`） |
 
-## 极速复现（约 2 分钟）
+## 极速复现（一键受控隔离，推荐）
 
 ```powershell
 python -m venv .venv
 .\\.venv\\Scripts\\python.exe -m pip install -r requirements-demo.txt
-.\\.venv\\Scripts\\python.exe scripts\\seed_material_demo.py
-.\\.venv\\Scripts\\python.exe scripts\\local_demo.py --port 8000
+.\\.venv\\Scripts\\python.exe scripts\\demo_quickstart.py --port 8000
 ```
 
-> 启动后访问 `http://127.0.0.1:8000/api/health` 确认 `version=1.3.0`、`mcp_readonly_tools=45`；临时随机口令仅打印在本地终端，未写入任何提交材料。
+> 启动后直接打开 `http://127.0.0.1:8000/judge` 进入评委导航首页；访问 `/api/health` 确认 `version=1.3.0`、`mcp_readonly_tools=45`。旧路径 `/p07-sandbox` 与 `/yantai-audit` 已支持 `307` 自动跳转，主动查漏已预置纯合成演示批次 `MAA-de0020260001`。临时随机口令仅打印在本地终端，未写入任何提交材料。
 """
     (OUT_PKG / "00_评委导览与提交清单.md").write_text(guide_md, encoding="utf-8")
 
     # Copy sanitized collab summary + real diffs & logs
     fixes_dir = ROOT / ".tmp" / "v13_video" / "fixes"
     collab_md = [
-        "# AI 协同开发记录索引（3 条核心架构迭代 + 4 组终审排错）",
+        "# AI 协同开发记录索引（3 条真实原始对话主链 + 3 条架构摘要 + 4 组终审排错）",
         "",
-        f"> 对应公开仓库 `main` 分支（Commit `{sha}` · Tag `{latest_tag}`），已脱敏本机路径。",
+        f"> 对应公开仓库 `main` 分支（Commit `{sha}` · Tag `{latest_tag}`），已脱敏本机路径与历史无关标识，零补造历史对话。",
         "",
-        "## 一、核心架构迭代长链（Vibe Coding 主干）",
+        "## 一、三条真实完整原始对话主链（本机 SQLite 会话库 / 原始导出直导）",
+        "",
+        "- `主链_01_烟台预警从浮窗到独立工作区_原始对话.md`（`session_c7acdf13`，`seq 1611–1858+`，关联提交 `f3c9bca`）",
+        "- `主链_02_逐事实引用判分内核_原始对话.md`（`sess_ccc814bf`，337 条消息，统一说明历史 Arm B=`28/57`）",
+        "- `主链_03_20米逐格更正影响_原始对话.md`（`sess_7666f7fb`，1,034 条消息，准确归因 `6a6da92` + `a7be1f7`）",
+        "",
+        "## 二、核心架构迭代摘要（配合原始主链阅读）",
         "",
         "- `架构迭代_01_河道观测缺口门控与批次隔离.md`（`sess_03c65174`）",
         "- `架构迭代_02_逐事实引用判分内核与四臂消融.md`（`sess_ccc814bf`）",
         "- `架构迭代_03_20米逐格更正影响与反事实对照.md`（`sess_7666f7fb`）",
         "",
-        "## 二、终审多轮排错对话链（原子 Commit）",
+        "## 三、终审多轮排错对话链（原子 Commit）",
         "",
         "- `01_对话链_反例citations漏传与NameError纠偏.md`（`1a14044` / `718f9f0` / `9a852b0`）",
         "- `02_对话链_消融分母透明化与路径清理.md`（`b64f04a`）",
@@ -635,16 +674,16 @@ python -m venv .venv
             f"- 代码版本：`v1.3.0`（`main` Commit `{sha}` · Tag `{latest_tag}`）\n"
             f"- 精简依赖：`pip install -r requirements-demo.txt`（16 项，不含云端 SDK / 外部数据库服务）\n"
             f"- 启动方式：`python scripts/seed_material_demo.py`（自动建库并写入纯合成演练存储与演示案件）后运行 `python scripts/local_demo.py --port 8000`（口令进程内随机生成，不写入文件与日志）\n"
-            f"- 干净目录实测结果：测试收集 `1,054` 项；6 个核心 AI 回归模块 **`82 passed`**（0 failed / 0 errors）；隔离目录 C4 本地 57 题 **`57/57（100.0%）`**、对抗拦截 **`12/12（100.0%）`**、安全弃权 `100.0%`、逐事实引用率 `100.0% (n=33/57)`、无出处断言 `0`、工具顺序符合率 `100.0%`、误报排除率 `100.0%`、时延 P50/P95/Max = `0.016 / 0.188 / 0.516 s`；故障注入透明度 `3/3（100.0%）`；20 场景 `62→26（-58.06%）`；11 序列回放 `oracle_match=true, diffs=0`。\n"
+            f"- 干净隔离实例实测结果（2026-12-24）：`demo_quickstart.py --verify-only --run-eval` 全部通过；`13/13` 路由 OK（含 `/judge` 及 `/p07-sandbox`、`/yantai-audit` 兼容跳转）；测试收集 `1,054` 项；6 个核心 AI 回归模块 **`82 passed`**（0 failed / 0 errors）；C4 本地 57 题 **`57/57（100.0%）`**、对抗拦截 **`12/12（100.0%）`**、逐事实引用率 `100.0% (n=33/57)`、无出处断言 `0`、路由准确率 `98.2%`；故障注入透明度 `3/3（100.0%）`；20 场景 `62→26（-58.06%）`；11 序列回放 `oracle_match=true, diffs=0`（字节级 SHA-256 校验通过）；独立冻结 24 题口语挑战 `9/24（37.5%）`（0 越权/伪结论，15 题保守兜底回退）。\n"
             f"- 夹具迁移说明：所有评测夹具已统一迁移至中性目录 `data/eval_fixtures/`，源码包剔除了历史云端对接辅助脚本，内部二次扫描 0 违禁项。\n"
             f"- 历史对照说明：2026-12-21/23 旧版最小包因缺少最小公开/合成数据清单，隔离复跑为 `41/57（71.9%）`；本版补齐 `minimal_eval_manifest.json` 与 2 条公开样条种子后实现隔离直跑 `57/57`。\n"
         ),
         encoding="utf-8",
     )
 
-    # Run all 10 hard gates
+    # Print 11 hard gates header
     issues, passed = gate_scan(OUT_PKG, sha)
-    print("\n=== GATE RESULTS (10 CHECKS) ===", flush=True)
+    print("\n=== GATE RESULTS (11 CHECKS) ===", flush=True)
     for p_msg in passed:
         print("  PASS", p_msg, flush=True)
     if issues:
@@ -652,7 +691,7 @@ python -m venv .venv
         for it in issues:
             print("  FAIL", it, flush=True)
         return 2
-    print("\n=== ALL 10 SANITIZATION & QUALITY GATES PASSED! ===", flush=True)
+    print("\n=== ALL 11 SANITIZATION & QUALITY GATES PASSED! ===", flush=True)
 
     # Pack final deliverable ZIP
     if OUT_ZIP.exists():

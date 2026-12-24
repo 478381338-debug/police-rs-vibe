@@ -521,11 +521,32 @@ def yantai_audit_page():
     )
 
 
+@app.get("/yantai-audit", include_in_schema=False)
+def yantai_audit_legacy_redirect():
+    """历史文档旧路径兼容跳转至 /yantai/audit。"""
+    return RedirectResponse("/yantai/audit", status_code=307)
+
+
 @app.get("/yantai/p07")
 def yantai_p07_page():
     """P07 采石群动态三维沙盘：识别结果实时生成场景，不使用静态渲染图。"""
     return FileResponse(
         WEB / "p07-sandbox.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+
+@app.get("/p07-sandbox", include_in_schema=False)
+def p07_sandbox_legacy_redirect():
+    """历史文档旧路径兼容跳转至 /yantai/p07。"""
+    return RedirectResponse("/yantai/p07", status_code=307)
+
+
+@app.get("/judge")
+def judge_page():
+    """评委极速体验导航首页：真实路由、角色权限、体验路线与能力边界。"""
+    return FileResponse(
+        WEB / "judge.html",
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
     )
 

@@ -3,7 +3,7 @@
 面向生态警务（矿山扩边、河道采砂与侵占监测）的个人原创多源遥感预警、AI 协同复核与证据闭环平台。核心聚焦三个可核查问题：**依据在哪里？什么时候应该停？依据变了，谁需要再看一次？**
 
 > **默认分支**：`main`（当前发布线：`v1.3.0`；最新修订标签见 `git tag --sort=-version:refname`）  
-> **原创声明**：本项目由闫嘉祺（山东警察学院）个人设计与开发，此前未公开发表论文，未曾在其他学科竞赛中获奖，无其他赛事项目迁移。所用开源框架（FastAPI、Leaflet、Three.js、Pytest 等）与公开遥感数据（Sentinel-1/2、Copernicus DEM）均按许可使用。  
+> **原创声明**：本平台由闫嘉祺（山东警察学院）独立设计、开发并持续迭代。河道遥感分析方法源于本人前期独立研究积累，并针对本项目重新设计有效观测域控制、河道场景识别、证据缺失处理及智能复核机制。平台架构、业务工作流、交互系统与评测体系均由本人组织设计并借助 AI 辅助编程完成。截至发布日期，本作品未公开发表论文，未曾在其他学科竞赛或创新赛事中获奖。所用开源框架（FastAPI、Leaflet、Three.js、Pytest 等）与公开遥感数据（Sentinel-1/2、Copernicus DEM）均按许可使用。  
 > **AI 协作说明**：开发过程中使用 AI 编程助手辅助定位、修改与验证；早期原型按阶段里程碑合并归档（部分早期提交记录中的默认 Git 作者名 `Police RS Team` 为本机环境默认值，实际全程由闫嘉祺个人独立开发），后期按单点问题拆分为细粒度原子提交（见本仓库 `main` 提交历史）。
 
 ---
@@ -12,10 +12,11 @@
 
 | 模块 | 入口路由 | 核心能力 |
 |---|---|---|
+| 评委极速导航 | `/judge` | 评委 3–5 分钟体验路线、角色权限说明、真实路由与能力边界 |
 | 全域态势一张图 | `/overview` | 矿区/河道风险分布、多源图层叠加与时间筛选 |
 | 烟台研判工作区 | `/yantai` | 双期同月卷帘对比（2023-11-02 / 2026-11-11）、河道观测矩阵、观测/活动/合规/处置四态分列 |
-| 三维地形沙盘 | `/p07-sandbox` | 真实 DEM + 卫星影像贴地三维交互与地质剖切 |
-| 主动查漏盲审 | `/yantai-audit` | 未告警区域主动抽查与双人盲审 |
+| 三维地形沙盘 | `/yantai/p07` | 真实 DEM + 卫星影像贴地三维交互与地质剖切（旧路径 `/p07-sandbox` 自动跳转） |
+| 主动查漏盲审 | `/yantai/audit` | 未告警区域主动抽查与双人盲审（已预置纯合成演示批次；旧路径 `/yantai-audit` 自动跳转） |
 | 跨河段联合会商 | `/river-joint` | 多河段关联异常协同研判 |
 | 智能协办工作流 | `/agent` | 6 智能体协同（遥感侦察、多源核验、反证排误、法制研判、核查规划、合规自检）与 `gap_stop` 门控 |
 | 影像更正逐格复核 | `/yantai/review` | 冻结 20m 格网集合求交 `U ∩ R`，精确区分 `依据失效 / 可沿用 / 未引用 / 资料待补` |
@@ -26,20 +27,21 @@
 ## 二、极速复现（本机隔离模式，推荐）
 
 - **环境要求**：Python 3.12+（Windows 10/11 或 Linux）；无需配置云端密钥或外部数据库（默认 SQLite + 本地离线工作流）。
+- **源码克隆 vs 完整复现说明**：Git 仓库仅跟踪代码与轻量化合成评测夹具；如需与送审源码包完全一致的最小公开/合成数据附件，请在对应 Release 标签下下载完整可运行数据包并核对 SHA-256 清单。
 
 ```powershell
 # 1. 创建虚拟环境并安装精简演示依赖（完整抓取/生产依赖见 requirements.txt）
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-demo.txt
 
-# 2. 初始化合成演练存储与演示案件（纯合成数据，不含真实警务数据）
-.\.venv\Scripts\python.exe scripts\seed_material_demo.py
+# 2. 一键受控隔离启动（自动建隔离实例、写入演示案件/评测样条/更正存储/合成盲审批次并校验全部路由）
+.\.venv\Scripts\python.exe scripts\demo_quickstart.py --port 8000
 
-# 3. 启动隔离演示（自动生成临时实例目录与随机口令，仅打印在当前终端）
-.\.venv\Scripts\python.exe scripts\local_demo.py --port 8000
+# 3. 或仅执行启动 + 路由校验 + 核心评测后自动退出
+.\.venv\Scripts\python.exe scripts\demo_quickstart.py --port 8019 --verify-only --run-eval
 ```
 
-访问 `http://127.0.0.1:8000/api/health` 确认 `status: ok` 且 `version: 1.3.0`，随后即可体验 `/yantai`、`/agent`、`/yantai/review`（选择“合成演练”，输入 `fixture-m1` / `A,B,C` / `cx2`）、`/workspace` 与 `/m`。
+启动后访问 `http://127.0.0.1:8000/judge` 即可按导航体验全部核心功能；访问 `http://127.0.0.1:8000/api/health` 确认 `status: ok`、`version: 1.3.0`、`mcp_readonly_tools: 45`。
 
 > 生产部署务必设置 `POLICE_DEMO_MODE=0` 并通过环境变量配置独立密钥与访问口令。
 
