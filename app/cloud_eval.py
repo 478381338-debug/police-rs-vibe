@@ -7,7 +7,7 @@ import statistics
 from pathlib import Path
 from typing import Iterable, Mapping
 
-PLAN = Path(__file__).resolve().parents[1] / "docs" / "比赛方案" / "华为云AgentArts业务增强实施方案_20261213"
+PLAN = Path(__file__).resolve().parents[1] / "data" / "eval_fixtures"
 
 
 def load_tasks(path: str | Path | None = None) -> list[dict]:

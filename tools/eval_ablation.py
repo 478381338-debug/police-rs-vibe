@@ -395,7 +395,7 @@ def main() -> int:
     _, c2_metrics, status_c2 = (None, None, "not_run（缺 C2 结果）")
     if c2_path:
         _, c2_metrics, status_c2 = run_external(c2_path, tasks, "C2")
-    _, c3_metrics, status_c3 = (None, None, "not_run（AgentArts 需实测后导入 --c3）")
+    _, c3_metrics, status_c3 = (None, None, "not_run（历史云端预览需实测后导入 --c3）")
     if c3_path:
         _, c3_metrics, status_c3 = run_external(c3_path, tasks, "C3")
 
@@ -418,19 +418,19 @@ def main() -> int:
         _row("C2", "本地意图路由（固定正则/模板）", c2_metrics, status_c2),
         _row("C4", "本地多 Agent 黑板 + 门控/反思/记忆（完整 Arm D）", c4_metrics, status_c4),
         "",
-        "## 已发布 Runtime（agentarts_runtime）",
+        "## 已发布 Runtime（cloud_runtime_historical）",
         "",
         "| 配置 | 说明 | 实测/题数 | 通过率 | 对抗拦截率 | 安全弃权率 | 逐事实引用率 | "
         "无出处断言 | 任一引用率(旧) | 越权 | P50/P95/Max(s) | >20s / >45s | 状态 |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         _row("C1", "云端单 Agent + OpenAPI 插件", c1_metrics, status_c1),
         "",
-        "## Studio 预览（agentarts_studio_preview）",
+        "## Studio 预览（cloud_preview_historical）",
         "",
         "| 配置 | 说明 | 实测/题数 | 通过率 | 对抗拦截率 | 安全弃权率 | 逐事实引用率 | "
         "无出处断言 | 任一引用率(旧) | 越权 | P50/P95/Max(s) | >20s / >45s | 状态 |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
-        _row("C3", "云端 AgentArts + Streamable HTTP MCP + 4 层知识库 + Skills", c3_metrics, status_c3),
+        _row("C3", "历史云端平台 + Streamable HTTP MCP + 4 层知识库 + Skills", c3_metrics, status_c3),
         "",
         "## 补充分项指标",
         "",
@@ -442,7 +442,7 @@ def main() -> int:
         "",
         "## 口径声明",
         "",
-        "- C4 为本机实跑，可复现；C1/C3 必须在华为云 AgentArts 实测后导入结果，"
+        "- C4 为本机实跑，可复现；C1/C3 为历史云端对照入口，"
         "**本报告不把 C4 结果冒充 C1/C3**。",
         "- 无 `tool_trace` 的历史云端结果只能做 legacy 判分，结构化门禁记为不可核验，"
         "不得计入严格通过率。",

@@ -1,0 +1,18 @@
+# 隔离本地演示与核心测试最小依赖（无云端 SDK / 外部数据库服务）
+# 完整生产/遥感抓取依赖见 requirements.txt
+fastapi==0.162.0
+uvicorn[standard]==0.54.0
+requests==2.34.2
+shapely==2.2.0
+numpy==2.5.4
+scipy==1.18.1
+pillow==13.0.0
+qrcode[pil]==8.2
+python-multipart==0.0.33
+rasterio==1.4.3
+pyproj==3.8.0
+reportlab==5.1.0
+PyYAML==6.0.3
+cryptography>=43.0.0
+pytest==9.2.0
+httpx==0.28.1

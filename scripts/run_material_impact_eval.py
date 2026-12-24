@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import material_impact  # noqa: E402
 
-PLAN = ROOT / "docs" / "比赛方案" / "华为云AgentArts业务增强实施方案_20261213"
+PLAN = ROOT / "data" / "eval_fixtures"
 
 
 def main() -> int:

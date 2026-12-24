@@ -2,7 +2,7 @@
 
 面向生态警务（矿山扩边、河道采砂与侵占监测）的个人原创多源遥感预警、AI 协同复核与证据闭环平台。核心聚焦三个可核查问题：**依据在哪里？什么时候应该停？依据变了，谁需要再看一次？**
 
-> **默认分支**：`main`（当前发布标签：`v1.3.0`）  
+> **默认分支**：`main`（当前发布线：`v1.3.0`；最新修订标签见 `git tag --sort=-version:refname`）  
 > **原创声明**：本项目由闫嘉祺（山东警察学院）个人设计与开发，此前未公开发表论文，未曾在其他学科竞赛中获奖，无其他赛事项目迁移。所用开源框架（FastAPI、Leaflet、Three.js、Pytest 等）与公开遥感数据（Sentinel-1/2、Copernicus DEM）均按许可使用。  
 > **AI 协作说明**：开发过程中使用 AI 编程助手辅助定位、修改与验证；早期原型按阶段里程碑合并归档（部分早期提交记录中的默认 Git 作者名 `Police RS Team` 为本机环境默认值，实际全程由闫嘉祺个人独立开发），后期按单点问题拆分为细粒度原子提交（见本仓库 `main` 提交历史）。
 
@@ -28,12 +28,11 @@
 - **环境要求**：Python 3.12+（Windows 10/11 或 Linux）；无需配置云端密钥或外部数据库（默认 SQLite + 本地离线工作流）。
 
 ```powershell
-# 1. 创建虚拟环境并安装依赖
+# 1. 创建虚拟环境并安装精简演示依赖（完整抓取/生产依赖见 requirements.txt）
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-demo.txt
 
-# 2. （可选）生成合成演练所需的逐格引用种子
-New-Item -ItemType Directory -Force -Path .\data\material_impact | Out-Null
+# 2. 初始化合成演练存储与演示案件（纯合成数据，不含真实警务数据）
 .\.venv\Scripts\python.exe scripts\seed_material_demo.py
 
 # 3. 启动隔离演示（自动生成临时实例目录与随机口令，仅打印在当前终端）

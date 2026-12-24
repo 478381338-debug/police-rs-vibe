@@ -133,7 +133,7 @@ def main() -> int:
     (r00 / "head.txt").write_text(_git("rev-parse", "HEAD"), encoding="utf-8")
     (r00 / "status.txt").write_text(_git("status", "--short"), encoding="utf-8")
     inputs = {}
-    for item in sorted((ROOT / "docs/比赛方案/华为云AgentArts业务增强实施方案_20261213").glob("*.json")):
+    for item in sorted((ROOT / "data" / "eval_fixtures").glob("*.json")):
         inputs[item.name] = {"sha256": _sha256(item), "bytes": item.stat().st_size}
     (r00 / "inputs.json").write_text(json.dumps(inputs, ensure_ascii=False, indent=2),
                                      encoding="utf-8")

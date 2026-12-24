@@ -32,6 +32,13 @@ EXCLUDE_REL_SUBSTRINGS = (
     "docs/比赛方案/赛题2",
     "docs/比赛方案/华为云",
     "docs/华为云",
+    "docs/比赛方案/华为云AgentArts",
+    "deploy/agentarts",
+    "scripts/build_agentarts_workflow_package.py",
+    "scripts/prepare_agentarts_show.py",
+    "scripts/probe_agentarts_runtime.py",
+    "scripts/repro_agentarts_show_gaps.py",
+    "tools/agentarts_eval",
     "app/sixg_api.py",
     "web/sixg",
 )
@@ -39,7 +46,7 @@ SOURCE_TOP_FILES = (
     ".env.example", "Dockerfile", "README.md", "SECURITY_AND_SCOPE.md",
     "config_land_thresholds.json", "config_smoke.yaml", "config_yantai.yaml",
     "config_yantai_evidence.yaml", "docker-compose.prod.yml", "docker-compose.yml",
-    "dotenv_lite.py", "requirements.txt",
+    "dotenv_lite.py", "requirements.txt", "requirements-demo.txt",
 )
 SOURCE_TOP_DIRS = (
     "app", "arcgis", "cloud", "configs", "crawler", "deploy",
@@ -190,17 +197,24 @@ def build_source_zip(dst_zip: Path) -> int:
                         zf.writestr(f"eco-police-rs-v1.3.0/{rel}", old_zf.read(info.filename))
                     seen.add(rel)
                     count += 1
-        # 评测夹具（不含内部方案文档）：干净目录复跑 6 模块核心测试与 20 场景/11 序列所需。
-        fixture_dir = "docs/比赛方案/华为云AgentArts业务增强实施方案_20261213"
-        for rel in (
-            f"{fixture_dir}/02_更正回放输入.json",
-            f"{fixture_dir}/03_仅供评分_禁止入模.json",
-        ):
-            p = ROOT / rel
-            if p.is_file() and rel not in seen:
-                zf.write(p, f"eco-police-rs-v1.3.0/{rel}")
-                seen.add(rel)
-                count += 1
+        # 评测夹具与隔离复跑最小公开/合成数据清单（不含生产库与真实案件材料）
+        fixtures_root = ROOT / "data" / "eval_fixtures"
+        if fixtures_root.is_dir():
+            for p in sorted(fixtures_root.glob("*.json")):
+                rel = p.relative_to(ROOT).as_posix()
+                if rel not in seen:
+                    zf.write(p, f"eco-police-rs-v1.3.0/{rel}")
+                    seen.add(rel)
+                    count += 1
+        manifest_path = fixtures_root / "minimal_eval_manifest.json"
+        if manifest_path.is_file():
+            import json as _json
+            for rel in _json.loads(manifest_path.read_text(encoding="utf-8")):
+                p = ROOT / rel
+                if p.is_file() and rel not in seen and not should_exclude_source(rel):
+                    zf.write(p, f"eco-police-rs-v1.3.0/{rel}")
+                    seen.add(rel)
+                    count += 1
     return count
 
 
@@ -300,7 +314,11 @@ def gate_scan(pkg_dir: Path, sha: str) -> tuple[list[str], list[str]]:
             names = zf.namelist()
             bad = [
                 n for n in names
-                if any(k in n for k in ("arcgis/_tmp/", "/.tmp/", "/_tmp/", "__pycache__/", "/instance/", "/.venv/", "docs/华为ICT"))
+                if any(k in n for k in (
+                    "arcgis/_tmp/", "/.tmp/", "/_tmp/", "__pycache__/", "/instance/",
+                    "/.venv/", "docs/华为ICT", "华为云AgentArts", "deploy/agentarts/",
+                    "tools/agentarts_eval",
+                ))
                 or "sixg" in n.lower()
                 or n.endswith(".env")
             ]
@@ -340,12 +358,15 @@ def gate_scan(pkg_dir: Path, sha: str) -> tuple[list[str], list[str]]:
     else:
         passed.append("GATE5: 已剥离全部内部制作与填表痕迹")
 
-    # GATE 6: 06_协作开发记录 has 4 complete dialog chains, no legacy template phrase
+    # GATE 6: 06_协作开发记录 has >= 3 core arch records + 4 bug-fix chains, no legacy template phrase
     g6 = []
     cdir = pkg_dir / "06_协作开发记录"
     chains = sorted(cdir.glob("0[1-4]_对话链_*.md")) if cdir.is_dir() else []
+    archs = sorted(cdir.glob("架构迭代_*.md")) if cdir.is_dir() else []
     if len(chains) < 4:
         g6.append(f"GATE6: 06_协作开发记录 对话链不足 4 条（当前 {len(chains)}）")
+    if len(archs) < 3:
+        g6.append(f"GATE6: 06_协作开发记录 核心架构迭代长链不足 3 条（当前 {len(archs)}）")
     for p in cdir.rglob("*.md") if cdir.is_dir() else []:
         t = read_text_auto(p)
         if "完全按方案实施" in t or "按方案执行" in t:
@@ -353,7 +374,7 @@ def gate_scan(pkg_dir: Path, sha: str) -> tuple[list[str], list[str]]:
     if g6:
         issues.extend(g6)
     else:
-        passed.append("GATE6: 协作开发记录含 4 条真实对话链 + 完整 Diff/日志")
+        passed.append(f"GATE6: 协作开发记录含 {len(archs)} 条核心架构迭代 + {len(chains)} 条排错对话链 + 完整 Diff/日志")
 
     # GATE 7: Explicit originality & unpublished/unawarded statement
     g7 = []
