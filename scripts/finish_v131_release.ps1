@@ -1,18 +1,19 @@
-﻿# Clean-directory reproduction + repack script (run in the host PowerShell).
-# Steps:
-# 1) Build v1.3.0 package and clean source zip from current HEAD
-# 2) Unpack source zip into an empty .tmp directory and run:
-#    pytest collect, 6 core AI test modules, eval_ablation --inject-faults,
-#    20-scenario review value eval, 11-sequence material impact replay
-# 3) Copy the clean ablation report into staging and rebuild the package
-# 4) Save sanitized repro logs to 08_独立复现记录 and refresh the deliverable zip
+﻿# Clean-directory reproduction + same-voice video patch (Scheme 1) + UTF-8 log refresh + repack script
+# Run in the user's normal PowerShell outside sandbox.
 $ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+
 $Repo = "F:\警务遥感"
+$Git = "F:\ZCodeSkillTools\runtime\git\cmd\git.exe"
 $Py = "$Repo\.venv\Scripts\python.exe"
 $PkgDir = "$Repo\outputs\AI创新应用挑战赛_国赛提交包_v1.3.0"
 $OutZip = "$Repo\outputs\AI创新应用挑战赛_国赛提交包_v1.3.0.zip"
 $Clean = "$Repo\.tmp\clean_repro_v131"
 $SrcZip = "$PkgDir\04_源码\生态警务遥感预警与AI智能复核平台_源码_v1.3.0.zip"
+$ReproStage = "$Repo\.tmp\v131_docs\08_独立复现记录"
 
 function Run-Checked([string]$Label, [string[]]$ArgList) {
     Write-Host ">>> $Label"
@@ -20,10 +21,21 @@ function Run-Checked([string]$Label, [string[]]$ArgList) {
     if ($LASTEXITCODE -ne 0) { throw "$Label failed with exit code $LASTEXITCODE" }
 }
 
-Write-Host "=== [1/4] Build v1.3.0 package & clean source zip (current HEAD) ==="
+Write-Host "=== [1/5] Patch video p3/p4 (same Edge TTS voice) & refresh s6_2 + concat ==="
+Run-Checked "patch_hw_p3p4.py" @("$Repo\.tmp\v13_video\patch_hw_p3p4.py")
+
+Write-Host "=== [2/5] Refresh UTF-8 git_log snapshots (HEAD) ==="
+if (Test-Path $Git) {
+    $fixesDir = "$Repo\.tmp\v13_video\fixes"
+    New-Item -ItemType Directory -Force -Path $fixesDir | Out-Null
+    & $Git -C $Repo -c i18n.logOutputEncoding=utf-8 log -n 15 --oneline | Set-Content -Encoding utf8 "$fixesDir\git_log_oneline.txt"
+    & $Git -C $Repo -c i18n.logOutputEncoding=utf-8 log -n 15 --stat | Set-Content -Encoding utf8 "$fixesDir\git_log_stat.txt"
+}
+
+Write-Host "=== [3/5] Build initial source zip (current HEAD) ==="
 Run-Checked "build_chuanzhi_release (initial)" @("$Repo\scripts\build_chuanzhi_release.py")
 
-Write-Host "=== [2/4] Run clean unpacked reproducibility check ==="
+Write-Host "=== [4/5] Run clean unpacked reproducibility check ==="
 if (Test-Path $Clean) { Remove-Item -Recurse -Force $Clean }
 New-Item -ItemType Directory -Force -Path $Clean | Out-Null
 Expand-Archive -Path $SrcZip -DestinationPath $Clean -Force
@@ -38,11 +50,9 @@ try {
         Remove-Item "Env:POLICE_DEMO_PASSWORD_$r" -ErrorAction SilentlyContinue
     }
     New-Item -ItemType Directory -Force -Path ".tmp" | Out-Null
-    Write-Host ">>> pytest collect"
-    & $Py -m pytest tests --collect-only -q | Out-File -Encoding utf8 ".tmp\collect.log"
+    & $Py -m pytest tests --collect-only -q | Set-Content -Encoding utf8 ".tmp\collect.log"
     if ($LASTEXITCODE -ne 0) { throw "pytest collect failed with exit code $LASTEXITCODE" }
-    Write-Host ">>> pytest core AI modules"
-    & $Py -m pytest tests/test_eval_truth.py tests/test_eval_scoring.py tests/test_b_reasoning_gate.py tests/test_material_impact.py tests/test_review_counterfactual.py tests/test_mcp_and_legal.py -q | Out-File -Encoding utf8 ".tmp\core_ai.log"
+    & $Py -m pytest tests/test_eval_truth.py tests/test_eval_scoring.py tests/test_b_reasoning_gate.py tests/test_material_impact.py tests/test_review_counterfactual.py tests/test_mcp_and_legal.py -q | Set-Content -Encoding utf8 ".tmp\core_ai.log"
     if ($LASTEXITCODE -ne 0) { throw "pytest core AI modules failed with exit code $LASTEXITCODE" }
     Run-Checked "eval_ablation (clean dir)" @("tools\eval_ablation.py", "--inject-faults", "--out", ".tmp\ablation_clean.md")
     Run-Checked "review value eval (20 scenarios)" @("scripts\run_review_value_eval.py", "--batch-dir", ".tmp\value20")
@@ -52,43 +62,37 @@ try {
     Pop-Location
 }
 
-Write-Host "=== [3/4] Refresh staging and rebuild package with clean-dir outputs ==="
+Write-Host "=== [5/5] Stage sanitized logs BEFORE final 10-gate build ==="
 if (Test-Path "$AppDir\.tmp\ablation_clean.md") {
     Copy-Item -Force "$AppDir\.tmp\ablation_clean.md" "$Repo\.tmp\v13_video\eval\ablation_v13_report.md"
 }
-# Keep the per-module core log in 03 consistent with the clean-dir run (82 passed).
-$CoreLogText = (Get-Content -Raw -Encoding utf8 "$AppDir\.tmp\core_ai.log") -replace "C:\\Users\\[^\\/\s`"']+", "<user_home>"
-if (Test-Path "$Repo\.tmp\v13_video\eval") {
-    Set-Content -Path "$Repo\.tmp\v13_video\eval\core_modules.log" -Value $CoreLogText -Encoding utf8
-    foreach ($sub in @("value20", "replay")) {
-        $dstSub = "$Repo\.tmp\v13_video\eval\$sub"
-        if (Test-Path $dstSub) { Remove-Item -Recurse -Force $dstSub }
-        if (Test-Path "$AppDir\.tmp\$sub") { Copy-Item -Recurse -Force "$AppDir\.tmp\$sub" $dstSub }
-    }
-}
-Run-Checked "build_chuanzhi_release (final)" @("$Repo\scripts\build_chuanzhi_release.py")
-
-Write-Host "=== [4/4] Save sanitized repro logs into 08_独立复现记录 & refresh deliverable ZIP ==="
-$ReproDst = "$PkgDir\08_独立复现记录"
-foreach ($lf in @("collect.log", "core_ai.log")) {
-    $sp = "$AppDir\.tmp\$lf"
-    if (Test-Path $sp) {
-        $txt = (Get-Content -Raw -Encoding utf8 $sp) -replace [regex]::Escape($Clean), "<clean_repro>" -replace [regex]::Escape($Repo), "<repo>" -replace "C:\\Users\\[^\\/\s`"']+", "<user_home>"
-        Set-Content -Path "$ReproDst\$lf" -Value $txt -Encoding utf8
-    }
-}
-if (Test-Path $OutZip) { Remove-Item -Force $OutZip }
+New-Item -ItemType Directory -Force -Path $ReproStage | Out-Null
 & $Py -c @"
-import pathlib, zipfile
-pkg = pathlib.Path(r'$PkgDir')
-out = pathlib.Path(r'$OutZip')
-stored = {'.mp4','.zip','.png','.jpg','.jpeg','.webm','.pdf','.docx'}
-with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as zf:
-    for p in sorted(pkg.rglob('*')):
-        if p.is_file():
-            ct = zipfile.ZIP_STORED if p.suffix.lower() in stored else zipfile.ZIP_DEFLATED
-            zf.write(p, f'{pkg.name}/{p.relative_to(pkg).as_posix()}', compress_type=ct)
-print('UPDATED ZIP:', out, round(out.stat().st_size/1e6, 2), 'MB')
+import pathlib, re
+app = pathlib.Path(r'$AppDir\.tmp')
+stage = pathlib.Path(r'$ReproStage')
+eval_dir = pathlib.Path(r'$Repo\.tmp\v13_video\eval')
+def clean(s):
+    s = re.sub(r'(?i)[A-Z]:\\(?:警务遥感|璀﹀姟閬ユ劅)\\\.venv\\', '<venv>/', s)
+    s = re.sub(r'(?i)[A-Z]:\\[^\s\"\']*?(?:clean_repro_v131|警务遥感|璀﹀姟閬ユ劅)[^\s\"\']*?\\(?=(?:app|tests|scripts|tools)\\)', '<clean_repro>/', s)
+    s = re.sub(r'(?i)C:\\Users\\[^\\/\s\"\']+', '<user_home>', s)
+    s = s.replace(r'$Clean', '<clean_repro>').replace(r'$Repo', '<repo>')
+    return s
+for fn in ('collect.log', 'core_ai.log'):
+    sp = app / fn
+    if sp.is_file():
+        txt = clean(sp.read_text(encoding='utf-8-sig', errors='ignore'))
+        (stage / fn).write_text(txt, encoding='utf-8')
+        if fn == 'core_ai.log' and eval_dir.is_dir():
+            (eval_dir / 'core_modules.log').write_text(txt, encoding='utf-8')
 "@
-if ($LASTEXITCODE -ne 0) { throw "rezip failed with exit code $LASTEXITCODE" }
+if ($LASTEXITCODE -ne 0) { throw "log sanitization failed with exit code $LASTEXITCODE" }
+
+foreach ($sub in @("value20", "replay")) {
+    $dstSub = "$Repo\.tmp\v13_video\eval\$sub"
+    if (Test-Path $dstSub) { Remove-Item -Recurse -Force $dstSub }
+    if (Test-Path "$AppDir\.tmp\$sub") { Copy-Item -Recurse -Force "$AppDir\.tmp\$sub" $dstSub }
+}
+
+Run-Checked "build_chuanzhi_release (final, all 10 gates incl. 08 logs)" @("$Repo\scripts\build_chuanzhi_release.py")
 Write-Host "ALL DONE!"

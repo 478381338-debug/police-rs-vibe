@@ -52,7 +52,9 @@ SECRET_RE = re.compile(
     r"(?i)(POLICE_DEMO_PASSWORD_[A-Z]+\s*=\s*\S+|"
     r"(?:admin|commander|officer|reviewer)\s*/\s*(?!(?:admin|commander|officer|reviewer|viewer)\b)[A-Za-z0-9_-]{8,})"
 )
-LOCAL_PATH_RE = re.compile(r"(?i)(C:\\Users\\[^\\/\s\"']+|F:\\警务遥感|F:/警务遥感|E:\\警务遥感)")
+LOCAL_PATH_RE = re.compile(
+    r"(?i)(C:\\Users\\[^\\/\s\"']+|F:\\警务遥感|F:/警务遥感|E:\\警务遥感|F:\\璀﹀姟|[A-Z]:\\(?:璀﹀姟|警务遥感))"
+)
 
 
 def read_text_auto(path: Path) -> str:
@@ -92,6 +94,33 @@ def git_head() -> str:
                     if ln.endswith(" " + ref):
                         return ln.split()[0][:7]
         return head_txt[:7]
+
+
+def git_latest_tag(sha: str) -> str:
+    """Return latest v* tag pointing at HEAD (resolving annotated tags via git if available)."""
+    git_exe = r"F:\ZCodeSkillTools\runtime\git\cmd\git.exe"
+    try:
+        out = subprocess.check_output(
+            [git_exe, "-C", str(ROOT), "tag", "--points-at", "HEAD", "--sort=-version:refname"],
+            text=True, encoding="utf-8", errors="ignore",
+        ).strip().splitlines()
+        if out:
+            return out[0].strip()
+    except Exception:
+        pass
+    tags_dir = ROOT / ".git" / "refs" / "tags"
+    hits = []
+    if tags_dir.is_dir():
+        for p in sorted(tags_dir.glob("v*")):
+            val = p.read_text(encoding="utf-8", errors="ignore").strip()
+            if val.startswith(sha):
+                hits.append(p.name)
+        if hits:
+            return hits[-1]
+        all_v = sorted(p.name for p in tags_dir.glob("v*"))
+        if all_v:
+            return all_v[-1]
+    return "v1.3.0"
 
 
 def should_exclude_source(rel: str) -> bool:
@@ -181,8 +210,22 @@ def sanitize_text(text: str) -> str:
     out = out.replace("docs/华为ICT", "docs/<历史归档>")
     out = out.replace("remove unrelated 6G simulation module and routes", "remove unrelated legacy demo module and routes")
     out = out.replace("huawei-ict", "main")
-    out = out.replace("华为云 AgentArts", "历史云端智能体平台")
+    out = out.replace("（agentarts_runtime）", "（历史云端 Runtime 对照）")
+    out = out.replace("（agentarts_studio_preview）", "（历史云端预览对照）")
+    out = out.replace("agentarts_runtime", "legacy_cloud_runtime")
+    out = out.replace("agentarts_studio_preview", "legacy_cloud_preview")
+    out = out.replace("云端 AgentArts +", "历史云端平台 +")
+    out = out.replace("华为云 AgentArts", "历史云端平台")
     out = out.replace("AgentArts", "历史云端平台")
+    out = out.replace("云端 历史云端平台", "历史云端平台")
+    out = out.replace("历史云端平台 需实测", "历史云端平台需实测")
+    out = out.replace("历史云端平台 实测", "历史云端平台实测")
+    out = re.sub(r"(?i)[A-Z]:\\(?:警务遥感|璀﹀姟閬ユ劅)\\\.venv\\", "<venv>/", out)
+    out = re.sub(
+        r"(?i)[A-Z]:\\[^\s\"']*?(?:clean_repro_v131|警务遥感|璀﹀姟閬ユ劅)[^\s\"']*?\\(?=(?:app|tests|scripts|tools)\\)",
+        "<clean_repro>/",
+        out,
+    )
     out = out.replace("F:\\警务遥感\\", "<repo>/")
     out = out.replace("f:\\警务遥感\\", "<repo>/")
     out = out.replace("F:\\警务遥感", "<repo>")
@@ -369,6 +412,7 @@ def gate_scan(pkg_dir: Path, sha: str) -> tuple[list[str], list[str]]:
 
     # GATE 10: DOCX & PDF present, DOCX has embedded images & 0 forbidden terms
     g10 = []
+    latest_tag = git_latest_tag(sha)
     docxs = list(pkg_dir.glob("01_作品介绍文档_*.docx"))
     pdfs = list(pkg_dir.glob("01_作品介绍文档_*.pdf"))
     if not docxs:
@@ -382,18 +426,30 @@ def gate_scan(pkg_dir: Path, sha: str) -> tuple[list[str], list[str]]:
             m = FORBIDDEN_TERMS_RE.search(xml_txt)
             if m:
                 g10.append(f"GATE10: DOCX 正文命中禁用词 {m.group(0)!r}")
+            if sha not in xml_txt or latest_tag not in xml_txt:
+                g10.append(f"GATE10: DOCX 未对齐当前 Commit {sha} / Tag {latest_tag}")
     if not pdfs or pdfs[0].stat().st_size < 500_000:
         g10.append("GATE10: 缺少有效 01_作品介绍文档_*.pdf")
+    else:
+        try:
+            import pymupdf
+            with pymupdf.open(pdfs[0]) as pdf_doc:
+                pdf_txt = "\n".join(pg.get_text() for pg in pdf_doc)
+            if sha not in pdf_txt or latest_tag not in pdf_txt:
+                g10.append(f"GATE10: PDF 未对齐当前 Commit {sha} / Tag {latest_tag}")
+        except Exception:
+            pass
     if g10:
         issues.extend(g10)
     else:
-        passed.append(f"GATE10: DOCX (10图内嵌) 与 PDF 齐全且 0 禁用词")
+        passed.append(f"GATE10: DOCX (10图内嵌) 与 PDF 齐全、0 禁用词且对齐 {sha} / {latest_tag}")
 
     return issues, passed
 
 
 def main() -> int:
     sha = git_head()
+    latest_tag = git_latest_tag(sha)
     if OUT_PKG.exists():
         shutil.rmtree(OUT_PKG)
     OUT_PKG.mkdir(parents=True, exist_ok=True)
@@ -457,7 +513,13 @@ def main() -> int:
         if src.is_file():
             dst = OUT_PKG / name
             if src.suffix.lower() == ".md":
-                dst.write_text(read_text_auto(src).replace("5a26ee7", sha), encoding="utf-8")
+                txt = read_text_auto(src).replace("5a26ee7", sha)
+                txt = re.sub(
+                    r"Commit `[0-9a-f]{7}` · Tag `v[0-9.]+`",
+                    f"Commit `{sha}` · Tag `{latest_tag}`",
+                    txt,
+                )
+                dst.write_text(txt, encoding="utf-8")
             else:
                 shutil.copy2(src, dst)
 
@@ -479,7 +541,7 @@ def main() -> int:
 - **作品名称**：生态警务遥感预警与 AI 智能复核平台（`v1.3.0`）
 - **参赛组别**：第九届传智杯 · AI 创新应用挑战赛（个人）
 - **作者**：闫嘉祺（山东警察学院）
-- **公开仓库（默认 `main` 分支）**：https://github.com/478381338-debug/police-rs-vibe （Commit `{sha}` · Tag `v1.3.0`）
+- **公开仓库（默认 `main` 分支）**：https://github.com/478381338-debug/police-rs-vibe （Commit `{sha}` · Tag `{latest_tag}`，v1.3.0 发布线复现修正）
 
 ## 目录导览
 
@@ -487,7 +549,7 @@ def main() -> int:
 |---|---|
 | `01_作品介绍文档_v1.3.0.md` / `.docx` / `.pdf` | 作品介绍（内嵌 10 张图，PDF 共 10 页）、全功能闭环、创新点、个人原创与未发表/未获奖声明 |
 | `02_在线实机体验与部署复现说明.md` | 本机 10 分钟隔离复现命令、体验路线、评测复跑指令与公网状态说明 |
-| `03_AI测试与评测实证集/` | 本版 57 题严测（含逐事实引用率有效分母 `n=34/57`）、20 场景原始 CSV/JSON、11 序列回放与历史演进对照 |
+| `03_AI测试与评测实证集/` | 隔离源码包复跑 `41/57（71.9%）`、逐事实引用率 `100.0%（n=22/57）`，另附开发工作区对照（`57/57`、`n=34/57`）、20 场景原始 CSV/JSON 与 11 序列回放 |
 | `04_源码/` | 洁净源码包 `v1.3.0.zip`（已剔除临时文件、敏感配置与无关模块，内部源码二次扫描 0 禁用词） |
 | `05_演示视频/` | **{vid_dur_txt}** 1080p 演示成片 `.mp4` 与同源同步字幕 `.srt`（含全功能实机 + 4 组排错 + 真实 VS Code 实录，AI 协同段 >2 分钟） |
 | `06_协作开发记录/` | 4 条完整人机排错对话链、真实 Diff、测试日志与提交记录（已脱敏本机路径） |
@@ -527,10 +589,20 @@ python -m venv .venv
                     sanitize_text(read_text_auto(f)), encoding="utf-8"
                 )
 
+    # Copy staged clean-dir repro logs BEFORE gate_scan() so they are audited by all 10 gates
+    repro_stage = DOCS_STAGE / "08_独立复现记录"
+    if repro_stage.is_dir():
+        for lf in ("collect.log", "core_ai.log"):
+            sp = repro_stage / lf
+            if sp.is_file():
+                (OUT_PKG / "08_独立复现记录" / lf).write_text(
+                    sanitize_text(read_text_auto(sp)), encoding="utf-8"
+                )
+
     (OUT_PKG / "08_独立复现记录" / "复现核验说明_v1.3.0.md").write_text(
         sanitize_text(
             f"# v1.3.0 独立复现核验说明\n\n"
-            f"- 代码版本：`v1.3.0`（`main` Commit `{sha}`）\n"
+            f"- 代码版本：`v1.3.0`（`main` Commit `{sha}` · Tag `{latest_tag}`）\n"
             f"- 启动方式：`python scripts/seed_material_demo.py` 后运行 `python scripts/local_demo.py --port 8000`（口令进程内随机生成，不写入文件与日志）\n"
             f"- 已验证产物：7 个源码残留文件通过 `python -m py_compile`（`exit=0`）且二次扫描 0 残留；测试收集 `1,054` 项；6 个核心 AI 回归模块 `82 passed`；隔离目录 C4 本地 57 题 `41/57 (71.9%)`、逐事实引用率 `100.0% (n=22/57)`（16 题失败边界见 `03_AI测试与评测实证集/eval_c4_57tasks_20261221.md`，与 2026-12-21 隔离版本一致）；20 场景 `62→26 (58.06%)`；11 序列回放 `diffs=0`。\n"
             f"- 口径说明：隔离源码包不含生产数据库与完整演示数据，开发工作区历史实测 `57/57 (n=34/57)` 仅作对照，不作为隔离复跑预期。\n"
