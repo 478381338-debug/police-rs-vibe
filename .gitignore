@@ -50,6 +50,18 @@ data/*
 !data/river_whitelist/
 !data/river_whitelist/*.md
 !data/river_whitelist/*.geojson
+# 静态河道中心线（OSM/ODbL 署名）与运行资源清单需随干净检出可得
+!data/yantai_rs/
+data/yantai_rs/*
+!data/yantai_rs/rivers_static.json
+!data/eval_fixtures/
+data/eval_fixtures/*
+!data/eval_fixtures/extra_runtime_manifest.json
+!data/eval_fixtures/minimal_eval_manifest.json
+!data/eval_fixtures/p07_terrain_manifest.json
+!data/eval_fixtures/eval_seed_events.json
+!data/eval_fixtures/02_更正回放输入.json
+!data/eval_fixtures/03_仅供评分_禁止入模.json
 docs/video/
 docs/ai-collaboration/raw/
 ppt/

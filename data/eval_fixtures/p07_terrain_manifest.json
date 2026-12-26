@@ -1,0 +1,568 @@
+{
+  "schema": "terrain_distribution_manifest_v1",
+  "aoi_ids": [
+    "p07",
+    "p01",
+    "dagujia"
+  ],
+  "active_version": "v20261210_02",
+  "previous_version": "v20261210_01",
+  "license_note": "Copernicus DEM GLO-30 (ESA/Airbus) & Sentinel-2 L2A (ESA Copernicus, 2023-2026); open data with attribution.",
+  "file_count": 79,
+  "total_bytes": 17917317,
+  "files": [
+    {
+      "path": "data/yantai_rs/terrain/p07/current.json",
+      "bytes": 200,
+      "sha256": "6ec2adeaa3def22d530d0c4c05728258a548270c618f757c285ef23a6d17019b",
+      "version": "pointer",
+      "role": "p07:pointer"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/dsm_utm30.cog.tif",
+      "bytes": 93894,
+      "sha256": "671bc856799bf99d4832d59ded5d6a569c166dc9cce9987bf07c346b7bc31da0",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/dsm_utm30.f32",
+      "bytes": 140576,
+      "sha256": "5ed19a04a289d9911e2fb0a969b7d8f77c3b315aef5403fc89811f54d59022ce",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/manifest.json",
+      "bytes": 6034,
+      "sha256": "a4c549591cfbdff09ca4301ca19c1b3e06c9878c7ab4c8f9fc65b48c3bce881e",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/patches_utm.geojson",
+      "bytes": 174988,
+      "sha256": "6a9c32233e4e6d25ff73b0ba3f69ab80f9e88b61c7e1f8154a5cd2a2b77844ec",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/qc_report.json",
+      "bytes": 21053,
+      "sha256": "51cc86e24155cbbb049e9536dd72e6ca87db7cc2902f68b03ed293e0803fad29",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/rgb_20231102.cog.tif",
+      "bytes": 919933,
+      "sha256": "65f3f6088c0ce990cbef3d8f134c18094be15c535fc58078db6971413317f5ac",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/rgb_20231102.png",
+      "bytes": 812434,
+      "sha256": "8fbc9eaa61d39b507e0d6a9091d3e5f33f01903165743eadad4428c5f0371cf5",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/rgb_20231102.webp",
+      "bytes": 136380,
+      "sha256": "ee13d5155d31f7358ed516cb96d53fa3fd1206d5bf922141ac246d596081b703",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/rgb_20251121.cog.tif",
+      "bytes": 913997,
+      "sha256": "fa978dc6b197cc31e50d9b1e396eab0da12609d6b72980b796825d3bc6df9987",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/rgb_20251121.png",
+      "bytes": 806054,
+      "sha256": "6535cff004a0471bc99b12df4e4ab0f4fbcc24a05ec76f949d80f53b5a9999fb",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/rgb_20251121.webp",
+      "bytes": 133180,
+      "sha256": "1dfef35bdc2795316c9067313e9d8cf872382a8aace3eeaaf91d66888b1c66eb",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/rgb_20261111.cog.tif",
+      "bytes": 924548,
+      "sha256": "d15bab7585fc3aac2326d5615affa992bcd385ad6ee475a3ac57ca9dc026e7d0",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/rgb_20261111.png",
+      "bytes": 820708,
+      "sha256": "faec8bdd5ff230d82d8dff9319a269088d0a539a85d5c9ec1bb9bd6f0920cd13",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/rgb_20261111.webp",
+      "bytes": 144528,
+      "sha256": "0d3c830e06e2d6fb70096bfd5c0b3564bdece61eb650f9762385213c4c37c17d",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/scl_20231102.cog.tif",
+      "bytes": 10062,
+      "sha256": "cce717c3043e37c4affaa1cdd0c80854c76c0e83315b11cb8197cc1606e8256b",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/scl_20251121.cog.tif",
+      "bytes": 5430,
+      "sha256": "d00466905b83023aeffb15a566309b42abbc3864f824da45ba1025e04390426d",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/scl_20261111.cog.tif",
+      "bytes": 8974,
+      "sha256": "5cec01b5543d2faa6c44f017423a2fc4bf32b16045bc098f569389bf9b9423c3",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/valid_mask_20231102.tif",
+      "bytes": 3460,
+      "sha256": "6a5e3ae967e8a608bd0513c4d424679dfac630aae6d7606dc9574b8dc76192ce",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/valid_mask_20251121.tif",
+      "bytes": 3518,
+      "sha256": "26b42c571fd39c8245531335304a504901feff26c484ce16666258558c0764c4",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_02/valid_mask_20261111.tif",
+      "bytes": 4752,
+      "sha256": "bea952ea394edfad8c65ddf4635db405c01185b4ccfd67ea4c86a81dc445b885",
+      "version": "v20261210_02",
+      "role": "p07:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/dsm_utm30.cog.tif",
+      "bytes": 93894,
+      "sha256": "671bc856799bf99d4832d59ded5d6a569c166dc9cce9987bf07c346b7bc31da0",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/dsm_utm30.f32",
+      "bytes": 140576,
+      "sha256": "5ed19a04a289d9911e2fb0a969b7d8f77c3b315aef5403fc89811f54d59022ce",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/manifest.json",
+      "bytes": 6034,
+      "sha256": "2b5b477cf45e6335e85298d930fdfb312f7767a1315cd46b12017300ac3b79ee",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/patches_utm.geojson",
+      "bytes": 174988,
+      "sha256": "6a9c32233e4e6d25ff73b0ba3f69ab80f9e88b61c7e1f8154a5cd2a2b77844ec",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/qc_report.json",
+      "bytes": 21052,
+      "sha256": "347714bdbbc547037b21b4a69327883ef307e99d07f6267057bc2728f77bd6a0",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/rgb_20231102.cog.tif",
+      "bytes": 919933,
+      "sha256": "65f3f6088c0ce990cbef3d8f134c18094be15c535fc58078db6971413317f5ac",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/rgb_20231102.png",
+      "bytes": 812434,
+      "sha256": "8fbc9eaa61d39b507e0d6a9091d3e5f33f01903165743eadad4428c5f0371cf5",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/rgb_20231102.webp",
+      "bytes": 136380,
+      "sha256": "ee13d5155d31f7358ed516cb96d53fa3fd1206d5bf922141ac246d596081b703",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/rgb_20251121.cog.tif",
+      "bytes": 913997,
+      "sha256": "fa978dc6b197cc31e50d9b1e396eab0da12609d6b72980b796825d3bc6df9987",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/rgb_20251121.png",
+      "bytes": 806054,
+      "sha256": "6535cff004a0471bc99b12df4e4ab0f4fbcc24a05ec76f949d80f53b5a9999fb",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/rgb_20251121.webp",
+      "bytes": 133180,
+      "sha256": "1dfef35bdc2795316c9067313e9d8cf872382a8aace3eeaaf91d66888b1c66eb",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/rgb_20261111.cog.tif",
+      "bytes": 924548,
+      "sha256": "d15bab7585fc3aac2326d5615affa992bcd385ad6ee475a3ac57ca9dc026e7d0",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/rgb_20261111.png",
+      "bytes": 820708,
+      "sha256": "faec8bdd5ff230d82d8dff9319a269088d0a539a85d5c9ec1bb9bd6f0920cd13",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/rgb_20261111.webp",
+      "bytes": 144528,
+      "sha256": "0d3c830e06e2d6fb70096bfd5c0b3564bdece61eb650f9762385213c4c37c17d",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/scl_20231102.cog.tif",
+      "bytes": 10062,
+      "sha256": "cce717c3043e37c4affaa1cdd0c80854c76c0e83315b11cb8197cc1606e8256b",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/scl_20251121.cog.tif",
+      "bytes": 5430,
+      "sha256": "d00466905b83023aeffb15a566309b42abbc3864f824da45ba1025e04390426d",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/scl_20261111.cog.tif",
+      "bytes": 8974,
+      "sha256": "5cec01b5543d2faa6c44f017423a2fc4bf32b16045bc098f569389bf9b9423c3",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/valid_mask_20231102.tif",
+      "bytes": 3460,
+      "sha256": "6a5e3ae967e8a608bd0513c4d424679dfac630aae6d7606dc9574b8dc76192ce",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/valid_mask_20251121.tif",
+      "bytes": 3518,
+      "sha256": "26b42c571fd39c8245531335304a504901feff26c484ce16666258558c0764c4",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p07/v20261210_01/valid_mask_20261111.tif",
+      "bytes": 4752,
+      "sha256": "bea952ea394edfad8c65ddf4635db405c01185b4ccfd67ea4c86a81dc445b885",
+      "version": "v20261210_01",
+      "role": "p07:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/current.json",
+      "bytes": 200,
+      "sha256": "ed1e38f2919a3526b94853255c1f8f276791d5ad09cb1394629e5b1cda3f260a",
+      "version": "pointer",
+      "role": "p01:pointer"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/dsm_utm30.cog.tif",
+      "bytes": 67676,
+      "sha256": "c52b0e879b0bfce1f07d9b89ff44eb0814b2ff834755b3a81dbf569146cf9064",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/dsm_utm30.f32",
+      "bytes": 94248,
+      "sha256": "9dd3e52aa00aeefda54859ba510c92526090ef993b2d64dc5150589299989215",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/manifest.json",
+      "bytes": 5071,
+      "sha256": "a5c39bcad43157231e600891e7e401ee28f44a51f10d6a34699c03a71721d6a2",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/patches_utm.geojson",
+      "bytes": 54,
+      "sha256": "c3311fccb903ee2126af2cf493ed98daa5daa7b7962f5344a25e397e46cbd3c4",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/qc_report.json",
+      "bytes": 16031,
+      "sha256": "29502b37dd9f6f84e1c5f3f1ded2ccd7c76abd17385f9a426c4e4a3a70b88d6e",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/rgb_20251121.cog.tif",
+      "bytes": 613192,
+      "sha256": "ae3e34ade1539d26fa6cf73251ad7d47f66a40d7614a626ac772fa5e3cab9f9b",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/rgb_20251121.png",
+      "bytes": 525481,
+      "sha256": "9f9d8e35c0aec7ccd5315b47c3a018d53b1bcc71f98e348bef3934cffe5862c1",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/rgb_20251121.webp",
+      "bytes": 80668,
+      "sha256": "fc76bc8b150915eb2cf35253cb3292da1c005cc23a18f75a75ebfa306aeaf3fe",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/rgb_20261111.cog.tif",
+      "bytes": 611696,
+      "sha256": "4de422ef6bdd26050099a2fab92c693e5de806712669cc0c99ec91a20434992b",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/rgb_20261111.png",
+      "bytes": 526841,
+      "sha256": "cec86f20c145493be3e836996efa9eae14c81e9b3863f46bdab0d7914a27f310",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/rgb_20261111.webp",
+      "bytes": 81406,
+      "sha256": "3ba84ddd7ab6f715130c95593f0c1d4c8796ec2c616cb3900f90df0ed65c1c01",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/scl_20251121.cog.tif",
+      "bytes": 5128,
+      "sha256": "b6b9042f8e607b327c9c1c60412e49f14d78000fe42057bd095d963c68718a64",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/scl_20261111.cog.tif",
+      "bytes": 6420,
+      "sha256": "0fea4e56a39d8b30c0d0429e0bba2cc119982416bdb1e3931b50b7a6d1df48af",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/valid_mask_20251121.tif",
+      "bytes": 2334,
+      "sha256": "e1cb82cedc9ced2783006039d4720bc9e6271a864266b903819ec00c2bd3cd00",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_03/valid_mask_20261111.tif",
+      "bytes": 2518,
+      "sha256": "a95ab5ddf9ee9c74ac31e5445fbd10af7abe031e8bf28bdbd912b30921b53d4a",
+      "version": "v20261210_03",
+      "role": "p01:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/dsm_utm30.cog.tif",
+      "bytes": 67676,
+      "sha256": "c52b0e879b0bfce1f07d9b89ff44eb0814b2ff834755b3a81dbf569146cf9064",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/dsm_utm30.f32",
+      "bytes": 94248,
+      "sha256": "9dd3e52aa00aeefda54859ba510c92526090ef993b2d64dc5150589299989215",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/manifest.json",
+      "bytes": 5071,
+      "sha256": "1c9b65c8c7f30fbb2e19abd0e3bc580418fa7fcbc2544cb5ccd91d92d93b7d4d",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/patches_utm.geojson",
+      "bytes": 54,
+      "sha256": "c3311fccb903ee2126af2cf493ed98daa5daa7b7962f5344a25e397e46cbd3c4",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/qc_report.json",
+      "bytes": 16031,
+      "sha256": "cb625c22683c805278687e2a0a4a98fbcdc2550995250ebe3462c0cecfd71d24",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/rgb_20251121.cog.tif",
+      "bytes": 613192,
+      "sha256": "ae3e34ade1539d26fa6cf73251ad7d47f66a40d7614a626ac772fa5e3cab9f9b",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/rgb_20251121.png",
+      "bytes": 525481,
+      "sha256": "9f9d8e35c0aec7ccd5315b47c3a018d53b1bcc71f98e348bef3934cffe5862c1",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/rgb_20251121.webp",
+      "bytes": 80668,
+      "sha256": "fc76bc8b150915eb2cf35253cb3292da1c005cc23a18f75a75ebfa306aeaf3fe",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/rgb_20261111.cog.tif",
+      "bytes": 611696,
+      "sha256": "4de422ef6bdd26050099a2fab92c693e5de806712669cc0c99ec91a20434992b",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/rgb_20261111.png",
+      "bytes": 526841,
+      "sha256": "cec86f20c145493be3e836996efa9eae14c81e9b3863f46bdab0d7914a27f310",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/rgb_20261111.webp",
+      "bytes": 81406,
+      "sha256": "3ba84ddd7ab6f715130c95593f0c1d4c8796ec2c616cb3900f90df0ed65c1c01",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/scl_20251121.cog.tif",
+      "bytes": 5128,
+      "sha256": "b6b9042f8e607b327c9c1c60412e49f14d78000fe42057bd095d963c68718a64",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/scl_20261111.cog.tif",
+      "bytes": 6420,
+      "sha256": "0fea4e56a39d8b30c0d0429e0bba2cc119982416bdb1e3931b50b7a6d1df48af",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/valid_mask_20251121.tif",
+      "bytes": 2334,
+      "sha256": "e1cb82cedc9ced2783006039d4720bc9e6271a864266b903819ec00c2bd3cd00",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/p01/v20261210_02/valid_mask_20261111.tif",
+      "bytes": 2518,
+      "sha256": "a95ab5ddf9ee9c74ac31e5445fbd10af7abe031e8bf28bdbd912b30921b53d4a",
+      "version": "v20261210_02",
+      "role": "p01:previous"
+    },
+    {
+      "path": "data/yantai_rs/terrain/dagujia/current.json",
+      "bytes": 198,
+      "sha256": "0c598b5d76e6212f01c6fd6c3c8f6d28ea42b9a4a0eff959479e7e3a74a6a909",
+      "version": "pointer",
+      "role": "dagujia:pointer"
+    },
+    {
+      "path": "data/yantai_rs/terrain/dagujia/v20261210_01/dsm_utm30.cog.tif",
+      "bytes": 189534,
+      "sha256": "c7ca6e532bca15d566350d6fcb1560f48c8321a09fc1386f75dd09feeb4dcf15",
+      "version": "v20261210_01",
+      "role": "dagujia:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/dagujia/v20261210_01/dsm_utm30.f32",
+      "bytes": 262128,
+      "sha256": "37f02b3d69c8442bc7b9d85f728f3a30a634fdc004341b45161f487db5a94865",
+      "version": "v20261210_01",
+      "role": "dagujia:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/dagujia/v20261210_01/manifest.json",
+      "bytes": 3045,
+      "sha256": "12c3726b248391aa3190726ce3d97049784c868023746c218c5dc023d9d540f0",
+      "version": "v20261210_01",
+      "role": "dagujia:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/dagujia/v20261210_01/patches_utm.geojson",
+      "bytes": 54,
+      "sha256": "c3311fccb903ee2126af2cf493ed98daa5daa7b7962f5344a25e397e46cbd3c4",
+      "version": "v20261210_01",
+      "role": "dagujia:active"
+    },
+    {
+      "path": "data/yantai_rs/terrain/dagujia/v20261210_01/qc_report.json",
+      "bytes": 7457,
+      "sha256": "765788ea6cf027bd05bfb6df10cb3924011c83f4f23b3fef6c9d6db995da43e7",
+      "version": "v20261210_01",
+      "role": "dagujia:active"
+    },
+    {
+      "path": "data/yantai_rs/qc/p07_gcp_20.json",
+      "bytes": 7968,
+      "sha256": "01891a20505923b8975bdc54af22cb4b57d0ab9c84a053734b30f327ee7c510d",
+      "version": "qc",
+      "role": "p07:gcp20"
+    }
+  ]
+}

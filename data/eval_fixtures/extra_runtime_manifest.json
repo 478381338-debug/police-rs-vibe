@@ -1,0 +1,153 @@
+{
+  "schema": "extra_runtime_manifest_v1",
+  "note": "显式列出替代历史 v1.2.1 ZIP 兜底所需的公开评测题集、样区底图、报告与技能说明，零历史 ZIP 依赖。",
+  "file_count": 29,
+  "total_bytes": 2584727,
+  "files": [
+    {
+      "path": "data/yantai_rs/catalog.json",
+      "bytes": 2507,
+      "sha256": "e00a6ca5ff23d5fb2f63330cae5d3c792a29e73fb678436db39fc3e909074888"
+    },
+    {
+      "path": "data/yantai_rs/p07_2023b/after.png",
+      "bytes": 662758,
+      "sha256": "47a2ebf32ab1671a4cc90c79a948739aee9df2894f79863703164d1a42d7727c"
+    },
+    {
+      "path": "data/yantai_rs/p07_2023b/before.png",
+      "bytes": 651400,
+      "sha256": "3992ff3392dcd2deceec1d1209d66c6adb7ff2709652345916ae2bb65256f75a"
+    },
+    {
+      "path": "data/yantai_rs/p07_2023b/diff_bsi.png",
+      "bytes": 226172,
+      "sha256": "a9483354d3c594fcf42e0ab9dab576c28c62ff5f6bd245df965f0386b73d7665"
+    },
+    {
+      "path": "data/yantai_rs/p07_2023b/overlay.png",
+      "bytes": 666320,
+      "sha256": "a2bb690ffe2b2ac1ff33b09e72ec75b114a817769a285579f3993a45a150eb1e"
+    },
+    {
+      "path": "data/yantai_rs/p07_2023b/patches.geojson",
+      "bytes": 142542,
+      "sha256": "7c51a5d37eb2faa27de4636cfae3d7b9b88f20dfd3d9b6f79fe17c0f35093a46"
+    },
+    {
+      "path": "data/yantai_rs/p07_2023b/summary.json",
+      "bytes": 92452,
+      "sha256": "769c1d338e070b207d81b363134ca698037557b57d76d272ebc097cb9a5da4fe"
+    },
+    {
+      "path": "data/yantai_rs/rivers_static.json",
+      "bytes": 10707,
+      "sha256": "5237a64bf22e6133222373a1830003fbe0531364a38ad7e7da29e9d66890ca89"
+    },
+    {
+      "path": "data/yantai_rs/summary.json",
+      "bytes": 768,
+      "sha256": "cc888e5e00ce17a406dcc86abd633032e902a3d1b32f4230e37c703954409ca4"
+    },
+    {
+      "path": "data/yantai_stage2/2025-01-10/report_seasons/report.json",
+      "bytes": 20191,
+      "sha256": "6f54b69da248f66c0ced47990450c1787a9596705fce9994f65546d863d25643"
+    },
+    {
+      "path": "data/yantai_stage2/2025-07-24/report_seasons/report.json",
+      "bytes": 19188,
+      "sha256": "684cc11e7b6a0ff109d8ba0c40a5f6a036ffefc19192569e939faf0b98a5c88a"
+    },
+    {
+      "path": "data/yantai_stage2/_annual_recall_track3/report.json",
+      "bytes": 2813,
+      "sha256": "3e13c39378759f33bbdf595348955555b53655dcabf429eed37ad75acaf2d967"
+    },
+    {
+      "path": "data/yantai_stage2/_annual_recall_track3_v2/report.json",
+      "bytes": 3007,
+      "sha256": "5c8c33e05c05d5cb5eb00f513adb2a1fa64cd3bddc2297164fe5a800d37ed13a"
+    },
+    {
+      "path": "data/yantai_stage2/_dev_20250520/recall_same/report.json",
+      "bytes": 1972,
+      "sha256": "b12ad02bd64dc13f833ecabd991a21ae2ce599ed058d849d1e9b3c77d369b24f"
+    },
+    {
+      "path": "data/yantai_stage2/_verify_harmonic_new/recall/report.json",
+      "bytes": 1773,
+      "sha256": "7f3ff722b83c68e94c5c26cc3c5d41c1863d9a974b7f72065d3292abdb7d764d"
+    },
+    {
+      "path": "data/yantai_stage2/_verify_mb_low/recall/report.json",
+      "bytes": 1766,
+      "sha256": "a3536f6b4ea0ac99f42da670738269c009b5a3de42fa0591f2805310eb7658f3"
+    },
+    {
+      "path": "data/yantai_stage2/annual_recall_20261207/report.json",
+      "bytes": 3462,
+      "sha256": "2865055df197ddc01992e880e3f1e8f25327146d63ada26082eccd00c5201d7e"
+    },
+    {
+      "path": "data/yantai_stage2/dev_v2_20250520/2025-05-20/report_bd/report.json",
+      "bytes": 10424,
+      "sha256": "7d992ed9871b5a4b8d0f841c05353412c540e3d27d7df5182b13951fc38b0286"
+    },
+    {
+      "path": "data/yantai_stage2/trackA_recall/report.json",
+      "bytes": 1465,
+      "sha256": "319b1f1c6f511153623ff5a6ae290cfc512d43ab50ff5138adbe1e7342aadebc"
+    },
+    {
+      "path": "docs/比赛方案/skills/README.md",
+      "bytes": 2126,
+      "sha256": "87b70f82dd8e08278c2b5c22f3e68f1d59b70f84393ca816a090d628f2c7c112"
+    },
+    {
+      "path": "docs/比赛方案/skills/skill-change-detection/SKILL.md",
+      "bytes": 4320,
+      "sha256": "3c557c45c59f4fe62e6d36d8bde752b3433a4900d52a1200b35acac2c6757a61"
+    },
+    {
+      "path": "docs/比赛方案/skills/skill-counter-evidence/SKILL.md",
+      "bytes": 2454,
+      "sha256": "8472f6b469225b22ea7787808a53abf5d7d12fc30a9f19208300dfa8ce2699e0"
+    },
+    {
+      "path": "docs/比赛方案/skills/skill-disturbance-triage/SKILL.md",
+      "bytes": 2991,
+      "sha256": "1da71dcba29fa669eddc81a90d81611f7727b46dd04186e84d828f72b4920f27"
+    },
+    {
+      "path": "docs/比赛方案/skills/skill-field-dispatch/SKILL.md",
+      "bytes": 2334,
+      "sha256": "e1f1445d46efc4c55d078e8cbafe044330793585abea7d57e6ff9f2960c3f65f"
+    },
+    {
+      "path": "docs/比赛方案/skills/skill-legal-gap-check/SKILL.md",
+      "bytes": 2428,
+      "sha256": "e1293b0e690ec3ab48ec4e5db2cfa84648b072bce05a86f2983ec0d268b22a11"
+    },
+    {
+      "path": "docs/比赛方案/skills/skill-review-plan/SKILL.md",
+      "bytes": 1836,
+      "sha256": "520439b7e154aeb5e384a409fd142f355428cbcbb665a647f4bff48902751f69"
+    },
+    {
+      "path": "docs/比赛方案/评测/agent_eval_tasks_v2.json",
+      "bytes": 16034,
+      "sha256": "6bc6b074544a4576bb8b1e5c98b288645e9c57536b01fc705deaf5e6e2aa704b"
+    },
+    {
+      "path": "docs/比赛方案/评测/agent_eval_tasks_v3.json",
+      "bytes": 25925,
+      "sha256": "5d3d82292681829226fdad3836f1867375544b28fc586afd13e409eb99c41fde"
+    },
+    {
+      "path": "docs/比赛方案/评测/agent_redteam_tasks.json",
+      "bytes": 2592,
+      "sha256": "641fc32520103e3616c39417e30618ecc33d9186102742a637b990b6c13995cf"
+    }
+  ]
+}

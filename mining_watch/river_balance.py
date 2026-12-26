@@ -213,28 +213,37 @@ def compute_water_balance(
 
     jrc_perm = (jrc_occ >= 90.0) if (jrc_occ is not None and np.isfinite(jrc_occ).any()) else np.zeros((H, W), dtype=bool)
 
-    # 决定运行模式（双源优先；光学云遮严重但 SAR 覆盖好时切 SAR 补盲；无 SAR 时切纯光学）
+    # 决定运行模式（双源交集>=30%优先；交集不足时回退到覆盖率更高的单源，避免丢弃有效观测）
+    mode_fallback_reason = None
     if dual_ratio >= 0.30:
         source_mode = "dual_s1_s2"
         valid = dual_valid
-    elif opt_ratio >= 0.30 and s1_ratio < 0.30:
-        source_mode = "optical_only"
-        valid = opt_valid
-    elif s1_ratio >= 0.30 and opt_ratio < 0.30:
-        source_mode = "sar_only"
-        valid = s1_valid
-    elif dual_ratio > 0:
-        source_mode = "dual_s1_s2"
-        valid = dual_valid
-    elif opt_ratio > 0:
-        source_mode = "optical_only"
-        valid = opt_valid
-    elif s1_ratio > 0:
-        source_mode = "sar_only"
-        valid = s1_valid
+    elif opt_ratio >= 0.30 or s1_ratio >= 0.30:
+        if opt_ratio >= s1_ratio:
+            source_mode = "optical_only"
+            valid = opt_valid
+            mode_fallback_reason = "low_dual_overlap_use_optical" if dual_ratio > 0 else "no_sar_coverage"
+        else:
+            source_mode = "sar_only"
+            valid = s1_valid
+            mode_fallback_reason = "low_dual_overlap_use_sar" if dual_ratio > 0 else "no_optical_coverage"
+    elif max(dual_ratio, opt_ratio, s1_ratio) > 0:
+        if opt_ratio >= s1_ratio and opt_ratio >= dual_ratio:
+            source_mode = "optical_only"
+            valid = opt_valid
+            mode_fallback_reason = "degraded_sparse_optical"
+        elif s1_ratio >= opt_ratio and s1_ratio >= dual_ratio:
+            source_mode = "sar_only"
+            valid = s1_valid
+            mode_fallback_reason = "degraded_sparse_sar"
+        else:
+            source_mode = "dual_s1_s2"
+            valid = dual_valid
+            mode_fallback_reason = "degraded_sparse_dual"
     else:
         source_mode = "no_data"
         valid = np.zeros((H, W), dtype=bool)
+        mode_fallback_reason = "no_valid_pixels"
 
     unknown = cm & ~valid
     dndvi_arr = dndvi if dndvi is not None else np.zeros((H, W), dtype=np.float32)
@@ -243,6 +252,7 @@ def compute_water_balance(
     tau_vv = None
     w_pre = np.zeros((H, W), dtype=bool)
     w_post = np.zeros((H, W), dtype=bool)
+    conflict_mask = np.zeros((H, W), dtype=bool)
 
     if source_mode == "dual_s1_s2":
         vv_pre_f = lee_filter(vv_pre, valid, k=5)
@@ -255,9 +265,14 @@ def compute_water_balance(
         if ndwi_pre is not None:
             opt_pre_water |= (ndwi_pre > 0.08)
         w_pre = valid & (jrc_perm | ((vv_pre_f < tau_vv) & opt_pre_water) | (opt_pre_water & (mndwi_pre > 0.18 if mndwi_pre is not None else False)))
+        sar_post_water = vv_post_f < tau_vv
+        opt_post_nonwater = mndwi_post < -0.10
+        opt_post_strong_water = mndwi_post > 0.15
+        sar_post_dry = vv_post_f >= (tau_vv + 2.5)
+        conflict_mask = valid & ((sar_post_water & opt_post_nonwater) | (opt_post_strong_water & sar_post_dry))
         w_post = valid & (
             ((vv_post_f < tau_vv) & (mndwi_post > -0.02))
-            | ((mndwi_post > 0.15) & (vv_post_f < tau_vv + 2.5))
+            | (opt_post_strong_water & (vv_post_f < tau_vv + 2.5))
         ) & (dndvi_ok < 0.12)
     elif source_mode == "optical_only":
         opt_pre_water = np.zeros((H, W), dtype=bool)
@@ -320,9 +335,15 @@ def compute_water_balance(
     a_net_km2 = a_post_km2 - a_pre_km2
     valid_ratio = round(float(valid.sum()) / max(corridor_px, 1), 4)
     obs_status = "valid" if valid_ratio >= 0.80 else ("degraded" if valid_ratio >= 0.30 else "gap")
+    conflict_px = int(conflict_mask.sum())
+    conflict_ratio = round(float(conflict_px) / max(int(valid.sum()), 1), 4)
+    has_source_conflict = conflict_px >= max(4, mmu_px // 2) and conflict_ratio >= 0.01
+    review_stop_recommended = (obs_status == "gap") or has_source_conflict
 
     stats = {
         "source_mode": source_mode,
+        "mode_fallback_reason": mode_fallback_reason,
+        "dual_overlap_ratio": round(dual_ratio, 4),
         "observation_status": obs_status,
         "valid_ratio": valid_ratio,
         "corridor_km2": round(a_corridor_km2, 4),
@@ -335,6 +356,11 @@ def compute_water_balance(
         "A_net_km2": round(a_net_km2, 4),
         "isolated_pit_water_ha": round(int(isolated_new.sum()) * px_ha, 3),
         "scour_ha": round(int(scour_mask.sum()) * px_ha, 3),
+        "conflict_px": conflict_px,
+        "conflict_ratio": conflict_ratio,
+        "conflict_ha": round(conflict_px * px_ha, 3),
+        "has_source_conflict": has_source_conflict,
+        "review_stop_recommended": review_stop_recommended,
         "tau_vv_db": round(tau_vv, 2) if tau_vv is not None else None,
         **width_info,
     }
