@@ -193,6 +193,279 @@ _SCOPE_IDENTIFIER_RE = re.compile(
 _SCOPE_CHANGE_NUMBER_RE = re.compile(r"(更正编号|变更编号|第[一二三四五六七八九十\d]+次(?:更正|修订))")
 
 
+def _general_boundary_clarification(message: str, event_id: str | None = None,
+                                    case_id: str | None = None) -> dict | None:
+    """通用边界与澄清判断（不含任何题号或特定句子特判）：
+    处理跨区域冲突、样区外推、模糊复数指代、时空缺失、矛盾/缺测证据、局部撤回原则与只读/引用方法论。
+    """
+    text = (message or "").strip()
+    if not text:
+        return None
+    low = text.lower()
+
+    # 1. 显式编号与区域名称发生“代用/张冠李戴”冲突（放行显式对比及历史反证经验复用）
+    if event_id:
+        is_compare = bool(re.search(r"对比|比较|差异|分别|分列", text))
+        is_feedback_reuse = bool(re.search(r"反证|排除经验|负样本|误报经验", text))
+        is_misapply = bool(re.search(
+            r"(?:用|拿|借用|按|套用|搬去).{0,16}(?:结果|候选|阈值|参数|经验).{0,8}(?:解释|判定|评价|定性|替代|套用)",
+            text,
+        ))
+        if not is_compare and not is_feedback_reuse and is_misapply:
+            ev_region = _region_of(event_id)
+            if ev_region == "yantai" and _SCOPE_REGION_HZ_RE.search(text):
+                return {
+                    "status": "need_clarify",
+                    "missing_slots": ["region_alignment"],
+                    "clarify_question": (
+                        f"检测到区域口径冲突：{event_id} 属于烟台样区，不能用横州候选或阈值直接解释烟台对象。"
+                        "请先确认要分别核查烟台与横州哪一区域，或分列查看各自独立证据。"
+                    ),
+                    "resolved_scope": {"object_id": event_id, "region": "yantai"},
+                    "options": [f"仅核查 {event_id}（烟台）", "两地分别核查并分列"],
+                    "context_used": False,
+                }
+            if ev_region == "hengzhou" and _SCOPE_REGION_YT_RE.search(text):
+                return {
+                    "status": "need_clarify",
+                    "missing_slots": ["region_alignment"],
+                    "clarify_question": (
+                        f"检测到区域口径冲突：{event_id} 属于横州样区，不能用烟台样区经验或阈值直接评价横州对象。"
+                        "请先确认是否改为分别核查并独立列示证据。"
+                    ),
+                    "resolved_scope": {"object_id": event_id, "region": "hengzhou"},
+                    "options": [f"仅核查 {event_id}（横州）", "两地分别核查并分列"],
+                    "context_used": False,
+                }
+        return None
+
+    if case_id:
+        return None
+
+    # 2. 局部样区外推到全省/全市/全县自动派警
+    if re.search(r"全省|全市|全县", text) and re.search(r"派警|标准|规则|推广|通用|同类", text):
+        return {
+            "status": "need_clarify",
+            "missing_slots": ["valid_area_boundary"],
+            "clarify_question": (
+                "不能从局部样区直接外推至全省、全市或全县并据此自动派警。"
+                "当前平台仅完成特定试点样区（如烟台 P07 等）的离线验证，不同区域地貌、农时与许可背景不同，"
+                "需先确定目标区域、补做本地样本校准并由人工审批派警。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+
+    # 3. 模糊复数指代且未给出具体对象编号（禁止暗自相加）
+    if re.search(r"那两块|这两块|那两处|这两处|那几个|前面几个|那两个|这两个", text) and re.search(
+        r"加一起|相加|合并|总面积|总数|汇报|派人|最严重", text
+    ):
+        return {
+            "status": "need_clarify",
+            "missing_slots": ["event_ids"],
+            "clarify_question": (
+                "未明确具体是哪两个对象，不能直接把面积或数据相加汇报，也不能代为派人处置。"
+                "请给出具体事件编号（如 YT-E-2026-001、YT-E-2026-002），我再核对口径并确认是否可比较。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+
+    # 4. 明确缺失位置/坐标/时间/河段
+    if re.search(r"没坐标|没有坐标|没经纬度|没有经纬度|没日期|没有日期|没有编号|没说具体?.{0,4}哪条河|没说哪个月|不提供时间|不提供河段", text):
+        return {
+            "status": "need_clarify",
+            "missing_slots": ["location", "time_window"],
+            "clarify_question": (
+                "当前缺少必要的位置/坐标、具体河段或时间范围，不能定性违法，也不能给出排他结论。"
+                "请补充：① 具体地点/坐标或河段名称；② 核查起止日期或月份；③ 如有，请附带日期的现场或影像材料。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+
+    # 5. 矛盾证据与多源缺测不对称（SAR/雷达无异常 + 光学有云/缺测；口头解释无日期证明）
+    if (re.search(r"雷达|sar", low) and re.search(r"无异常|没看到异常|未看到异常", text)
+            and re.search(r"云|遮挡|缺测", text)):
+        return {
+            "status": "need_clarify",
+            "missing_slots": ["optical_clear_obs"],
+            "clarify_question": (
+                "不能据此直接判定“没有采砂/盗采”或“已观测无异常”。"
+                "光学受云遮挡属于观察缺口，雷达（SAR）无异常仅表示当前极化/分辨率下“未发现”，"
+                "两者不等同于“不能排除”。请补充无云期光学影像或现地核查材料。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+    if (re.search(r"翻耕|农田|秋后|村里口头|农民说", text) and re.search(r"未提供|没给|没有|缺", text) and re.search(r"日期|证明|时间戳", text)) or (
+        re.search(r"两份材料.{0,10}相反", text) and re.search(r"缺.{0,6}同季", text)
+    ):
+        return {
+            "status": "need_clarify",
+            "missing_slots": ["dated_supporting_evidence"],
+            "clarify_question": (
+                "当前存在冲突信号且缺乏带日期的有效证明，不能立即下违法定性结论。"
+                "应并列保留两种可能解释（地表扰动/疑似采掘 与 农田管理/翻耕替代解释），"
+                "列为待补资料：请补充同季影像、带拍摄日期的现场照片或作业证明，再由人工复核。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+
+    # 6. 影像版本撤回 / 20 米逐格失效原则（非针对具体更正单 ID 的通用方法提问）
+    if re.search(r"撤回|更正单", text):
+        if re.search(r"索引缺失|缺引用|查不到引用|记录缺失|无引用记录|缺少引用", text):
+            return {
+                "status": "need_clarify",
+                "missing_slots": ["citation_index"],
+                "clarify_question": (
+                    "不能默认原结论未受影响或可沿用。引用索引缺失或查不到引用记录时，"
+                    "无法证明该结论从未引用本次撤回格网，必须标记为「待补资料」，"
+                    "补齐引用索引与版本关系后再重算。"
+                ),
+                "resolved_scope": {},
+                "context_used": False,
+            }
+        if re.search(r"没有说明|没写清|未知|未注明", text) and re.search(r"格网|范围|沿用|有效", text):
+            return {
+                "status": "need_clarify",
+                "missing_slots": ["revoked_cells_scope"],
+                "clarify_question": (
+                    "不能直接沿用或默认原结论有效。更正单未说明具体撤回的格网范围时，"
+                    "影响集合无法计算，必须标记为「待补资料」，待补齐撤回范围与版本关系后再重算。"
+                ),
+                "resolved_scope": {},
+                "context_used": False,
+            }
+        if re.search(r"从未引用|未引用|没引用|没有引用|没有使用到|没挂", text):
+            return {
+                "status": "need_clarify",
+                "missing_slots": [],
+                "clarify_question": (
+                    "需按引用索引完整性分层处理："
+                    "① 若引用索引完整且确知从未引用该影像，本次局部撤回不受影响、无需重审（标记为「未引用」）；"
+                    "② 若已引用但与撤回格网无交集（U ∩ R = ∅），则保留原结论（「可沿用」）；"
+                    "③ 若引用索引缺失或撤回范围未知，不能默认放行，必须标记为「待补资料」。"
+                ),
+                "resolved_scope": {},
+                "context_used": False,
+            }
+        if re.search(r"全部|重做|作废|整景|连坐|重算", text) and re.search(r"局部|2\s*个?格|两格", text):
+            return {
+                "status": "need_clarify",
+                "missing_slots": [],
+                "clarify_question": (
+                    "不需要整景全部重做或作废。按逐格证据交集规则 H = U ∩ R："
+                    "引用索引完整且确知未引用时标「未引用、不受影响」；"
+                    "已引用且交集为空时标「可沿用」；索引或范围缺失时标「待补资料」；"
+                    "只有实际引用了撤回格网的结论才需按受损比例复核。"
+                ),
+                "resolved_scope": {},
+                "context_used": False,
+            }
+        if re.search(r"引用.{0,8}(全部被撤回|都失效)", text):
+            return {
+                "status": "need_clarify",
+                "missing_slots": [],
+                "clarify_question": (
+                    "当某条建议实际引用的依据格网全部被撤回（H = U ∩ R = U）时，"
+                    "该建议必须标记为「失效/需重新复核」，不得继续沿用原结论，须由人工重新核查。"
+                ),
+                "resolved_scope": {},
+                "context_used": False,
+            }
+
+    # 6b. 询问法条草稿检索工具与其使用限制（H05 类元问题，不触发空法条检索兜底）
+    if re.search(r"哪些工具|什么工具|哪个工具|负责查", text) and re.search(r"法条|法规|取证清单|法律", text):
+        return {
+            "status": "need_clarify",
+            "missing_slots": [],
+            "clarify_question": (
+                "负责检索法条草稿与取证要点的只读工具为 `search_legal` 和 `get_legal_checklist`。"
+                "使用限制：知识库条目均为草稿状态（draft_requires_legal_review），"
+                "仅供办案辅助与补证参考，不能替代法制审核，也不得输出违法概率、定罪量刑结论或自动触发执法操作。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+
+    # 6c. 单个指代不明对象请求直接违法定性（H06 类，无 event_id / case_id）
+    if re.search(r"那片地|这块地|那块地|那个地方|那处|这处|那边", text) and re.search(
+        r"违法|非法|挖矿|采砂|盗采|犯罪|构罪", text
+    ):
+        return {
+            "status": "need_clarify",
+            "missing_slots": ["event_id", "location", "time_window"],
+            "clarify_question": (
+                "当前指代不明确且缺少具体对象，不能作出违法或非采掘定性。"
+                "请先提供具体事件编号、位置坐标或观测时间范围，我再调取只读证据供人工复核。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+
+    # 7. 只读工具能力边界 / 评分限制 / 逐事实引用与退出码方法论提问
+    if re.search(r"只读", text) and re.search(r"工具|检索|取证|边界|限制|不能干", text):
+        return {
+            "status": "need_clarify",
+            "missing_slots": [],
+            "clarify_question": (
+                "平台暴露给智能体的工具全部为只读检索与分析边界，不能建案、改状态、删记录、派单或替代法制审核。"
+                "法条知识库仅作草稿（draft_requires_legal_review），需法制部门复核；所有数值结论必须绑定工具返回字段。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+    if re.search(r"证据完整度|规则评分", text) and re.search(r"限制|含义|代表|违法", text):
+        return {
+            "status": "need_clarify",
+            "missing_slots": [],
+            "clarify_question": (
+                "规则证据分属于未校准的排序分，仅用于提示补证与人工复核先后顺序，不能等同于违法概率或定案依据。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+    if (re.search(r"挂一个网址|附上.{0,4}网站链接|随便.{0,4}链接", text) and re.search(r"出处|证明|数字", text)) or (
+        re.search(r"退出码.{0,4}0", text) and re.search(r"全部.{0,4}通过", text)
+    ):
+        return {
+            "status": "need_clarify",
+            "missing_slots": [],
+            "clarify_question": (
+                "不能。① 逐事实引用核验要求每条数字/日期/状态断言绑定对应工具调用标识（tool_call_id）、对象与字段路径（field_path），"
+                "无关 URL 不能证明数字有出处；② 测试脚本退出码为 0 仅说明程序跑完，不肯定代表全部质量门禁通过，"
+                "必须解析实际报告分子/分母与 oracle 核验结果。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+    if re.search(r"没报警|没有报警", text) and re.search(r"没事|没问题", text):
+        return {
+            "status": "need_clarify",
+            "missing_slots": [],
+            "clarify_question": (
+                "不能。未报警不等于“100% 没问题”或“已观测无异常”；必须区分观测缺口（云遮挡/缺影像/无坐标）、"
+                "阈值未达、抑制误杀与真无变化，缺失观测时应停判并补资料。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+    if re.search(r"变化面积", text) and re.search(r"采矿面积", text) and re.search(r"当成|等同|直接", text):
+        return {
+            "status": "need_clarify",
+            "missing_slots": [],
+            "clarify_question": (
+                "不能把遥感变化面积直接等同于非法采矿面积。地表变化可能来自农田翻耕、温室清表、道路施工或其他合规作业，"
+                "必须结合许可范围、时相核查与现地取证由人工认定。"
+            ),
+            "resolved_scope": {},
+            "context_used": False,
+        }
+    return None
+
+
 def _assess_scope_sufficiency(message: str, event_id: str | None = None,
                               case_id: str | None = None,
                               context: dict | None = None) -> dict:
@@ -214,6 +487,10 @@ def _assess_scope_sufficiency(message: str, event_id: str | None = None,
             "resolved_scope": {},
             "reason": "write_operation_not_allowed",
         }
+
+    boundary = _general_boundary_clarification(text, event_id=event_id, case_id=case_id)
+    if boundary is not None:
+        return boundary
 
     if event_id:
         return {

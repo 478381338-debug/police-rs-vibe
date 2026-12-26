@@ -156,8 +156,20 @@ def test_jsonrpc_service_identity_needs_matching_scope(demo):
 def test_tool_schemas_marked_read_only():
     names = set(agent_tools.TOOL_SPECS)
     assert {"list_material_revisions", "get_revision_impact"} <= names
-    assert all("write" not in name and "create" not in name for name in names)
+    # create_data_request 仅生成纯内存资料补采规格草案（no_auto_purchase=True），不写业务库
+    readonly_spec_helpers = {"create_data_request"}
+    assert all(
+        "write" not in name and "delete" not in name and ("create" not in name or name in readonly_spec_helpers)
+        for name in names
+    )
+    spec_out = agent_tools.create_data_request({"gap_id": "G-TEST", "required_spec": {}}, [])
+    assert spec_out.get("no_auto_purchase") is True
     schemas = {item["name"]: item for item in agent_tools.tool_schemas()}
+    assert all(
+        (item.get("annotations") or {}).get("readOnlyHint") is True
+        and (item.get("annotations") or {}).get("destructiveHint") is False
+        for item in schemas.values()
+    )
     for name in ("list_material_revisions", "get_revision_impact"):
         assert schemas[name]["inputSchema"]["required"][0] == "scope_ref"
 

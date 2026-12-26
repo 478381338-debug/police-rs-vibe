@@ -67,6 +67,7 @@ def main() -> int:
     os.environ["POLICE_INSTANCE_DIR"] = str(instance)
     os.environ.setdefault("POLICE_DEMO_MODE", "1")
     os.environ.setdefault("POLICE_AGENT_LLM_ENABLED", "0")
+    os.environ.setdefault("POLICE_INSTANCE_ID", f"inst-{secrets.token_hex(6)}")
 
     passwords: dict[str, str] = {}
     for role in ("admin", "commander", "officer", "reviewer"):
@@ -80,8 +81,10 @@ def main() -> int:
     if not args.no_seed:
         _seed_into_instance(instance)
 
+    suppress_pw = os.environ.get("POLICE_SUPPRESS_BANNER_PASSWORDS", "0").strip().lower() in {"1", "true", "yes", "on"}
     print("=" * 64)
     print("本地隔离演示已启动（仅本机回环；数据为合成/公开样例）")
+    print(f"实例标识: {os.environ['POLICE_INSTANCE_ID']}")
     print(f"评委导航: http://{args.host}:{args.port}/judge")
     print(f"烟台预警: http://{args.host}:{args.port}/yantai")
     print(f"三维沙盘: http://{args.host}:{args.port}/yantai/p07")
@@ -89,9 +92,10 @@ def main() -> int:
     print(f"智能协办: http://{args.host}:{args.port}/agent")
     print(f"逐格更正: http://{args.host}:{args.port}/yantai/review")
     print(f"实例目录: {instance}")
-    print("本次临时演示口令（退出即失效，请勿写入公开材料）：")
-    for role, pw in passwords.items():
-        print(f"  {role:9s} / {pw}")
+    if not suppress_pw:
+        print("本次临时演示口令（退出即失效，请勿写入公开材料）：")
+        for role, pw in passwords.items():
+            print(f"  {role:9s} / {pw}")
     print("=" * 64, flush=True)
 
     import uvicorn

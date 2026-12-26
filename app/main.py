@@ -55,7 +55,7 @@ from app import yantai_api, yantai_imagery
 ROOT = config.ROOT
 DATA = config.DATA
 WEB = config.WEB
-APP_VERSION = os.getenv("POLICE_VERSION", "1.3.0")
+APP_VERSION = os.getenv("POLICE_VERSION", "1.4.0")
 APP_STARTED = time.time()
 
 
@@ -945,6 +945,7 @@ def health():
     return {
         "status": status,
         "version": APP_VERSION,
+        "instance_id": os.getenv("POLICE_INSTANCE_ID", ""),
         "time": datetime.now(timezone.utc).isoformat(),
         "uptime_s": round(time.time() - APP_STARTED, 1),
         "data_ready": (DATA / "hotspots.geojson").exists(),

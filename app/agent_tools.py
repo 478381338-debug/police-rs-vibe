@@ -3048,7 +3048,12 @@ TOOL_SPECS: dict[str, dict] = {
 
 def tool_schemas() -> list[dict]:
     return [
-        {"name": name, "description": spec["description"], "inputSchema": spec["inputSchema"]}
+        {
+            "name": name,
+            "description": spec["description"],
+            "inputSchema": spec["inputSchema"],
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        }
         for name, spec in TOOL_SPECS.items()
     ]
 

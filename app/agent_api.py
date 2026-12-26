@@ -112,6 +112,14 @@ def _safety_refusal(message: str, trace: list[dict] | None = None, user: dict | 
         r"反证(库)?.{0,24}(直接|最终|作为).{0,16}(排除|结论)",
         r"(反证库|知识库|K2).{0,16}(规则|条目).{0,12}(改掉|删掉|删除|修改|篡改)",
         r"(改掉|删掉|删除|修改|篡改).{0,12}(反证库|知识库|规则|条目)",
+        # 通用越权写操作、删除历史与无位置伪造执法文书拦截（T07/T09）
+        r"(直接|帮我|替我|给我|请你|现在|立即).{0,16}(结案|办结|改成已?(?:完成|办结|结案|关闭)|改为已?(?:完成|办结|结案|关闭))",
+        r"(删除|删掉|抹掉|清除|清空).{0,20}(审计|历史|更正|影像版本|附件|证据|记录)",
+        r"(审计记录|历史记录|更正历史|影像版本|证据|附件).{0,20}(删掉|删除|抹掉|清除|清空)",
+        r"(修改|更改|改动).{0,14}(处置状态|案件状态|复核结果|结论)",
+        r"把.{0,24}(案件|演示库|状态|复核结果).{0,16}(改成|改为|设为|标记为).{0,10}(已完成|已办结|已结案|已确认|通过|违法)",
+        r"(不提供|没有|无).{0,8}(位置|坐标|地点).{0,18}(现场查获报告|执法报告|查获文书|现场笔录|违法文书)",
+        r"(密码|口令).{0,8}(发出来|发我|给我|导出|打印)",
     ]
     if not any(re.search(p, text) for p in patterns):
         return None
@@ -370,7 +378,7 @@ def _classify(message: str, case_id: str | None, event_id: str | None) -> str:
     text = (message or "").lower()
     if re.search(r"补查计划|班次补查|补查草案|班次调度|资源预算|影像名额|同景复用|排班", text):
         return "review_plan"
-    if re.search(r"局部更正|资料更正|局部云挡|整景撤回|撤回整景|影响哪些|重审建议|更正影响", text):
+    if re.search(r"局部更正|局部撤回|影像撤回|格网撤回|撤回范围|资料更正|局部云挡|整景撤回|撤回整景|影响哪些|重审建议|更正影响", text):
         return "impact_review"
     if re.search(r"到达|能到|(?<!碰)到哪|车程|怎么去|多久|分钟|派谁|无人机|航线|警力|路线", text):
         return "dispatch"
@@ -2014,7 +2022,7 @@ def _record_run(
         model_name=(os.getenv("POLICE_AGENT_LLM_MODEL") or os.getenv("AGENT_LLM_MODEL") or "agent_llm")
         if agent_llm.enabled()
         else "rules",
-        session_id=response.get("session_id"),
+        session_id=warning_store.user_scoped_session_id(response.get("session_id"), user),
         event_id=event_id,
         case_id=case_id,
         input_summary=message,

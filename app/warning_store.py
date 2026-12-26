@@ -1514,18 +1514,33 @@ def list_agent_sessions(user: dict | None = None, limit: int = 20) -> list[dict]
     return ordered[:limit]
 
 
+def user_scoped_session_id(session_id: str | None, user: dict | None = None) -> str:
+    """将 session_id 按当前登录用户隔离，防止不同用户复用相同 session_id 发生跨用户上下文泄露。"""
+    sid = (session_id or "").strip()
+    if not sid:
+        return ""
+    if user and not sid.startswith("u:"):
+        uid = user.get("id")
+        uname = str(user.get("username") or "").strip()
+        ukey = str(uid) if uid not in (None, "") else uname
+        if ukey:
+            return f"u:{ukey}:{sid}"
+    return sid
+
+
 def get_agent_session_history(session_id: str, user: dict | None = None, limit: int = 20) -> dict:
-    """读取单会话的运行历史与工具轨迹（按时间正序）。"""
+    """读取单会话的运行历史与工具轨迹（按时间正序，严格隔离不同用户）。"""
     sid = (session_id or "").strip()
     if not sid:
         return {"session_id": "", "count": 0, "turns": []}
+    scoped_sid = user_scoped_session_id(sid, user)
     limit = max(1, min(int(limit or 20), 40))
     with case_store.read_conn() as conn:
         raw_runs = [
             dict(row)
             for row in conn.execute(
                 "SELECT * FROM agent_runs WHERE session_id=? ORDER BY created_at ASC LIMIT ?",
-                (sid, limit * 2),
+                (scoped_sid, limit * 2),
             ).fetchall()
         ]
         turns: list[dict] = []

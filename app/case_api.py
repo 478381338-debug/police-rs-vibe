@@ -305,7 +305,8 @@ def gate_login(request: Request, response: Response):
     demo_on = os.getenv("POLICE_DEMO_MODE", "1") != "0"
     if not gate_on and not demo_on:
         raise HTTPException(403, "入口口令未配置，禁止免密进入工作台")
-    username = os.getenv("POLICE_GATE_USER", "admin").strip() or "admin"
+    default_user = "reviewer" if (demo_on and not gate_on) else "admin"
+    username = os.getenv("POLICE_GATE_USER", default_user).strip() or default_user
     user = store.user_by_username(username)
     if not user:
         raise HTTPException(503, f"入口默认账号 {username} 不存在或已停用")

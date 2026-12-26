@@ -739,25 +739,92 @@ def _span(dates: dict) -> dict | None:
 
 
 def _terrain_brief(aoi: str) -> dict | None:
-    """当前通过验收的地形版本摘要；未生成时返回 None，不阻断业务接口。"""
+    """当前通过验收的地形版本摘要；分别核验地形、影像、投影与对比就绪，不凭目录存在返回可用。"""
     try:
         current = _terrain_current(aoi)
     except HTTPException:
         return None
     version = current.get("active_version")
-    if not version:
+    if not version or not _TERRAIN_VERSION_RE.fullmatch(str(version)):
         return None
-    manifest = _read_json(TERRAIN_ROOT / aoi / str(version) / "manifest.json", {}) or {}
+    ver_dir = TERRAIN_ROOT / aoi / str(version)
+    manifest = _read_json(ver_dir / "manifest.json", {}) or {}
     if not manifest:
         return None
     imagery = manifest.get("imagery") or {}
     dem = manifest.get("dem") or {}
+    crs = manifest.get("crs") or {}
+    missing_assets: list[str] = []
+
+    # 1. 投影有效性检查
+    ub = crs.get("utm_bounds")
+    projection_valid = bool(
+        crs.get("horizontal")
+        and isinstance(ub, list)
+        and len(ub) == 4
+        and all(isinstance(v, (int, float)) and math.isfinite(float(v)) for v in ub)
+        and float(ub[2]) > float(ub[0])
+        and float(ub[3]) > float(ub[1])
+    )
+    if not projection_valid:
+        missing_assets.append("invalid_utm_bounds")
+
+    # 2. DEM 缓冲与 COG 完整性检查
+    buf_name = str(dem.get("buffer_url") or "").rsplit("/", 1)[-1]
+    cog_name = str(dem.get("cog_url") or "").rsplit("/", 1)[-1]
+    buf_path = ver_dir / buf_name if buf_name else None
+    cog_path = ver_dir / cog_name if cog_name else None
+    try:
+        expected_buf_bytes = int(dem.get("width") or 0) * int(dem.get("height") or 0) * 4
+    except (TypeError, ValueError):
+        expected_buf_bytes = 0
+    buf_ok = bool(buf_path and buf_path.is_file() and expected_buf_bytes > 0 and buf_path.stat().st_size == expected_buf_bytes)
+    cog_ok = bool(cog_path and cog_path.is_file() and cog_path.stat().st_size > 0)
+    if not buf_ok:
+        missing_assets.append(f"dem_buffer:{buf_name or 'unset'}")
+    if not cog_ok:
+        missing_assets.append(f"dem_cog:{cog_name or 'unset'}")
+    terrain_available = buf_ok and cog_ok
+
+    # 3. 逐期影像存在性检查（不得用其他日期图片顶替）
+    raw_scenes = imagery.get("scenes") or []
+    checked_scenes = []
+    available_scene_count = 0
+    for scene in raw_scenes:
+        sc_url = str(scene.get("url") or "")
+        sc_name = sc_url.rsplit("/", 1)[-1] if sc_url else ""
+        sc_ok = bool(sc_name and (ver_dir / sc_name).is_file() and scene.get("status", "available") == "available")
+        if sc_ok:
+            available_scene_count += 1
+        else:
+            missing_assets.append(f"scene:{scene.get('id') or sc_name or 'unknown'}")
+        checked_scenes.append({
+            "id": scene.get("id"),
+            "role": scene.get("role"),
+            "status": "available" if sc_ok else "missing",
+            "valid_ratio": scene.get("valid_ratio"),
+            "product_id": scene.get("product_id"),
+            "acquired_date": scene.get("acquired_date"),
+        })
+    imagery_available = bool(raw_scenes) and available_scene_count == len(raw_scenes)
+    comparison_ready = bool(
+        imagery.get("comparison_ready")
+        and terrain_available
+        and projection_valid
+        and imagery_available
+        and available_scene_count >= 2
+    )
+
     return {
         "aoi_id": aoi,
         "version": version,
         "manifest_url": f"/api/yantai/terrain/{aoi}/manifest",
         "generated_at": manifest.get("generated_at"),
-        "comparison_ready": bool(imagery.get("comparison_ready")),
+        "terrain_available": terrain_available,
+        "imagery_available": imagery_available,
+        "projection_valid": projection_valid,
+        "missing_assets": missing_assets,
+        "comparison_ready": comparison_ready,
         "default_scene_id": imagery.get("default_scene_id"),
         "joint_valid_ratio": imagery.get("joint_valid_ratio"),
         "registration_status": imagery.get("registration_status"),
@@ -767,17 +834,7 @@ def _terrain_brief(aoi: str) -> dict | None:
         "grid_resolution_m": dem.get("grid_resolution_m"),
         "elev_min_m": dem.get("elev_min_m"),
         "elev_max_m": dem.get("elev_max_m"),
-        "scenes": [
-            {
-                "id": scene.get("id"),
-                "role": scene.get("role"),
-                "status": scene.get("status"),
-                "valid_ratio": scene.get("valid_ratio"),
-                "product_id": scene.get("product_id"),
-                "acquired_date": scene.get("acquired_date"),
-            }
-            for scene in (imagery.get("scenes") or [])
-        ],
+        "scenes": checked_scenes,
     }
 
 
