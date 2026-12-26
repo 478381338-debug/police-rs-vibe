@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>评委极速体验导航 · 生态警务遥感预警与 AI 智能复核平台 v1.3.0</title>
+  <title>评委极速体验导航 · 生态警务遥感预警与 AI 智能复核平台 v1.4.0</title>
   <style>
     :root { --navy:#10223f; --blue:#1f5da8; --teal:#127468; --orange:#b95812; --bg:#f4f7fb; --card:#fff; --line:#dce4ef; --txt:#1c2433; --muted:#566275; }
     * { box-sizing:border-box; }
@@ -38,7 +38,7 @@
 <body>
   <header>
     <div class="wrap">
-      <div class="badge">第九届传智杯 · AI 创新应用挑战赛（个人） · v1.3.0 隔离演示导航</div>
+      <div class="badge">第九届传智杯 · AI 创新应用挑战赛（个人） · v1.4.0 隔离演示导航</div>
       <h1>生态警务遥感预警与 AI 智能复核平台</h1>
       <p class="lead">本页专为评委 3–5 分钟极速体验设计。所有入口运行于本机受控隔离实例，使用公开遥感样区与纯合成演练数据；临时演示口令仅打印于启动终端，未写入任何公开文档。</p>
     </div>
@@ -66,7 +66,7 @@
       <div class="card">
         <h3><span class="num">3</span>20m 逐格证据更正</h3>
         <p>选择“合成演练”，核对 <code>fixture-m1</code> 与 A/B/C，确认范围后执行 <code>cx2</code> 更正。</p>
-        <div class="meta"><strong>路径：</strong><code>/yantai/review</code><br><strong>账号：</strong>可匿名查看演练或用 <code>reviewer</code> 登录回执<br><strong>预期：</strong>自动聚焦红框失效项 B（2/2），A 可沿用，C 未引用</div>
+        <div class="meta"><strong>路径：</strong><code>/yantai/review</code><br><strong>账号：</strong>本地隔离演示自动以最低权限 <code>reviewer</code> 建立只读/复核会话；非演示模式需登录<br><strong>预期：</strong>自动聚焦红框失效项 B（2/2），A 可沿用，C 未引用</div>
         <a class="btn orange" href="/yantai/review">进入逐格更正复核</a>
       </div>
       <div class="card">
@@ -78,7 +78,7 @@
       <div class="card">
         <h3><span class="num">5</span>未告警区主动查漏盲审</h3>
         <p>已预置纯合成演示批次 <code>MAA-de0020260001</code>（6 个盲审单元），用于检验漏报风险。</p>
-        <div class="meta"><strong>路径：</strong><code>/yantai/audit</code>（旧地址 <code>/yantai-audit</code> 自动跳转）<br><strong>账号：</strong><code>reviewer</code> / <code>admin</code> / <code>commander</code> 登录查看并提交回执<br><strong>预期：</strong>看到 6 个待审合成单元与双期对比预览</div>
+        <div class="meta"><strong>路径：</strong><code>/yantai/audit</code>（旧地址 <code>/yantai-audit</code> 自动跳转）<br><strong>账号：</strong>本地隔离演示自动以最低权限 <code>reviewer</code> 进入盲审队列；新建批次需 <code>commander</code><br><strong>预期：</strong>看到 6 个待审合成单元与双期对比预览</div>
         <a class="btn teal" href="/yantai/audit">进入主动查漏</a>
       </div>
       <div class="card">
@@ -102,7 +102,7 @@
 
     <h2>三、关键核验接口与能力边界声明</h2>
     <div class="note">
-      <strong>接口健康检查：</strong><a href="/api/health">/api/health</a>（预期 <code>status="ok"</code>、<code>version="1.3.0"</code>、<code>mcp_readonly_tools=45</code>）。<br>
+      <strong>接口健康检查：</strong><a href="/api/health">/api/health</a>（预期 <code>status="ok"</code>、<code>version="1.4.0"</code>、<code>mcp_readonly_tools=45</code>）。<br>
       <strong>真实边界：</strong>本地模式为离线确定性工作流（<code>POLICE_AGENT_LLM_ENABLED=0</code>），不代表开放大模型问答性能；现地核验样本当前为 <code>0/30</code>（M1 未晋级 M2）；规则分显式标注“未校准”，不是违法概率；法条库为草稿（<code>draft_requires_legal_review</code>）；平台不自动立案或替代人工执法决定。
     </div>
     <footer>作者：闫嘉祺（山东警察学院） · 第九届传智杯 AI 创新应用挑战赛 · 数据来源：公开遥感样例与纯合成演练</footer>

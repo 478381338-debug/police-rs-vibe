@@ -95,7 +95,7 @@
         <label>工时预算（分钟） <input name="budget_minutes" type="number" min="10" max="1440" value="120"></label>
       </div>
       <label>随机种子 <input name="seed" type="number" min="0" value="20261209"></label>
-      <label class="aa-check"><input name="use_agentarts" type="checkbox"> 请求 AgentArts；失败自动回退本地规则</label>
+      <label class="aa-check"><input name="use_agentarts" type="checkbox"> 请求可选云端协同工作流；不可用时自动回退本地规则</label>
       <p class="aa-note">创建后抽样框、掩膜摘要、规则版本和网格版本固定；同配置重复提交返回同一批次。</p>
       <div class="aa-form-actions">
         <button type="submit" class="aa-btn primary">冻结并抽样</button>
@@ -107,6 +107,7 @@
 </div>
 
 <script src="/vendor/leaflet/leaflet.js"></script>
-<script src="/static/yantai-audit.js?v=20261209d"></script>
+<script src="/static/demo-session.js?v=20261225"></script>
+<script src="/static/yantai-audit.js?v=20261225"></script>
 </body>
 </html>

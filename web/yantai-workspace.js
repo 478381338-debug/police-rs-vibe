@@ -4244,6 +4244,9 @@
     bind();
     setSplit(50);
     try {
+      if (window.DemoSession) {
+        try { await window.DemoSession.ensureSession(); } catch (_) { /* 匿名或非演示模式保持原鉴权边界 */ }
+      }
       await load();
       applyDeepLink();
       if (!state.releasePoll) {

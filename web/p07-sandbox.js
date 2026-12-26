@@ -9,7 +9,8 @@
     selection: null,
     showChanges: true,
     jobId: null,
-    jobTimer: null
+    jobTimer: null,
+    loadSeq: 0
   };
 
   var el = {};
@@ -343,9 +344,11 @@
   }
 
   function load(runId) {
+    var seq = ++state.loadSeq;
     var url = API + "/sandbox" + (runId ? "?run=" + encodeURIComponent(runId) : "");
     setBusy(true, "正在读取识别结果…");
     return getJSON(url).then(function (data) {
+      if (seq !== state.loadSeq) return; // 丢弃过期异步响应，防止旧运行覆盖新选择
       state.data = data;
       state.runId = data.source && data.source.id ? data.source.id : null;
       var active = data.detect && data.detect.job;
@@ -364,13 +367,21 @@
       syncSelectionBar();
       setBusy(true, "正在生成三维场景…");
       requestAnimationFrame(function () {
+        if (seq !== state.loadSeq) return;
         mountScene();
-        setTimeout(function () { setBusy(false); }, 350);
+        setTimeout(function () { if (seq === state.loadSeq) setBusy(false); }, 350);
       });
     }).catch(function (err) {
+      if (seq !== state.loadSeq) return;
+      state.selection = null;
+      syncSelectionBar();
       setBusy(false);
       el.sub.textContent = "读取失败：" + err.message;
-      el.stage.innerHTML = '<div class="yw-geo-fallback">读取沙盘数据失败：' + esc(err.message) + "</div>";
+      el.stage.innerHTML = '<div class="yw-geo-fallback">读取沙盘数据失败：' + esc(err.message) +
+        ' <button type="button" id="p07-retry-inline" class="p07-btn">重试</button>' +
+        ' <a class="p07-btn" href="/yantai">返回二维核对</a></div>';
+      var retry = $("p07-retry-inline");
+      if (retry) retry.addEventListener("click", function () { load(runId); });
     });
   }
 

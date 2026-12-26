@@ -223,7 +223,7 @@
     select.value = state.auditId || state.audits[0].audit_id;
   }
 
-  async function loadAudits(preferred) {
+  async function loadAudits(preferred, retried) {
     try {
       const data = await api(`${API}?limit=50`);
       state.audits = data.items || [];
@@ -233,8 +233,13 @@
       if (state.auditId) await loadAudit(state.auditId);
       else render();
     } catch (error) {
+      if (error.status === 401 && !retried && window.DemoSession) {
+        const s = await window.DemoSession.ensureSession({ force: true });
+        if (s && s.ok) return loadAudits(preferred, true);
+      }
+      const loginHref = window.DemoSession ? window.DemoSession.loginUrl() : "/workspace";
       const hint = error.status === 401
-        ? '请先登录案件工作台：<a href="/workspace">打开登录页</a>'
+        ? `当前未登录或会话已失效，请前往 <a href="${esc(loginHref)}">案件工作台登录</a> 后返回。`
         : esc(error.message);
       $("aa-meta").innerHTML = `<p class="aa-error">${hint}</p>`;
     }
@@ -409,6 +414,9 @@
     initMap();
     bind();
     try {
+      if (window.DemoSession) {
+        try { await window.DemoSession.ensureSession(); } catch (_) { /* 保持原鉴权边界 */ }
+      }
       await loadAudits();
     } catch (error) {
       $("aa-meta").innerHTML = `<p class="aa-error">${esc(error.message)}</p>`;

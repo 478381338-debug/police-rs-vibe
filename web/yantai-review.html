@@ -204,7 +204,9 @@
       <input id="rv-events" class="grow" value="A,B,C" placeholder="事件短号，逗号分隔" aria-label="事件短号，逗号分隔">
       <input id="rv-question" class="grow" value="这次哪些建议要重看？" placeholder="输入复核问题" aria-label="问题">
       <button type="button" class="primary" id="rv-start">确认范围并提问</button>
+      <button type="button" id="rv-enter-demo" hidden>进入合成演练（隔离）</button>
     </div>
+    <p class="rv-note" id="rv-scope-guard" hidden></p>
     <div id="rv-advice" class="rv-empty">提交后显示建议、依据与允许动作。</div>
     <div class="rv-actions" id="rv-actions"></div>
     <div id="rv-observe" class="rv-note"></div>
@@ -212,6 +214,7 @@
 </main>
 <p class="rv-sr" id="rv-live" aria-live="polite"></p>
 
+<script src="/static/demo-session.js?v=20261225"></script>
 <script src="/static/review-dialog.js"></script>
 <script>
 (function () {
@@ -238,7 +241,7 @@
     $("rv-kind").textContent = (snap.result && snap.result.data_kind === "synthetic_grid")
       ? "合成图斑" : "授权数据";
     const env = snap.result && snap.result.execution_env;
-    $("rv-env").textContent = env === "agentarts_workflow" ? "AgentArts 工作流"
+    $("rv-env").textContent = env === "agentarts_workflow" ? "云端协同工作流"
       : env === "local_delegated" ? "本地委托（不计云端）" : "本地待执行";
     $("rv-batch").textContent = "批次 " + ((snap.scope || {}).business_run_id || "—");
     $("rv-asof").textContent = "观测截止 " + ((snap.result || {}).as_of || "—");
@@ -617,9 +620,34 @@
       (state.observation.note ? " · " + state.observation.note : "");
   }
 
+  function updateScopeGuard() {
+    const region = $("rv-region").value;
+    const runVal = $("rv-run").value.trim();
+    const evVal = $("rv-events").value.trim();
+    const enterBtn = $("rv-enter-demo");
+    const guard = $("rv-scope-guard");
+    if (enterBtn) {
+      enterBtn.hidden = !(state.demoEnabled && region !== "demo");
+    }
+    if (guard) {
+      if (region !== "demo" && (!runVal || !evVal)) {
+        guard.hidden = false;
+        guard.textContent = state.demoEnabled
+          ? "当前为烟台授权数据模式，未填写批次与对象编号；真实模式拒绝空范围查询。如需验证局部撤回与逐格核验，请点击“进入合成演练（隔离）”。"
+          : "当前为烟台授权数据模式，请先填写已授权的批次编号与事件短号；空范围请求将被拒绝。";
+      } else if (region === "demo") {
+        guard.hidden = false;
+        guard.textContent = "当前为隔离合成演练模式（fixture-m1 / A,B,C），仅用于局部撤回与逐格核验逻辑展示，不代表烟台真实业务影响。";
+      } else {
+        guard.hidden = true;
+        guard.textContent = "";
+      }
+    }
+  }
+
   function render() {
     chips(); renderQueue(); renderGrid(); renderAdvice(); renderSteps();
-    renderObservation();
+    renderObservation(); updateScopeGuard();
   }
 
   function cellPrefix(cell) {
@@ -839,21 +867,47 @@
       executionId: "", snapshotDigest: "", selected: "" };
   }
 
+  async function ensureDemoAuthBeforeRun() {
+    if (!window.DemoSession) return true;
+    const s = await window.DemoSession.ensureSession();
+    if (s && s.ok) return true;
+    const loginHref = window.DemoSession.loginUrl();
+    state.impactError = (s && s.message) || "请先登录后再核验更正范围。";
+    $("rv-advice").innerHTML = '<p class="rv-err">' + esc(state.impactError) +
+      ' <a href="' + esc(loginHref) + '">前往登录</a></p>';
+    return false;
+  }
+
   $("rv-start").addEventListener("click", async () => {
     const button = $("rv-start");
     if (button.disabled) return;
+    const region = $("rv-region").value;
+    const runId = $("rv-run").value.trim();
+    const eventIds = $("rv-events").value.split(",").map((item) => item.trim())
+      .filter(Boolean);
+    if (region !== "demo" && (!runId || !eventIds.length)) {
+      bumpTask();
+      state.selected = null; state.cards = [];
+      state.impactError = "真实授权模式拒绝空范围查询：请先填写批次编号与事件短号" +
+        (state.demoEnabled ? "，或点击“进入合成演练（隔离）”切换至合成演练。" : "。");
+      state.phase = "idle";
+      $("rv-advice").innerHTML = '<p class="rv-err">' + esc(state.impactError) + "</p>";
+      live(state.impactError);
+      render();
+      return;
+    }
     button.disabled = true;
     bumpTask();
     state.selected = null; state.cards = [];
     state.phase = "running";
     render();
     try {
-      const selection = {
-        region: $("rv-region").value,
-        runId: $("rv-run").value.trim(),
-        eventIds: $("rv-events").value.split(",").map((item) => item.trim())
-          .filter(Boolean),
-      };
+      const authed = await ensureDemoAuthBeforeRun();
+      if (!authed) {
+        state.phase = "impact_failed";
+        return;
+      }
+      const selection = { region: region, runId: runId, eventIds: eventIds };
       await dialog.issueScope(selection);
       await dialog.start($("rv-question").value.trim() || "这次哪些建议要重看？");
     } catch (err) {
@@ -892,13 +946,13 @@
     render();
   });
 
-  $("rv-region").addEventListener("change", (event) => {
+  function switchRegion(region) {
     // 切区立即清空旧批次、事件、更正、引用与图层，不等待下一次提交。
     bumpTask();
     state.cards = []; state.selected = null; state.impact = null;
     state.phase = "idle"; state.running = false;
     dialog.reset();
-    const region = event.target.value;
+    $("rv-region").value = region;
     $("rv-run").value = region === "demo" ? "fixture-m1" : "";
     $("rv-events").value = region === "demo" ? "A,B,C" : "";
     $("rv-kind").textContent = region === "demo" ? "合成图斑（隔离）" : "授权数据";
@@ -906,6 +960,19 @@
       ? "已切到合成演练：仅用于逻辑回归，不作为真实影响。"
       : "已切到授权数据；未接入真实更正单时保持缺项。");
     render();
+  }
+
+  $("rv-region").addEventListener("change", (event) => {
+    switchRegion(event.target.value);
+  });
+
+  $("rv-enter-demo").addEventListener("click", () => {
+    if (!state.demoEnabled) return;
+    switchRegion("demo");
+  });
+
+  ["rv-run", "rv-events"].forEach((id) => {
+    $(id).addEventListener("input", () => updateScopeGuard());
   });
 
   async function initMaterialStatus() {
@@ -934,7 +1001,10 @@
     }
   }
 
-  initMaterialStatus().finally(() => render());
+  (window.DemoSession ? window.DemoSession.ensureSession() : Promise.resolve())
+    .catch(() => null)
+    .then(() => initMaterialStatus())
+    .finally(() => render());
 })();
 </script>
 </body>

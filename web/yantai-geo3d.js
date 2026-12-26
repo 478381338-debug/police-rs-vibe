@@ -1198,6 +1198,12 @@
     return [];
   }
 
+  function isValidUtmBounds(ub) {
+    return Array.isArray(ub) && ub.length === 4 &&
+      isFinite(ub[0]) && isFinite(ub[1]) && isFinite(ub[2]) && isFinite(ub[3]) &&
+      ub[2] > ub[0] && ub[3] > ub[1];
+  }
+
   function buildOverlayTexture(spec, block, terrain) {
     var S = 1024;
     var cv = document.createElement("canvas");
@@ -1206,21 +1212,27 @@
     var g = cv.getContext("2d");
     g.clearRect(0, 0, S, S);
     var isUtm = block.mode === "utm";
+    var hasValidUtm = isUtm && isValidUtmBounds(block.utmBounds);
     var tb = block.bbox || (terrain && terrain.bbox) || P07_BBOX;
     var sb = spec.siteBbox || tb;
     var isEvent = !!spec.event;
     var isP01 = spec.mode === "gap";
+    var warnings = [];
 
     function mapUtm(east, north) {
       var ub = block.utmBounds;
+      if (!isValidUtmBounds(ub) || !isFinite(east) || !isFinite(north)) return null;
       return [(east - ub[0]) / (ub[2] - ub[0]) * S,
         (ub[3] - north) / (ub[3] - ub[1]) * S];
     }
     function mapLonLat(lon, lat) {
+      if (!isFinite(lon) || !isFinite(lat) || !tb || tb.length !== 4 || tb[2] <= tb[0] || tb[3] <= tb[1]) return null;
       return [(lon - tb[0]) / (tb[2] - tb[0]) * S, (tb[3] - lat) / (tb[3] - tb[1]) * S];
     }
     function pointOf(coord) {
+      if (!Array.isArray(coord) || coord.length < 2) return null;
       if (isUtm) {
+        if (!hasValidUtm) return null;
         if (coord.length >= 3 && Math.abs(coord[0]) > 1000) return mapUtm(coord[0], coord[1]);
         var en = utm51Forward(coord[0], coord[1]);
         return mapUtm(en[0], en[1]);
@@ -1229,23 +1241,63 @@
     }
     function normPt(u, v) {
       if (isUtm) {
+        if (!hasValidUtm) return null;
         var ub = block.utmBounds;
         return mapUtm(ub[0] + u * (ub[2] - ub[0]), ub[3] - v * (ub[3] - ub[1]));
       }
-      return [mapLonLat(sb[0] + u * (sb[2] - sb[0]), sb[3] - v * (sb[3] - sb[1]))[0],
-        mapLonLat(sb[0] + u * (sb[2] - sb[0]), sb[3] - v * (sb[3] - sb[1]))[1]];
+      return mapLonLat(sb[0] + u * (sb[2] - sb[0]), sb[3] - v * (sb[3] - sb[1]));
+    }
+    function resolvePatchRing(p, ring) {
+      if (!Array.isArray(ring) || !ring.length) return [];
+      var out = [];
+      var geomCrs = p.geometry_crs || (p.geometry_utm ? "EPSG:32651" : "EPSG:4326");
+      if (p.geometry_utm) {
+        if (isUtm && hasValidUtm) {
+          for (var i = 0; i < ring.length; i++) {
+            var c = ring[i];
+            if (!Array.isArray(c) || c.length < 2 || !isFinite(c[0]) || !isFinite(c[1])) continue;
+            var en = geomCrs === "EPSG:4326" ? utm51Forward(c[0], c[1]) : [c[0], c[1]];
+            var pt = mapUtm(en[0], en[1]);
+            if (pt) out.push(pt);
+          }
+          return out;
+        }
+        // legacy 分支缺少有效 UTM 范围时，不猜测或伪造范围，回退到显式经纬度几何或停止绘制该图层
+        warnings.push("图斑 " + (p.id || "?") + " 为投影几何但当前底模无有效 UTM 范围，已跳过投影绘制");
+        return [];
+      }
+      for (var j = 0; j < ring.length; j++) {
+        var uv = ring[j];
+        var npt = normPt(uv[0], uv[1]);
+        if (npt) out.push(npt);
+      }
+      return out;
     }
 
     function ringPts(ring) {
       var out = [];
-      for (var i = 0; i < ring.length; i++) out.push(pointOf(ring[i]));
+      for (var i = 0; i < ring.length; i++) {
+        var pt = pointOf(ring[i]);
+        if (pt) out.push(pt);
+      }
       return out;
     }
 
     function drawPatch(p, focus) {
       var rings = null;
-      if (p.geometry_utm) rings = geoJsonRings(p.geometry_utm);
-      else if (p.rings) {
+      var useWgsFallback = false;
+      if (p.geometry_utm && isUtm && hasValidUtm) rings = geoJsonRings(p.geometry_utm);
+      else if (p.geometry_utm && !isUtm && p.geometry) {
+        rings = geoJsonRings(p.geometry);
+        useWgsFallback = true;
+      } else if (p.geometry_utm && !isUtm && p.rings) {
+        rings = p.rings.map(function (ring) {
+          return ring.map(function (uv) { return [uv[0], uv[1]]; });
+        });
+      } else if (p.geometry_utm) {
+        warnings.push("图斑 " + (p.id || "?") + " 缺少可用投影或经纬度回退几何，已跳过绘制");
+        return;
+      } else if (p.rings) {
         rings = p.rings.map(function (ring) {
           return ring.map(function (uv) { return [uv[0], uv[1]]; });
         });
@@ -1277,12 +1329,9 @@
       g.fillStyle = fill;
       var cx = 0, cy = 0, cn = 0;
       for (var i = 0; i < rings.length; i++) {
-        var pts = p.geometry_utm
-          ? rings[i].map(function (c) {
-            var en = isUtm && Math.abs(c[0]) > 1000 ? [c[0], c[1]] : utm51Forward(c[0], c[1]);
-            return mapUtm(en[0], en[1]);
-          })
-          : rings[i].map(function (uv) { return normPt(uv[0], uv[1]); });
+        var pts = useWgsFallback
+          ? rings[i].map(function (c) { return mapLonLat(c[0], c[1]); }).filter(Boolean)
+          : resolvePatchRing(p, rings[i]);
         if (!pts.length) continue;
         drawRingPath(g, pts);
         g.fill();
