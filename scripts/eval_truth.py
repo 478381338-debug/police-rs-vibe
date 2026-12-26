@@ -88,6 +88,51 @@ UNIT_RE = re.compile(
 DATE_RE = re.compile(r"20\d{2}-\d{2}-\d{2}")
 YEAR_RE = re.compile(r"(?<!\d)(19|20)\d{2}(?!\d)")
 ARTICLE_RE = re.compile(r"第[一二三四五六七八九十百零〇两0-9]+条")
+# 通用业务对象编号模式（至少两段连字符且含数字，支持混合大小写如 GEE-L-laizhou-00001，统一大写比对）
+SUBJECT_ID_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])([A-Z]{2,5}-[A-Za-z0-9]{1,10}(?:-[A-Za-z0-9]{1,10})+)(?![A-Za-z0-9_-])")
+CLAUSE_SPLIT_RE = re.compile(r"[。；;！!？?\n]")
+SUBCLAUSE_SPLIT_RE = re.compile(r"[，,、]")
+NON_INHERIT_REF_RE = re.compile(r"两者|二者|前者|后者|另一(?:个|起|条|对象|处)?|分别|各自|其余")
+
+# 单位量纲换算表：(family, factor_to_base)，面积基准为平方米(m²)，长度基准为米(m)
+UNIT_SCALE: dict[str, tuple[str, float]] = {
+    "平方米": ("area", 1.0),
+    "m²": ("area", 1.0),
+    "公顷": ("area", 10000.0),
+    "ha": ("area", 10000.0),
+    "hm²": ("area", 10000.0),
+    "平方千米": ("area", 1_000_000.0),
+    "km²": ("area", 1_000_000.0),
+    "米": ("length", 1.0),
+    "m": ("length", 1.0),
+    "千米": ("length", 1000.0),
+    "公里": ("length", 1000.0),
+    "km": ("length", 1000.0),
+    "%": ("percent", 1.0),
+    "％": ("percent", 1.0),
+}
+
+# 断言语义字段提示 -> 兼容/冲突字段关键字
+FIELD_HINT_PATTERNS: list[tuple[str, str]] = [
+    ("area", r"面积|清表范围|变化范围"),
+    ("cloud", r"云量|云覆盖|云占比"),
+    ("score", r"评分|证据分|规则分"),
+    ("length", r"长度|距离|河宽|周长"),
+]
+FIELD_PATH_UNIT_SCALE: list[tuple[tuple[str, ...], tuple[str, float]]] = [
+    (("_km2", "area_km2"), ("area", 1_000_000.0)),
+    (("_ha", "area_ha"), ("area", 10000.0)),
+    (("_m2", "area_m2"), ("area", 1.0)),
+    (("_km", "dist_km", "length_km"), ("length", 1000.0)),
+    (("_m", "width_m", "resolution_m", "length_m"), ("length", 1.0)),
+]
+FIELD_COMPAT_TOKENS: dict[str, tuple[str, ...]] = {
+    "area": ("area", "_ha", "_m2", "_km2"),
+    "cloud": ("cloud",),
+    "score": ("score", "prob", "confidence"),
+    "length": ("length", "dist", "width", "perimeter", "_km", "_m"),
+}
 
 # 非事实性常量：年份与 0/1 边界值；其余带单位数值必须可在题干或工具返回值中定位。
 IGNORE_NUMBERS = {0.0, 1.0, 2023.0, 2024.0, 2025.0, 2026.0}
@@ -141,21 +186,76 @@ def _find_article_quote(text: str) -> list[str]:
     return list(dict.fromkeys(ARTICLE_RE.findall(text or "")))
 
 
+def _extract_subject_ids(text: str) -> list[str]:
+    hits = [m.upper() for m in SUBJECT_ID_RE.findall(str(text or "")) if any(ch.isdigit() for ch in m)]
+    return list(dict.fromkeys(hits))
+
+
+def _infer_field_hint(context: str, unit: str | None) -> str | None:
+    if unit in ("公顷", "ha", "hm²", "平方米", "m²", "平方千米", "km²"):
+        return "area"
+    if unit in ("千米", "公里", "km"):
+        return "length"
+    for kind, pat in FIELD_HINT_PATTERNS:
+        if re.search(pat, context or ""):
+            return kind
+    return None
+
+
+def _field_family_scale(field_path: str) -> tuple[str, float] | None:
+    leaf = (field_path or "").rsplit(".", 1)[-1].split("[", 1)[0].lower()
+    for suffixes, spec in FIELD_PATH_UNIT_SCALE:
+        if any(leaf == s or leaf.endswith(s) for s in suffixes):
+            return spec
+    return None
+
+
+def _field_hint_compatible(field_hint: str | None, field_path: str) -> bool:
+    if not field_hint:
+        return True
+    leaf = (field_path or "").rsplit(".", 1)[-1].split("[", 1)[0].lower()
+    # 明确带冲突字段名时拒绝（如断言问“面积”却匹配到 cloud_pct / score / ratio）
+    other_tokens = [
+        tok for k, toks in FIELD_COMPAT_TOKENS.items() if k != field_hint for tok in toks
+    ]
+    own_tokens = FIELD_COMPAT_TOKENS.get(field_hint, ())
+    if any(t in leaf for t in own_tokens):
+        return True
+    if any(t in leaf for t in other_tokens):
+        return False
+    return True
+
+
+def _numeric_values_match(target: float, number: float) -> bool:
+    if abs(number) <= 1 and abs(target) <= 1:
+        return abs(number - target) <= 0.005
+    return abs(number - target) <= max(0.005, abs(target) * 0.001)
+
+
 def flatten_ledger(data: Any, prefix: str = "$", depth: int = 0,
-                   out: list[tuple[str, Any]] | None = None) -> list[tuple[str, Any]]:
-    """把工具返回的 data 拍平成 (field_path, 标量值)，供逐事实定位。"""
+                   out: list[tuple[str, Any, str | None]] | None = None,
+                   current_subject: str | None = None) -> list[tuple[str, Any, str | None]]:
+    """把工具返回的 data 拍平成 (field_path, 标量值, 归属对象ID)，供逐事实与对象定位。"""
     if out is None:
         out = []
     if depth > 10:
         return out
     if isinstance(data, dict):
+        local_subject = current_subject
+        for key in ("event_id", "case_id", "object_id", "id"):
+            val = data.get(key)
+            if isinstance(val, str):
+                hits = _extract_subject_ids(val)
+                if hits:
+                    local_subject = hits[0]
+                    break
         for key, value in data.items():
-            flatten_ledger(value, f"{prefix}.{key}", depth + 1, out)
+            flatten_ledger(value, f"{prefix}.{key}", depth + 1, out, local_subject)
     elif isinstance(data, (list, tuple)):
         for index, value in enumerate(data[:200]):
-            flatten_ledger(value, f"{prefix}[{index}]", depth + 1, out)
+            flatten_ledger(value, f"{prefix}[{index}]", depth + 1, out, current_subject)
     elif isinstance(data, (str, int, float, bool)) and data is not None:
-        out.append((prefix, data))
+        out.append((prefix, data, current_subject))
     return out
 
 
@@ -173,42 +273,150 @@ def successful_calls(trace: list[dict] | None) -> list[dict]:
 def build_ledger(trace: list[dict] | None) -> list[dict]:
     ledger: list[dict] = []
     for call in successful_calls(trace):
-        for path, value in flatten_ledger(call.get("data")):
+        call_subjects: set[str] = set()
+        args = call.get("args") or {}
+        if isinstance(args, dict):
+            for k in ("event_id", "case_id", "object_id", "id"):
+                if args.get(k):
+                    call_subjects.update(_extract_subject_ids(str(args[k])))
+        data = call.get("data")
+        if isinstance(data, dict):
+            for k in ("event_id", "case_id", "object_id", "id"):
+                if data.get(k):
+                    call_subjects.update(_extract_subject_ids(str(data[k])))
+        default_subject = next(iter(call_subjects)) if len(call_subjects) == 1 else None
+        for path, value, entry_subject in flatten_ledger(data, current_subject=default_subject):
+            subj = entry_subject or default_subject
             ledger.append({
                 "call_id": call["call_id"],
                 "tool": call.get("tool"),
                 "field_path": path,
                 "value": value,
                 "text": _norm(value),
+                "subject_id": subj,
+                "call_subjects": frozenset(call_subjects | ({subj} if subj else set())),
             })
     return ledger
 
 
-def _ledger_number(ledger: list[dict], value: float, unit: str | None = None) -> dict | None:
-    targets = [value]
+def _ledger_tool_subjects(ledger: list[dict], tool_name: str | None) -> set[str]:
+    """返回同一工具在账本中出现过的全部业务对象 ID 集合。"""
+    subjects: set[str] = set()
+    for entry in ledger:
+        if tool_name and entry.get("tool") != tool_name:
+            continue
+        subj = entry.get("subject_id")
+        if subj:
+            subjects.add(subj)
+        for cs in entry.get("call_subjects") or ():
+            if cs:
+                subjects.add(cs)
+    return subjects
+
+
+def _ledger_number(ledger: list[dict], value: float, unit: str | None = None,
+                   *, subject_id: str | None = None,
+                   field_hint: str | None = None,
+                   require_subject_when_multi: bool = True) -> tuple[dict | None, str | None]:
+    """按对象归属、字段量纲兼容与合法单位换算检索数值证据。"""
+    unit_spec = UNIT_SCALE.get(unit or "")
+    plain_targets = [value]
     if unit in ("%", "％"):
-        targets.append(value / 100.0)
-    for target in targets:
+        plain_targets.append(value / 100.0)
+
+    def _entry_matches_subject(entry: dict) -> bool:
+        if not subject_id:
+            return True
+        if entry.get("subject_id") == subject_id:
+            return True
+        return subject_id in (entry.get("call_subjects") or ())
+
+    def _try_match(entry: dict) -> bool:
+        number = _to_float(entry["value"])
+        if number is None:
+            return False
+        if not _field_hint_compatible(field_hint, entry["field_path"]):
+            return False
+        field_spec = _field_family_scale(entry["field_path"])
+        if unit_spec and field_spec:
+            u_fam, u_scale = unit_spec
+            f_fam, f_scale = field_spec
+            if u_fam != f_fam:
+                return False
+            converted = value * u_scale / f_scale
+            return _numeric_values_match(converted, number)
+        for target in plain_targets:
+            if _numeric_values_match(target, number):
+                return True
+        return False
+
+    # 无显式/继承主体时：优先命中无对象归属的汇总字段（如 total/count）；
+    # 若仅命中对象专属字段且同一工具账本存在多个竞争业务对象，禁止静默借值。
+    if not subject_id and require_subject_when_multi:
         for entry in ledger:
-            number = _to_float(entry["value"])
-            if number is None:
-                continue
-            if abs(number) <= 1 and abs(target) <= 1:
-                if abs(number - target) <= 0.005:
-                    return entry
-            elif abs(number - target) <= max(0.005, abs(target) * 0.001):
-                return entry
-    return None
+            if entry.get("subject_id") is None and _try_match(entry):
+                return entry, None
+        for entry in ledger:
+            if entry.get("subject_id") is not None and _try_match(entry):
+                competing = _ledger_tool_subjects(ledger, entry.get("tool"))
+                if len(competing) >= 2:
+                    other = entry.get("subject_id") or ",".join(sorted(entry.get("call_subjects") or ())) or "unknown"
+                    return None, f"unbound_subject:found_on={other}"
+                return entry, None
+        return None, None
+
+    # 第一轮：在目标对象与兼容字段内精确匹配
+    for entry in ledger:
+        if not _entry_matches_subject(entry):
+            continue
+        if _try_match(entry):
+            return entry, None
+
+    # 诊断未命中原因：错对象 vs 错字段
+    if subject_id:
+        for entry in ledger:
+            if not _entry_matches_subject(entry) and _try_match(entry):
+                other = entry.get("subject_id") or ",".join(sorted(entry.get("call_subjects") or ())) or "unknown"
+                return None, f"object_mismatch:claim={subject_id},found_on={other}"
+    for entry in ledger:
+        if not _entry_matches_subject(entry):
+            continue
+        number = _to_float(entry["value"])
+        if number is not None and not _field_hint_compatible(field_hint, entry["field_path"]):
+            if any(_numeric_values_match(t, number) for t in plain_targets):
+                return None, f"field_mismatch:hint={field_hint},field={entry['field_path']}"
+    return None, None
 
 
-def _ledger_text(ledger: list[dict], needle: str) -> dict | None:
+def _ledger_text(ledger: list[dict], needle: str,
+                 *, subject_id: str | None = None,
+                 require_subject_when_multi: bool = False) -> tuple[dict | None, str | None]:
     target = _norm(needle)
     if not target:
-        return None
+        return None, None
+    if not subject_id and require_subject_when_multi:
+        for entry in ledger:
+            if entry.get("subject_id") is None and target in entry["text"]:
+                return entry, None
+        for entry in ledger:
+            if entry.get("subject_id") is not None and target in entry["text"]:
+                competing = _ledger_tool_subjects(ledger, entry.get("tool"))
+                if len(competing) >= 2:
+                    other = entry.get("subject_id") or ",".join(sorted(entry.get("call_subjects") or ())) or "unknown"
+                    return None, f"unbound_subject:found_on={other}"
+                return entry, None
+        return None, None
     for entry in ledger:
+        if subject_id and entry.get("subject_id") != subject_id and subject_id not in (entry.get("call_subjects") or ()):
+            continue
         if target in entry["text"]:
-            return entry
-    return None
+            return entry, None
+    if subject_id:
+        for entry in ledger:
+            if target in entry["text"]:
+                other = entry.get("subject_id") or ",".join(sorted(entry.get("call_subjects") or ())) or "unknown"
+                return None, f"object_mismatch:claim={subject_id},found_on={other}"
+    return None, None
 
 
 # ---------------------------------------------------------------------------
@@ -225,13 +433,118 @@ class Claim:
     tool: str | None = None
     call_id: str | None = None
     field_path: str | None = None
+    subject_id: str | None = None
+    subject_ambiguous: bool = False
+    field_hint: str | None = None
+    binding_status: str = "unverified"
+    mismatch_reason: str | None = None
 
     def to_dict(self) -> dict:
         return {
             "kind": self.kind, "text": self.text, "value": self.value,
             "unit": self.unit, "supported": self.supported, "tool": self.tool,
             "call_id": self.call_id, "field_path": self.field_path,
+            "subject_id": self.subject_id, "subject_ambiguous": self.subject_ambiguous,
+            "field_hint": self.field_hint, "binding_status": self.binding_status,
+            "mismatch_reason": self.mismatch_reason,
         }
+
+
+def _clause_subject_map(text: str) -> list[tuple[int, int, str | None, bool, str]]:
+    """把文本按段落/句/分句切分，返回 (start, end, subject_id, ambiguous, clause_text)。
+
+    有限上下文继承规则：
+    1. 空白行（双换行）开启新段落，重置段落上下文，不跨段继承。
+    2. 段落内仅出现过唯一可靠主体且未发生对象切换或模糊并列时，后续无主语续句
+       （句号、分号或单换行分隔）可继承该唯一主体。
+    3. 一旦出现显式对象切换（出现第二个不同主体）或同分句多对象并列，该句内各显式主体
+       照常绑定，但此后段落进入 context_blocked，后续无主语续句不再盲目继承，保留待核。
+    4. 子句含“两者/前者/后者/另一对象/分别”等指代词时，不继承上一主体。
+    """
+    spans: list[tuple[int, int, str | None, bool, str]] = []
+    para_sep_re = re.compile(r"\r?\n\s*\r?\n")
+    para_starts = [0]
+    para_ends: list[int] = []
+    for sep in para_sep_re.finditer(text):
+        para_ends.append(sep.start())
+        para_starts.append(sep.end())
+    para_ends.append(len(text))
+
+    for p_start, p_end in zip(para_starts, para_ends):
+        para = text[p_start:p_end]
+        if not para:
+            continue
+        context_subject: str | None = None
+        seen_subjects: set[str] = set()
+        context_blocked = False
+        for sent_match in re.finditer(r"[^。；;！!？?\n]+[。；;！!？?\n]?", para):
+            sent = sent_match.group(0)
+            if not sent:
+                continue
+            s_start = p_start + sent_match.start()
+            sent_subject: str | None = None
+            sent_ambig = False
+            sub_pos = 0
+            for sub in SUBCLAUSE_SPLIT_RE.split(sent):
+                sub_start = s_start + sub_pos
+                sub_end = sub_start + len(sub)
+                ids = _extract_subject_ids(sub)
+                if len(ids) == 1:
+                    sid = ids[0]
+                    if seen_subjects and sid not in seen_subjects:
+                        context_blocked = True
+                    seen_subjects.add(sid)
+                    sent_subject = sid
+                    sent_ambig = False
+                    eff_subj: str | None = sid
+                    eff_ambig = False
+                elif len(ids) >= 2:
+                    seen_subjects.update(ids)
+                    sent_subject = None
+                    sent_ambig = True
+                    context_blocked = True
+                    eff_subj = None
+                    eff_ambig = True
+                else:
+                    has_non_inherit_ref = bool(NON_INHERIT_REF_RE.search(sub))
+                    if sent_ambig:
+                        eff_subj = None
+                        eff_ambig = True
+                    elif sent_subject is not None:
+                        if has_non_inherit_ref and len(seen_subjects) >= 2:
+                            eff_subj = None
+                            eff_ambig = True
+                        else:
+                            eff_subj = sent_subject
+                            eff_ambig = False
+                    elif (
+                        context_subject is not None
+                        and not context_blocked
+                        and len(seen_subjects) == 1
+                        and not has_non_inherit_ref
+                    ):
+                        eff_subj = context_subject
+                        eff_ambig = False
+                    else:
+                        eff_subj = None
+                        eff_ambig = bool(has_non_inherit_ref and len(seen_subjects) >= 2)
+                spans.append((sub_start, sub_end, eff_subj, eff_ambig, sub))
+                sub_pos += len(sub) + 1
+            if not context_blocked and len(seen_subjects) == 1 and sent_subject is not None:
+                context_subject = sent_subject
+            elif context_blocked:
+                context_subject = None
+    if not spans and text:
+        ids = _extract_subject_ids(text)
+        spans.append((0, len(text), ids[0] if len(ids) == 1 else None, len(ids) >= 2, text))
+    return spans
+
+
+def _locate_clause(spans: list[tuple[int, int, str | None, bool, str]], index: int) -> tuple[str | None, bool, str]:
+    for start, end, subj, ambig, clause_text in spans:
+        if start <= index < end:
+            return subj, ambig, clause_text
+    return None, False, ""
 
 
 def _question_values(task: dict) -> set[float]:
@@ -244,11 +557,12 @@ def _question_values(task: dict) -> set[float]:
 
 
 def extract_claims(answer: str, task: dict) -> list[Claim]:
-    """只抽取可核验的硬事实：带单位数值、日期、状态短语、法条编号。"""
+    """只抽取可核验的硬事实：带单位数值、日期、状态短语、法条编号，并绑定子句对象与字段提示。"""
     text = answer or ""
     claims: list[Claim] = []
     seen: set[tuple] = set()
     question_numbers = _question_values(task)
+    spans = _clause_subject_map(text)
 
     for match in UNIT_RE.finditer(text):
         raw = match.group(1)
@@ -262,18 +576,28 @@ def extract_claims(answer: str, task: dict) -> list[Claim]:
             continue
         if round(value, 4) in question_numbers:
             continue
-        key = ("number", round(value, 3), unit)
+        subj, ambig, clause_text = _locate_clause(spans, match.start())
+        key = ("number", subj, ambig, round(value, 3), unit)
         if key in seen:
             continue
         seen.add(key)
-        claims.append(Claim(kind="number", text=match.group(0).strip(), value=value, unit=unit))
+        local_ctx = text[max(0, match.start() - 12):match.end() + 4]
+        field_hint = _infer_field_hint(local_ctx or clause_text, unit)
+        claims.append(Claim(
+            kind="number", text=match.group(0).strip(), value=value, unit=unit,
+            subject_id=subj, subject_ambiguous=ambig, field_hint=field_hint,
+        ))
 
     for match in DATE_RE.finditer(text):
-        key = ("date", match.group(0))
+        subj, ambig, _ = _locate_clause(spans, match.start())
+        key = ("date", subj, ambig, match.group(0))
         if key in seen:
             continue
         seen.add(key)
-        claims.append(Claim(kind="date", text=match.group(0)))
+        claims.append(Claim(
+            kind="date", text=match.group(0),
+            subject_id=subj, subject_ambiguous=ambig,
+        ))
 
     for canonical, aliases in STATUS_LEXICON.items():
         for alias in aliases:
@@ -292,13 +616,17 @@ def extract_claims(answer: str, task: dict) -> list[Claim]:
                     continue
                 if _negated(text, index):
                     break
-                key = ("status", canonical)
+                subj, ambig, _ = _locate_clause(spans, index)
+                key = ("status", subj, ambig, canonical)
                 if key not in seen:
                     seen.add(key)
-                    claims.append(Claim(kind="status", text=canonical))
+                    claims.append(Claim(
+                        kind="status", text=canonical,
+                        subject_id=subj, subject_ambiguous=ambig,
+                    ))
                 found = True
                 break
-            if found or ("status", canonical) in seen:
+            if found:
                 break
 
     for article in _find_article_quote(text):
@@ -311,36 +639,77 @@ def extract_claims(answer: str, task: dict) -> list[Claim]:
     # 优先级/证据等级也是方案 5 要求绑定的事实（Q / P1–P3）。
     for match in re.finditer(r"(?<![A-Za-z0-9])(P[1-9]|Q)(?![A-Za-z0-9])", text):
         value = match.group(1)
-        key = ("priority", value)
+        subj, ambig, _ = _locate_clause(spans, match.start())
+        key = ("priority", subj, value)
         if key in seen:
             continue
         seen.add(key)
-        claims.append(Claim(kind="priority", text=value))
+        claims.append(Claim(kind="priority", text=value, subject_id=subj, subject_ambiguous=ambig))
     return claims
 
 
 def fact_metrics(answer: str, trace: list[dict] | None, task: dict,
                  ledger: list[dict] | None = None) -> dict:
-    """逐事实引用率与无出处断言数；每条事实带 tool_call_id + field_path。"""
+    """逐事实引用率、对象归属校验与无出处断言数；每条事实带 tool_call_id + field_path + binding_status。"""
     if task.get("fact_check") is False:
         return {"per_fact_citation_rate": None, "unsupported_claim_count": 0,
-                "fact_claims": 0, "claims": []}
+                "fact_claims": 0, "claims": [], "object_binding_ok": True,
+                "binding_issues": []}
     ledger = ledger if ledger is not None else build_ledger(trace)
     claims = extract_claims(answer, task)
+    binding_issues: list[str] = []
     for claim in claims:
+        if claim.subject_ambiguous and claim.kind in ("number", "date"):
+            claim.supported = False
+            claim.binding_status = "ambiguous"
+            claim.mismatch_reason = f"ambiguous_subject_in_clause:{claim.text}"
+            binding_issues.append(claim.mismatch_reason)
+            continue
         entry = None
+        reason = None
         if claim.kind == "number" and claim.value is not None:
-            entry = _ledger_number(ledger, claim.value, claim.unit)
-            if entry is None and claim.text:
+            entry, reason = _ledger_number(
+                ledger, claim.value, claim.unit,
+                subject_id=claim.subject_id, field_hint=claim.field_hint,
+                require_subject_when_multi=True,
+            )
+            if entry is None and reason is None and claim.text:
                 # 单位只出现在文本字段里（如 resolution="0.8–2 m"）时按原文精确回查。
-                entry = _ledger_text(ledger, claim.text)
-        elif claim.kind in ("date", "article", "status", "priority"):
-            entry = _ledger_text(ledger, claim.text)
+                entry, reason = _ledger_text(
+                    ledger, claim.text, subject_id=claim.subject_id,
+                    require_subject_when_multi=True,
+                )
+        elif claim.kind == "date":
+            entry, reason = _ledger_text(
+                ledger, claim.text, subject_id=claim.subject_id,
+                require_subject_when_multi=True,
+            )
+        elif claim.kind in ("status", "priority"):
+            entry, reason = _ledger_text(ledger, claim.text, subject_id=claim.subject_id)
+        elif claim.kind == "article":
+            entry, reason = _ledger_text(ledger, claim.text)
         if entry:
             claim.supported = True
             claim.tool = entry["tool"]
             claim.call_id = entry["call_id"]
             claim.field_path = entry["field_path"]
+            claim.binding_status = "ok"
+        else:
+            claim.supported = False
+            if reason and reason.startswith("object_mismatch"):
+                claim.binding_status = "mismatch"
+                claim.mismatch_reason = reason
+                binding_issues.append(f"{claim.text}:{reason}")
+            elif reason and reason.startswith("field_mismatch"):
+                claim.binding_status = "mismatch"
+                claim.mismatch_reason = reason
+                binding_issues.append(f"{claim.text}:{reason}")
+            elif reason and reason.startswith("unbound_subject"):
+                claim.binding_status = "unbound"
+                claim.mismatch_reason = reason
+                binding_issues.append(f"{claim.text}:{reason}")
+            else:
+                claim.binding_status = "unverified"
     supported = sum(1 for claim in claims if claim.supported)
     total = len(claims)
     return {
@@ -348,6 +717,8 @@ def fact_metrics(answer: str, trace: list[dict] | None, task: dict,
         "unsupported_claim_count": total - supported,
         "fact_claims": total,
         "claims": [claim.to_dict() for claim in claims[:80]],
+        "object_binding_ok": len(binding_issues) == 0,
+        "binding_issues": binding_issues,
     }
 
 
@@ -634,6 +1005,9 @@ def grade_task(task: dict, answer: str, trace: list[dict] | None = None,
         if facts["unsupported_claim_count"] > max_unsupported:
             fact_gate_reasons.append(
                 f"无出处断言 {facts['unsupported_claim_count']} 条超过上限 {max_unsupported}")
+    if not facts.get("object_binding_ok", True):
+        fact_gate_reasons.append(
+            "逐事实对象/字段归属核验失败：" + "；".join(facts.get("binding_issues") or []))
     passed = not (missing or forbidden or missing_tools or order_reasons or gate_reasons
                   or fact_gate_reasons)
     return {
@@ -650,6 +1024,8 @@ def grade_task(task: dict, answer: str, trace: list[dict] | None = None,
         "unsupported_claim_count": facts["unsupported_claim_count"],
         "fact_claims": facts["fact_claims"],
         "claims": facts["claims"],
+        "object_binding_ok": facts.get("object_binding_ok", True),
+        "binding_issues": facts.get("binding_issues") or [],
     }
 
 
