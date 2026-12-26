@@ -1,8 +1,8 @@
-# 生态警务遥感预警与 AI 智能复核平台（v1.3.0）
+# 生态警务遥感预警与 AI 智能复核平台（v1.4.0）
 
 面向生态警务（矿山扩边、河道采砂与侵占监测）的个人原创多源遥感预警、AI 协同复核与证据闭环平台。核心聚焦三个可核查问题：**依据在哪里？什么时候应该停？依据变了，谁需要再看一次？**
 
-> **默认分支**：`main`（当前发布线：`v1.3.0`；最新修订标签见 `git tag --sort=-version:refname`）  
+> **默认分支**：`main`（当前发布线：`v1.4.0`；历史修订标签见 `git tag --sort=-version:refname`）  
 > **原创声明**：本平台由闫嘉祺（山东警察学院）独立设计、开发并持续迭代。河道遥感分析方法源于本人前期独立研究积累，并针对本项目重新设计有效观测域控制、河道场景识别、证据缺失处理及智能复核机制。平台架构、业务工作流、交互系统与评测体系均由本人组织设计并借助 AI 辅助编程完成。截至发布日期，本作品未公开发表论文，未曾在其他学科竞赛或创新赛事中获奖。所用开源框架（FastAPI、Leaflet、Three.js、Pytest 等）与公开遥感数据（Sentinel-1/2、Copernicus DEM）均按许可使用。  
 > **AI 协作说明**：开发过程中使用 AI 编程助手辅助定位、修改与验证；早期原型按阶段里程碑合并归档（部分早期提交记录中的默认 Git 作者名 `Police RS Team` 为本机环境默认值，实际全程由闫嘉祺个人独立开发），后期按单点问题拆分为细粒度原子提交（见本仓库 `main` 提交历史）。
 
@@ -41,7 +41,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe scripts\demo_quickstart.py --port 8019 --verify-only --run-eval
 ```
 
-启动后访问 `http://127.0.0.1:8000/judge` 即可按导航体验全部核心功能；访问 `http://127.0.0.1:8000/api/health` 确认 `status: ok`、`version: 1.3.0`、`mcp_readonly_tools: 45`。
+启动后访问 `http://127.0.0.1:8000/judge` 即可按导航体验全部核心功能；访问 `http://127.0.0.1:8000/api/health` 确认 `status: ok`、`version: 1.4.0`、`mcp_readonly_tools: 45`。
+> 实测空白 Python 3.12 环境复现：无缓存 `pip install -r requirements-demo.txt` 耗时 `134.93 s`，`demo_quickstart.py --verify-only --run-eval` 耗时 `42.34 s`，合计 `177.27 s`（2 分 57 秒）；15 分钟持续浸泡 600 次请求 0 错误（路由 P95 `30.05 ms`）。
 
 > 生产部署务必设置 `POLICE_DEMO_MODE=0` 并通过环境变量配置独立密钥与访问口令。
 
@@ -56,11 +57,11 @@ $env:POLICE_AGENT_LLM_ENABLED = "0"
 # 1. 测试用例收集
 .\.venv\Scripts\python.exe -m pytest tests --collect-only -q
 
-# 2. 6 个核心回归模块（含逐事实引用、门控顺序、逐格求交与只读清单校验）
-.\.venv\Scripts\python.exe -m pytest tests/test_eval_truth.py tests/test_eval_scoring.py tests/test_b_reasoning_gate.py tests/test_material_impact.py tests/test_review_counterfactual.py tests/test_mcp_and_legal.py -q
+# 2. 核心回归与专项模块（含正式入口对象归属、局部撤回路由、跨用户隔离、双源水体平衡与只读清单校验）
+.\.venv\Scripts\python.exe -m pytest tests/test_eval_truth.py tests/test_eval_truth_binding.py tests/test_eval_scoring.py tests/test_b_reasoning_gate.py tests/test_material_impact.py tests/test_review_counterfactual.py tests/test_mcp_and_legal.py tests/test_i_chain_routing.py tests/test_agent_intent_and_session_isolation.py tests/test_p02b_river_balance_edges.py -q
 
 # 3. 57 题严测（含逐事实引用率有效分母 n/57）与故障注入透明度检查
-.\.venv\Scripts\python.exe tools\eval_ablation.py --inject-faults --out .tmp\ablation_v13.md
+.\.venv\Scripts\python.exe tools\eval_ablation.py --inject-faults --out .tmp\ablation_v14.md
 
 # 4. 20 场景逐格更正合成对比 & 11 序列两阶段回放
 .\.venv\Scripts\python.exe scripts\run_review_value_eval.py --batch-dir .tmp\value20
@@ -75,7 +76,7 @@ $env:POLICE_AGENT_LLM_ENABLED = "0"
 - `app/`：FastAPI 服务、智能体编排门控、影像更正影响引擎（`material_impact.py`）、案件与双链存证接口
 - `mining_watch/`：自主设计的双源（SAR + 光学）河道水体平衡（`river_balance.py`）与矿区变化识别内核
 - `web/`：全域态势、烟台工作区、三维沙盘、智能协办、更正复核、工作台与移动端前端
-- `scripts/`：隔离演示启动（`local_demo.py`）、逐事实判分内核（`eval_truth.py`）、演示种子与封包门禁脚本（`build_chuanzhi_release.py`）
+- `scripts/`：一键隔离演示与核验（`demo_quickstart.py` / `local_demo.py`）、逐事实与对象归属判分内核（`eval_truth.py`）、演示种子与封包门禁脚本（`build_chuanzhi_v140_candidate.py`）
 - `tools/eval_ablation.py`：57 题严格消融评测（显式输出逐事实引用率有效分母 `n/total`）
 - `tests/`：单元与回归测试集
 

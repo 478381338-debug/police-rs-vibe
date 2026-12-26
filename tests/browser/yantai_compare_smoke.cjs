@@ -1,6 +1,6 @@
 // 同步影像精查浏览器冒烟：满幅、卷帘、缩放、点查/框选、0 候选与年度证据包多期切换。
 // 使用临时 SQLite 实例；屏蔽全部外网与 /api/tile/*，不读写现有工作台数据。
-const { chromium } = require("../../_tmp/node_modules/playwright-core");
+const { chromium } = require("./_playwright.cjs");
 const { spawn } = require("node:child_process");
 const { mkdtempSync, mkdirSync } = require("node:fs");
 const path = require("node:path");

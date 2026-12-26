@@ -1,5 +1,5 @@
 // 在临时实例运行真实页面和本地 API。不连接现有工作台或云租户。
-const { chromium } = require("../../_tmp/node_modules/playwright-core");
+const { chromium } = require("./_playwright.cjs");
 const { spawn } = require("node:child_process");
 const { mkdtempSync, mkdirSync, writeFileSync } = require("node:fs");
 const path = require("node:path");

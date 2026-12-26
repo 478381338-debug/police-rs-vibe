@@ -1,5 +1,5 @@
 // 20261214 方案：影像复核视图、选择栏、单期禁用与切换清空（回环地址 + 临时实例）。
-const { chromium } = require("../../_tmp/node_modules/playwright-core");
+const { chromium } = require("./_playwright.cjs");
 const { spawn } = require("node:child_process");
 const { mkdtempSync, mkdirSync } = require("node:fs");
 const path = require("node:path");

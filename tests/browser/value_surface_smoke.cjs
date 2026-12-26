@@ -1,6 +1,6 @@
 // 前台实体作用与智能体帮办联调：数据状态卡、判读帮助摘要、中文协办流水线、KML 下载、
 // 经验记忆库、云底座弹窗、案件协办实效卡。使用临时实例，不连接现有工作台或云租户。
-const { chromium } = require("../../_tmp/node_modules/playwright-core");
+const { chromium } = require("./_playwright.cjs");
 const { spawn } = require("node:child_process");
 const { mkdtempSync, mkdirSync, writeFileSync } = require("node:fs");
 const path = require("node:path");

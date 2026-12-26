@@ -1,5 +1,5 @@
 // R04：资料更正影响工作台实测（合成 A/B/C，仅回环地址与临时库）。
-const { chromium } = require("../../_tmp/node_modules/playwright-core");
+const { chromium } = require("./_playwright.cjs");
 const { spawn, spawnSync } = require("node:child_process");
 const { mkdtempSync, mkdirSync, writeFileSync } = require("node:fs");
 const path = require("node:path");

@@ -1,6 +1,6 @@
 // T05/T07：复核视图实测（合成 A/B/C，仅回环地址与临时库）。
 // 六项附加检查：断网、窄屏、切版、回查、重复点击、控制台未关联。
-const { chromium } = require("../../_tmp/node_modules/playwright-core");
+const { chromium } = require("./_playwright.cjs");
 const { spawn, spawnSync } = require("node:child_process");
 const { mkdtempSync, mkdirSync } = require("node:fs");
 const path = require("node:path");

@@ -1,5 +1,5 @@
 // R4：判读卡事实来源、停止分支、批次切换与补查草案的实机验收。
-const { chromium } = require("../../_tmp/node_modules/playwright-core");
+const { chromium } = require("./_playwright.cjs");
 const { spawn } = require("node:child_process");
 const { mkdtempSync, mkdirSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
